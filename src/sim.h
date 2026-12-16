@@ -5,16 +5,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The world size is chosen at reset. Edges are connected: leaving on one side
-// means entering on the opposite one.
+// The world is a vertical slice of an ocean: y = 0 is the surface, y = height the floor. Left and
+// right are connected. The size is chosen at reset.
 #define WORLD_MIN 64
 #define WORLD_MAX_W 1920
 #define WORLD_MAX_H 1200
 
 #define TILE 2         // spatial grid; must be at least 1 (the contact distance)
-#define GROUND_TILE 4  // resolution of the energy stored in the ground; multiple of TILE
+#define WATER_TILE 4  // resolution of the water: dissolved energy and flow; multiple of TILE
 #define MAX_TILES ((WORLD_MAX_W / TILE) * (WORLD_MAX_H / TILE))
-#define MAX_GROUND_TILES ((WORLD_MAX_W / GROUND_TILE) * (WORLD_MAX_H / GROUND_TILE))
+#define VENTS 3       // places on the floor where water is driven upwards
+#define MAX_WATER_TILES ((WORLD_MAX_W / WATER_TILE) * (WORLD_MAX_H / WATER_TILE))
 
 // Creatures and food are processed in chunks of this size, the grid in stripes of rows.
 // Both are fixed, so results do not depend on the number of threads.
@@ -89,7 +90,10 @@ typedef struct {
 typedef struct { float x, y, vx, vy; Energy energy; } Food;
 
 typedef struct {
-    float light;          // how fast leaves work, 1 = normal
+    float light;          // strength at the surface, 1 = normal
+    float light_depth;    // how deep it reaches
+    float flow;           // speed of the water above a vent
+    float vent_x[VENTS];
     float upkeep;         // upkeep multiplier
     float mutation_rate;  // chance that a child differs from its parent
 } Params;
@@ -98,7 +102,7 @@ typedef struct {
     Params params;
     float width, height;     // world size
     int grid_w, grid_h;      // the same in TILEs
-    int ground_w, ground_h;  // the same in GROUND_TILEs
+    int water_w, water_h;  // the same in WATER_TILEs
 
     struct Jobs *jobs;
 
@@ -138,8 +142,12 @@ typedef struct {
     Food food[MAX_FOOD];
     uint64_t food_claim[MAX_FOOD];  // closest mouth: distance and creature
 
-    Energy ground[MAX_GROUND_TILES];         // free energy per ground tile
-    int32_t ground_change[MAX_GROUND_TILES];  // collected during a step, then applied
+    Energy water[MAX_WATER_TILES];         // free energy per water tile
+    int32_t water_change[MAX_WATER_TILES];  // collected during a step, then applied
+
+    // Stream function at the tile corners. Water flows along its contour lines, so it can neither
+    // pile up nor run out anywhere. The flow through a tile side is the difference of its ends.
+    float stream[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];
 } Sim;
 
 typedef struct {
@@ -149,27 +157,46 @@ typedef struct {
     int movers;
     int max_generation;
     float avg_cells;
-    double energy_living, energy_food, energy_ground;  // the sum never changes
+    double energy_living, energy_food, energy_water;  // the sum never changes
 } SimStats;
 
 Sim *sim_create(uint64_t seed, int threads);  // threads: 0 = all cores
 void sim_destroy(Sim *s);
-// Keeps params. The size is clamped and rounded down to whole ground tiles.
+// Keeps params; the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
-void sim_spawn_random(Sim *s, int count);  // built from ground energy; fewer if it is poor
+void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
 void sim_step(Sim *s);
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
 
-// Brings a coordinate that left the world by less than its size back in
+// For x only: brings a coordinate that left the world by less than its size back in
 static inline float wrap_position(float v, float size) {
     return v < 0 ? v + size : v >= size ? v - size : v;
 }
 
-// Shortest way between two coordinates, possibly across the edge
+// For x only: shortest way between two coordinates, possibly across the edge
 static inline float wrap_delta(float d, float size) {
     return d > size * 0.5f ? d - size : d < -size * 0.5f ? d + size : d;
+}
+
+// Light at a depth: full strength at the surface, fading to nothing at light_depth
+static inline float sim_light(const Sim *s, float y) {
+    float left = 1.0f - y / s->params.light_depth;
+    return s->params.light * (left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left);
+}
+
+static inline void water_velocity(const Sim *s, float x, float y, float *vx, float *vy) {
+    int i = (int)(x / WATER_TILE), j = (int)(y / WATER_TILE);
+    i = i < 0 ? 0 : i >= s->water_w ? s->water_w - 1 : i;
+    j = j < 0 ? 0 : j >= s->water_h ? s->water_h - 1 : j;
+    float fx = x / WATER_TILE - i, fy = y / WATER_TILE - j;
+    const float *top = &s->stream[j * s->water_w], *bottom = top + s->water_w;
+    int right = i + 1 < s->water_w ? i + 1 : 0;
+    float through_left = bottom[i] - top[i], through_right = bottom[right] - top[right];
+    float through_top = top[i] - top[right], through_bottom = bottom[i] - bottom[right];
+    *vx = (through_left + (through_right - through_left) * fx) / WATER_TILE;
+    *vy = (through_top + (through_bottom - through_top) * fy) / WATER_TILE;
 }
 
 // Not wrapped: may lie slightly outside when the body is at the edge

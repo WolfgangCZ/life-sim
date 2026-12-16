@@ -13,12 +13,18 @@
 
 #define PANEL_W 270
 #define HISTORY 240
+#define SPECKS 700   // drifting particles that make the flow visible; decoration only
+#define BUBBLES 120
 #define START_CREATURES_MAX 50000
+
+enum { DRAG_LIGHT = -2, DRAG_NONE = -1 };
 
 static const Color DIM_TEXT = {150, 160, 175, 255};
 
 // Choices for a new world; floats because the sliders need them
 typedef struct { float creatures, width, height; } WorldSetup;
+
+typedef struct { float x, y, age, life; } Speck;
 
 typedef struct {
     Sim *sim;
@@ -45,7 +51,10 @@ typedef struct {
     int history_count;
     double next_sample;
     float step_ms;  // smoothed
-    Texture2D ground;  // one pixel per ground tile
+    int drag;  // DRAG_NONE, DRAG_LIGHT or the number of a vent
+    Speck specks[SPECKS], bubbles[BUBBLES];
+    double specks_time;
+    Texture2D water;  // one pixel per water tile
     float fit_zoom;
 } App;
 
@@ -69,13 +78,13 @@ static void restart(App *app, uint64_t seed) {
               (int)(app->setup.creatures + 0.5f));
     app->setup.width = s->width;  // the size really used
     app->setup.height = s->height;
-    if (app->ground.id == 0 || s->width != old_w || s->height != old_h) {
-        if (app->ground.id) UnloadTexture(app->ground);
-        Image blank = GenImageColor(s->ground_w, s->ground_h, BLACK);
-        app->ground = LoadTextureFromImage(blank);
+    if (app->water.id == 0 || s->width != old_w || s->height != old_h) {
+        if (app->water.id) UnloadTexture(app->water);
+        Image blank = GenImageColor(s->water_w, s->water_h, BLACK);
+        app->water = LoadTextureFromImage(blank);
         UnloadImage(blank);
-        SetTextureFilter(app->ground, TEXTURE_FILTER_BILINEAR);
-        SetTextureWrap(app->ground, TEXTURE_WRAP_REPEAT);
+        SetTextureFilter(app->water, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(app->water, TEXTURE_WRAP_REPEAT);
         fit_camera(app);
     }
     app->selected_id = 0;
@@ -94,12 +103,11 @@ static int find_selected(const App *app) {
 static void pick_creature(App *app, Vector2 p) {
     const Sim *s = app->sim;
     p.x -= floorf(p.x / s->width) * s->width;
-    p.y -= floorf(p.y / s->height) * s->height;
     float best = 4.0f;  // squared pick distance
     app->selected_id = 0;
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
-        float px = wrap_delta(p.x - b->x, s->width), py = wrap_delta(p.y - b->y, s->height);
+        float px = wrap_delta(p.x - b->x, s->width), py = p.y - b->y;
         if (fabsf(px) > b->radius + 2 || fabsf(py) > b->radius + 2) continue;
         for (int k = 0; k < b->cell_count; k++) {
             float x, y;
@@ -122,6 +130,34 @@ static void open_setup(App *app) {
     app->setup_open = true;
 }
 
+// Handles in the world: one for the depth of the light, one below each vent
+static Vector2 light_handle(const Sim *s) { return (Vector2){s->width / 2, s->params.light_depth}; }
+static Vector2 vent_handle(const Sim *s, int vent) { return (Vector2){s->params.vent_x[vent], s->height + 5}; }
+
+// Returns whether a handle uses the mouse, so that the click does not select a creature
+static bool drag_handles(App *app, Vector2 mouse) {
+    Sim *s = app->sim;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        for (int i = DRAG_LIGHT; i < VENTS; i++) {
+            if (i == DRAG_NONE) continue;
+            Vector2 handle = i == DRAG_LIGHT ? light_handle(s) : vent_handle(s, i);
+            float reach = fmaxf(12 / app->camera.zoom, i == DRAG_LIGHT ? 0 : 5);
+            if (hypotf(wrap_delta(mouse.x - handle.x, s->width), mouse.y - handle.y) < reach) app->drag = i;
+        }
+    }
+    if (app->drag == DRAG_NONE) return false;
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        app->drag = DRAG_NONE;
+        return false;
+    }
+    Vector2 d = GetMouseDelta();
+    if (app->drag == DRAG_LIGHT)
+        s->params.light_depth = fminf(fmaxf(s->params.light_depth + d.y / app->camera.zoom, 10), 2 * s->height);
+    else
+        s->params.vent_x[app->drag] = wrap_position(s->params.vent_x[app->drag] + d.x / app->camera.zoom, s->width);
+    return true;
+}
+
 static bool mouse_over_ui(const App *app) {
     Vector2 mouse = GetMousePosition();
     return mouse.x < PANEL_W || CheckCollisionPointRec(mouse, app->inspector);
@@ -137,7 +173,7 @@ static void handle_input(App *app) {
     }
 
     Vector2 mouse = GetMousePosition();
-    if (mouse_over_ui(app)) return;
+    if (app->drag == DRAG_NONE && mouse_over_ui(app)) return;
 
     float wheel = GetMouseWheelMove();
     if (wheel != 0) {
@@ -150,11 +186,13 @@ static void handle_input(App *app) {
         app->camera.target.x -= d.x / app->camera.zoom;
         app->camera.target.y -= d.y / app->camera.zoom;
     }
-    // Keep the view centre inside the world, so panning can go on forever
+    // Keep the view centre inside the world, so panning sideways can go on forever
     Vector2 centre = GetScreenToWorld2D((Vector2){(PANEL_W + GetScreenWidth()) / 2.0f, GetScreenHeight() / 2.0f}, app->camera);
     app->camera.target.x -= floorf(centre.x / app->sim->width) * app->sim->width;
-    app->camera.target.y -= floorf(centre.y / app->sim->height) * app->sim->height;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) pick_creature(app, GetScreenToWorld2D(mouse, app->camera));
+    app->camera.target.y += fminf(fmaxf(centre.y, 0), app->sim->height) - centre.y;
+    Vector2 world = GetScreenToWorld2D(mouse, app->camera);
+    world.x -= floorf(world.x / app->sim->width) * app->sim->width;
+    if (!drag_handles(app, world) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) pick_creature(app, world);
 }
 
 static void step_once(App *app) {
@@ -187,25 +225,100 @@ static void quad(float x, float y, float ux, float uy) {
     rlVertex2f(x + ux + uy, y + uy - ux);
 }
 
-static void update_ground_texture(const App *app) {
-    static Color pixels[MAX_GROUND_TILES];
-    for (int i = 0; i < app->sim->ground_w * app->sim->ground_h; i++) {
-        float v = fminf(energy_value(app->sim->ground[i]) / 40.0f, 1.0f);
-        pixels[i] = (Color){(unsigned char)(10 + 32 * v), (unsigned char)(13 + 30 * v), (unsigned char)(20 + 38 * v), 255};
+static void update_water_texture(const App *app) {
+    static Color pixels[MAX_WATER_TILES];
+    const Sim *s = app->sim;
+    for (int y = 0, i = 0; y < s->water_h; y++) {
+        float depth = (y + 0.5f) / s->water_h;
+        float l = fminf(sim_light(s, (y + 0.5f) * WATER_TILE) / 1.5f, 1.3f);
+        for (int x = 0; x < s->water_w; x++, i++) {
+            float rich = fminf(energy_value(s->water[i]) / 64.0f, 1.0f);  // dissolved energy looks greenish
+            pixels[i] = (Color){(unsigned char)(5 + 14 * l + 10 * rich), (unsigned char)(16 - 8 * depth + 62 * l + 34 * rich),
+                                (unsigned char)(38 - 16 * depth + 84 * l + 16 * rich), 255};
+        }
     }
-    UpdateTexture(app->ground, pixels);
+    UpdateTexture(app->water, pixels);
 }
 
-// Draws one copy of the world moved by (ox, oy); lo and hi are the visible area
-static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2 hi) {
+// --- Drifting particles ---------------------------------------------------
+static float random01(void) { return GetRandomValue(0, 10000) / 10000.0f; }
+
+static void update_specks(App *app) {
+    const Sim *s = app->sim;
+    float dt = (float)(s->time - app->specks_time);
+    app->specks_time = s->time;
+    if (dt == 0) return;
+    if (dt < 0) dt = 0;
+    dt = fminf(dt, 0.5f);
+    for (int i = 0; i < SPECKS + BUBBLES; i++) {
+        bool bubble = i >= SPECKS;
+        Speck *p = bubble ? &app->bubbles[i - SPECKS] : &app->specks[i];
+        p->age += dt;
+        if (p->age >= p->life || p->y < 0.5f || p->y > s->height || p->x > s->width) {
+            p->age = 0;
+            p->life = 5 + 15 * random01();
+            p->x = random01() * s->width;
+            p->y = 1 + random01() * (s->height - 1);
+            if (bubble) {
+                p->x = s->params.vent_x[i % VENTS] + (random01() - 0.5f) * 6;
+                p->y = s->height - 1;
+                p->life = 20 + 60 * random01();
+                p->age = -10 * random01();  // waits in the vent
+            }
+        }
+        if (p->age < 0) continue;
+        float vx, vy;
+        p->x = wrap_position(p->x, s->width);
+        water_velocity(s, p->x, p->y, &vx, &vy);
+        if (bubble) {
+            vy -= 4;
+            vx += 1.5f * sinf(p->age * 3 + i);
+        }
+        p->x = wrap_position(p->x + vx * dt, s->width);
+        p->y += vy * dt;
+    }
+}
+
+// Draws one copy of the ocean's scenery behind (specks) or in front of (the rest) the creatures
+static void draw_specks(const App *app, float ox) {
+    float px = 1 / app->camera.zoom;
+    for (int i = 0; i < SPECKS; i++) {
+        const Speck *p = &app->specks[i];
+        float size = fmaxf(0.25f, 1.5f * px), fade = fminf(1, fminf(p->age, p->life - p->age));
+        DrawRectangleV((Vector2){p->x + ox, p->y}, (Vector2){size, size}, Fade((Color){170, 215, 225, 255}, 0.35f * fmaxf(fade, 0)));
+    }
+}
+
+static void draw_scenery(const App *app, float ox) {
+    const Sim *s = app->sim;
+    float px = 1 / app->camera.zoom, h = s->height;
+    for (int i = 0; i < BUBBLES; i++) {
+        const Speck *p = &app->bubbles[i];
+        if (p->age < 0 || p->life == 0) continue;
+        float r = fmaxf(0.35f + 0.08f * (i % 5), 1.2f * px);
+        DrawCircleLinesV((Vector2){p->x + ox, p->y}, r, (Color){190, 230, 240, 150});
+    }
+    for (int i = 0; i < VENTS; i++) {
+        Vector2 at = vent_handle(s, i);
+        at.x += ox;
+        Color rock = app->drag == i ? (Color){150, 110, 85, 255} : (Color){88, 70, 62, 255};
+        DrawTriangle((Vector2){at.x - 3, h - 2}, (Vector2){at.x - 9, h + 1}, (Vector2){at.x + 9, h + 1}, rock);
+        DrawTriangle((Vector2){at.x - 3, h - 2}, (Vector2){at.x + 9, h + 1}, (Vector2){at.x + 3, h - 2}, rock);
+        DrawRectangleRec((Rectangle){at.x - 2.2f, h - 2, 4.4f, 1.2f}, (Color){225, 120, 60, 255});
+        DrawCircleV(at, fmaxf(1.6f, 5 * px), (Color){235, 175, 110, 255});
+    }
+}
+
+// Draws one copy of the world moved sideways by ox; lo and hi are the visible area
+static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
     const Sim *s = app->sim;
     bool details = app->camera.zoom > 5.0f;
 
-    rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the ground texture
+    rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the water texture
     rlBegin(RL_QUADS);
     for (int i = 0; i < s->food_count; i++) {
         const Food *f = &s->food[i];
-        float x = f->x + ox, y = f->y + oy;
+        float x = f->x + ox, y = f->y;
         if (f->energy <= 0 || x < lo.x || y < lo.y || x > hi.x || y > hi.y) continue;
         float rich = 0.5f + 0.1f * fminf(energy_value(f->energy), 5.0f);  // rotten food is darker
         rlColor4ub((unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255);
@@ -213,7 +326,7 @@ static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2
     }
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
-        float r = b->radius, bx = b->x + ox, by = b->y + oy;
+        float r = b->radius, bx = b->x + ox, by = b->y;
         if (bx + r < lo.x || by + r < lo.y || bx - r > hi.x || by - r > hi.y) continue;
         // Creatures darken as they run out of energy
         float life = 0.45f + 0.55f * fminf(1.0f, energy_value(b->energy) / (3.0f * b->cell_count));
@@ -223,7 +336,6 @@ static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2
             float x, y;
             body_cell_position(b, g, &x, &y);
             x += ox;
-            y += oy;
             rlColor4ub((unsigned char)(d->r * life), (unsigned char)(d->g * life), (unsigned char)(d->b * life), 255);
             quad(x, y, 0.5f * b->co, 0.5f * b->si);
             if (details && g->type == CELL_THRUSTER) {  // dark nozzle opposite to the push
@@ -240,37 +352,56 @@ static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2
     if (sel >= 0) {
         const Body *b = &s->bodies[sel];
         float w = fmaxf(0.25f, 2.0f / app->camera.zoom);
-        DrawRing((Vector2){b->x + ox, b->y + oy}, b->radius + 0.5f, b->radius + 0.5f + w, 0, 360, 48, RAYWHITE);
+        DrawRing((Vector2){b->x + ox, b->y}, b->radius + 0.5f, b->radius + 0.5f + w, 0, 360, 48, RAYWHITE);
         float x, y;
         body_cell_position(b, &s->genomes[sel].cells[app->selected_part], &x, &y);
-        DrawRectanglePro((Rectangle){x + ox, y + oy, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
+        DrawRectanglePro((Rectangle){x + ox, y, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
     }
 }
 
 static void draw_world(const App *app) {
     const Sim *s = app->sim;
-    float w = s->width, h = s->height;
+    float w = s->width, h = s->height, px = 1 / app->camera.zoom;
     Vector2 lo = GetScreenToWorld2D((Vector2){PANEL_W, 0}, app->camera);
     Vector2 hi = GetScreenToWorld2D((Vector2){(float)GetScreenWidth(), (float)GetScreenHeight()}, app->camera);
-    Rectangle view = {lo.x, lo.y, hi.x - lo.x, hi.y - lo.y};
+    float view_w = hi.x - lo.x;
 
-    update_ground_texture(app);
+    update_water_texture(app);
     BeginMode2D(app->camera);
-    DrawTexturePro(app->ground, (Rectangle){view.x / GROUND_TILE, view.y / GROUND_TILE, view.width / GROUND_TILE, view.height / GROUND_TILE},
-                   view, (Vector2){0, 0}, 0, WHITE);
+    // Half a tile is left out at the top and bottom, where smoothing would mix surface and floor
+    DrawTexturePro(app->water, (Rectangle){lo.x / WATER_TILE, 0.5f, view_w / WATER_TILE, s->water_h - 1.0f},
+                   (Rectangle){lo.x, 0, view_w, h}, (Vector2){0, 0}, 0, WHITE);
 
-    // Beyond its edge the world repeats. The margin catches bodies lying across an edge.
+    // To the sides the world repeats. The margin catches bodies lying across an edge.
     const float margin = MAX_BODY_CELLS;
-    for (int cy = (int)floorf((lo.y - margin) / h); cy <= (int)floorf((hi.y + margin) / h); cy++)
-        for (int cx = (int)floorf((lo.x - margin) / w); cx <= (int)floorf((hi.x + margin) / w); cx++)
-            draw_objects(app, cx * w, cy * h, lo, hi);
+    int first = (int)floorf((lo.x - margin) / w), last = (int)floorf((hi.x + margin) / w);
+    for (int c = first; c <= last; c++) draw_specks(app, c * w);
+    for (int c = first; c <= last; c++) draw_objects(app, c * w, lo, hi);
+
+    // Sky, waves and sand
+    if (lo.y < 0) DrawRectangleGradientV((int)floorf(lo.x), (int)floorf(lo.y), (int)view_w + 2, (int)ceilf(-lo.y), (Color){44, 78, 104, 255}, (Color){128, 176, 196, 255});
+    int waves = (int)roundf(w / 40);  // whole waves, so they continue across the edge
+    Vector2 before = {0};
+    for (int i = 0; i <= 200; i++) {
+        float x = lo.x + view_w * i / 200, t = (float)s->time;
+        Vector2 at = {x, 0.6f * sinf(x / w * waves * 2 * PI + t) + 0.4f * sinf(x / w * waves * 3 * 2 * PI - 1.7f * t)};
+        if (i) DrawLineEx(before, at, fmaxf(1.2f, 2 * px), (Color){205, 235, 240, 255});
+        before = at;
+    }
+    if (hi.y > h) DrawRectangleGradientV((int)floorf(lo.x), (int)h, (int)view_w + 2, (int)ceilf(hi.y - h) + 1, (Color){104, 88, 66, 255}, (Color){48, 40, 32, 255});
+
+    Color light = {255, 225, 140, 255};
+    float depth = s->params.light_depth;
+    if (depth < h) DrawLineEx((Vector2){lo.x, depth}, (Vector2){hi.x, depth}, px, Fade(light, 0.3f));
+    for (int c = first; c <= last; c++) {
+        draw_scenery(app, c * w);
+        DrawCircleV((Vector2){light_handle(s).x + c * w, depth}, 6 * px, light);
+    }
 
     // Dim the repeated parts, so it is clear where the world itself is
-    Color shade = {10, 13, 18, 170};
-    if (lo.y < 0) DrawRectangleRec((Rectangle){lo.x, lo.y, view.width, -lo.y}, shade);
-    if (hi.y > h) DrawRectangleRec((Rectangle){lo.x, h, view.width, hi.y - h}, shade);
-    if (lo.x < 0) DrawRectangleRec((Rectangle){lo.x, 0, -lo.x, h}, shade);
-    if (hi.x > w) DrawRectangleRec((Rectangle){w, 0, hi.x - w, h}, shade);
+    Color shade = {10, 13, 18, 150};
+    if (lo.x < 0) DrawRectangleRec((Rectangle){lo.x, lo.y, -lo.x, hi.y - lo.y}, shade);
+    if (hi.x > w) DrawRectangleRec((Rectangle){w, lo.y, hi.x - w, hi.y - lo.y}, shade);
     EndMode2D();
 }
 
@@ -364,7 +495,9 @@ static void draw_panel(App *app) {
     y += 40;
 
     slider_row(app, 16, &y, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
-    slider_row(app, 16, &y, "Light", &s->params.light, 0.0f, 2.0f, "%.2f");
+    slider_row(app, 16, &y, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
+    slider_row(app, 16, &y, "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
+    slider_row(app, 16, &y, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
     slider_row(app, 16, &y, "Upkeep", &s->params.upkeep, 0.2f, 3.0f, "%.2f");
     slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 1.0f, "%.2f");
     y += 10;
@@ -378,10 +511,10 @@ static void draw_panel(App *app) {
     text_row(&y, "Average size", TextFormat("%.1f cells", st->avg_cells));
     text_row(&y, "Newest generation", TextFormat("%d", st->max_generation));
     text_row(&y, "Food pieces", TextFormat("%d", st->food));
-    double total = st->energy_living + st->energy_food + st->energy_ground;
+    double total = st->energy_living + st->energy_food + st->energy_water;
     text_row(&y, "Energy total", TextFormat("%.0f", total));
-    text_row(&y, "  living / food / ground", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total,
-                                                  100 * st->energy_food / total, 100 * st->energy_ground / total));
+    text_row(&y, "  living / food / water", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total,
+                                                  100 * st->energy_food / total, 100 * st->energy_water / total));
     text_row(&y, "Performance", TextFormat("%d fps, %.2f ms/step", GetFPS(), app->step_ms));
     y += 8;
 
@@ -395,7 +528,7 @@ static void draw_panel(App *app) {
     draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 80});
     y += 94;
 
-    DrawText("Click a creature to inspect it", 16, (int)y, 10, DIM_TEXT);
+    DrawText("Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
     DrawText("Wheel zoom, right-drag pan, F fit", 16, GetScreenHeight() - 36, 10, DIM_TEXT);
     DrawText("Space pause, R restart", 16, GetScreenHeight() - 20, 10, DIM_TEXT);
 }
@@ -476,6 +609,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     if (part->type == CELL_LEAF) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
+        info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
         info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
@@ -579,7 +713,7 @@ int main(int argc, char **argv) {
     GuiSetStyle(DEFAULT, BASE_COLOR_NORMAL, 0x2f3846ff);
     GuiSetStyle(DEFAULT, BORDER_COLOR_NORMAL, 0x4a5568ff);
 
-    App app = {.speed = 1.0f, .setup = {1500, 640, 400}};
+    App app = {.speed = 1.0f, .drag = DRAG_NONE, .setup = {1500, 640, 400}};
     app.sim = sim_create(1, 0);
     if (!app.sim) {
         CloseWindow();
@@ -587,7 +721,10 @@ int main(int argc, char **argv) {
     }
     restart(&app, shot ? 1 : time_seed());
     if (shot) {
-        for (int i = atoi(argv[2]) * 30; i > 0; i--) step_once(&app);
+        for (int i = atoi(argv[2]) * 30; i > 0; i--) {
+            step_once(&app);
+            update_specks(&app);
+        }
         if (argc > 3) app.camera.zoom = (float)atof(argv[3]);
         pick_creature(&app, app.camera.target);
         if (argc > 4 && strcmp(argv[4], "setup") == 0) open_setup(&app);
@@ -598,6 +735,7 @@ int main(int argc, char **argv) {
             handle_input(&app);
             if (!app.paused && !app.setup_open) advance(&app);
         }
+        update_specks(&app);
         BeginDrawing();
         ClearBackground((Color){10, 13, 18, 255});
         draw_world(&app);
@@ -612,7 +750,7 @@ int main(int argc, char **argv) {
             break;
         }
     }
-    UnloadTexture(app.ground);
+    UnloadTexture(app.water);
     sim_destroy(app.sim);
     CloseWindow();
     return 0;

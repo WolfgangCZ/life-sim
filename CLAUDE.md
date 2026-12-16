@@ -3,6 +3,7 @@
 Artificial life simulation in C11 with raylib and raygui. Creatures are rigid bodies
 built from square cells, move freely (no grid), and each cell type has its own mechanic.
 How the world works is described in [docs/MECHANICS.md](docs/MECHANICS.md).
+What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS.md once they are built.
 
 ## Core rules
 
@@ -10,7 +11,7 @@ How the world works is described in [docs/MECHANICS.md](docs/MECHANICS.md).
    - Cost per step must stay close to linear in the number of cells. Never compare all
      creatures with all creatures; use the spatial grids.
    - Use all cores. Split work with `jobs_run` so that each thread writes only to its own creature
-     (read others, change yourself). Shared places like the ground collect changes with integer
+     (read others, change yourself). Shared places like the water collect changes with integer
      atomics; births and deaths happen one after another at the end of the step.
    - No heap allocation during a step. All pools are allocated once in `sim_create`.
    - Keep per-step data (`Body`, cell arrays) small and packed. Rarely used data
@@ -23,7 +24,7 @@ How the world works is described in [docs/MECHANICS.md](docs/MECHANICS.md).
      Such names are allowed only in statistics.
    - A rule may bundle several natural processes into one (like eating), but keep the number of rules
      and constants as small as possible so they are easy to tweak. Prefer removing a rule to adding one.
-3. **Closed energy budget.** Nothing is made out of thin air. Energy only moves between ground,
+3. **Closed energy budget.** Nothing is made out of thin air. Energy only moves between water,
    creatures and food, and the total stays constant. Every new mechanic must say where its energy
    comes from and where it goes. Energy is stored as whole units
    (`Energy` in `sim.h`), so the total must stay exactly the same.

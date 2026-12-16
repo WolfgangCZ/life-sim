@@ -4,8 +4,8 @@ An artificial life simulation in C with [raylib](https://www.raylib.com/) and ra
 [The Life Engine](https://thelifeengine.net/).
 
 Creatures are built from square cells, and each type of cell does one thing: leaves take energy
-from the ground, mouths eat the remains of the dead, thrusters push. Bodies move freely with real
-physics in a world without edges. Nothing defines what a plant or a scavenger is. There are only
+from the water where there is light, mouths eat the remains of the dead, thrusters push. Bodies move freely with real
+physics in a slice of an ocean, with light from above and currents rising from vents in the floor. Nothing defines what a plant or a scavenger is. There are only
 rules, mutation, and a fixed amount of energy to live on.
 
 How it all works: [docs/MECHANICS.md](docs/MECHANICS.md)
@@ -32,4 +32,5 @@ Then run `bin\life_sim.exe`.
 | F | Fit the world to the window |
 | Wheel, right-drag | Zoom, pan |
 | Click a creature | Inspect it and its parts; Escape closes the inspector |
+| Drag the yellow dot, or a vent | Change how deep the light reaches, move the vent |
 | Click a number | Type an exact value |

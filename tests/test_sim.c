@@ -20,7 +20,7 @@ static Body touch_everything(Sim *s, int i) {
         for (int j = 0; j < s->item_count; j++) {
             if (s->item_owner[j] == i) continue;
             float dx = wrap_delta(s->item_x[j] - s->item_x[k], s->width);
-            float dy = wrap_delta(s->item_y[j] - s->item_y[k], s->height);
+            float dy = s->item_y[j] - s->item_y[k];
             float d2 = dx * dx + dy * dy;
             if (d2 < 1.0f) touch_item(s, i, s->item_x[k], s->item_y[k], false, s->item_owner[j], dx, dy, d2);
         }
@@ -32,6 +32,7 @@ static Body touch_everything(Sim *s, int i) {
 // Food pushed against a body must only be eaten if a mouth is on that side
 static void test_mouth_side(int mouth_first) {
     Sim *s = sim_create(1, 1);
+    s->params.flow = 0;
     Genome g = {.count = 2, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_LEAF, 0}}};
     g.cells[mouth_first ? 0 : 1].type = CELL_MOUTH;
     Body b = body_make(&s->rng, &g, 100, 100, ENERGY(10), 0);
@@ -48,6 +49,20 @@ static void test_mouth_side(int mouth_first) {
     bool eaten = s->food_count == 0 || s->food[0].energy == 0;
     check(eaten == (mouth_first != 0), mouth_first ? "mouth in front eats" : "mouth behind does not eat", 640, 400);
     check(eaten || s->food[0].x < 97, eaten ? "food is gone" : "food is pushed ahead", 640, 400);
+    sim_destroy(s);
+}
+
+// The same leaf must live in the light and starve in the dark
+static void test_light(bool lit) {
+    Sim *s = sim_create(1, 1);
+    s->params.mutation_rate = 0;
+    s->params.light_depth = 100;
+    s->params.flow = 0;
+    Genome g = {.count = 1, .cells = {{0, 0, CELL_LEAF, 0}}};
+    Body b = body_make(&s->rng, &g, 100, lit ? 10.0f : 300.0f, ENERGY(2), 0);
+    creature_add(s, &b, &g);
+    for (int i = 0; i < 45 * 30; i++) sim_step(s);
+    check((s->creature_count > 0) == lit, lit ? "leaf lives in the light" : "leaf starves in the dark", 640, 400);
     sim_destroy(s);
 }
 
@@ -69,8 +84,14 @@ static void test_world(int width, int height, int steps) {
     check(same, "same result with one and all threads", width, height);
 
     SimStats st = sim_stats(s);
-    double expected = (double)GROUND_START * s->ground_w * s->ground_h;
-    check(st.energy_living + st.energy_food + st.energy_ground == expected, "energy total unchanged", width, height);
+    double expected = (double)WATER_START * s->water_w * s->water_h;
+    check(st.energy_living + st.energy_food + st.energy_water == expected, "energy total unchanged", width, height);
+
+    bool inside = true, balanced = true;
+    for (int i = 0; i < s->creature_count; i++) inside &= s->bodies[i].y > 0 && s->bodies[i].y < s->height;
+    for (int i = 0; i < s->water_w * s->water_h; i++) balanced &= s->water[i] >= 0;
+    check(inside, "creatures stay between surface and floor", width, height);
+    check(balanced, "no water tile owes energy", width, height);
 
     index_items(s);
     float worst = 0;
@@ -100,9 +121,33 @@ static void test_world(int width, int height, int steps) {
     sim_destroy(single);
 }
 
+// Water must carry things up above a vent, also at the strongest flow
+static void test_flow(void) {
+    Sim *s = sim_create(1, 0);
+    s->params.flow = 8;
+    sim_reset(s, 1, 640, 400, 0);
+    float vx, vy;
+    water_velocity(s, s->params.vent_x[0], 380, &vx, &vy);
+    check(vy < -2, "water rises above a vent", 640, 400);
+    food_drop(s, s->params.vent_x[0], 380, ENERGY(10));
+    for (int i = 0; i < 20 * 30; i++) sim_step(s);
+    check(s->food_count == 1 && s->food[0].y < 330, "food is carried up", 640, 400);
+    bool positive = true;
+    int64_t total = s->food[0].energy;
+    for (int i = 0; i < s->water_w * s->water_h; i++) {
+        positive &= s->water[i] >= 0;
+        total += s->water[i];
+    }
+    check(positive && total == (int64_t)ENERGY(WATER_START) * s->water_w * s->water_h + ENERGY(10), "flow keeps all energy", 640, 400);
+    sim_destroy(s);
+}
+
 int main(void) {
+    test_flow();
     test_mouth_side(1);
     test_mouth_side(0);
+    test_light(true);
+    test_light(false);
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory
     test_world(64, 64, 3000);
     test_world(68, 1200, 600);

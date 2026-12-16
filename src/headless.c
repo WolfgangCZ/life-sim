@@ -21,16 +21,16 @@ int main(int argc, char **argv) {
     int report = seconds > 12 ? seconds / 12 : 1;
     double last = wall_seconds();
     printf("%d threads\n", sim_threads(s));
-    printf("  time creat  cells   food  size  gen |  leaf mouth mixed  none movers | living  food ground   total | ms/step\n");
+    printf("  time creat  cells   food  size  gen |  leaf mouth mixed  none movers | living  food  water   total | ms/step\n");
     for (int t = 0; t <= seconds; t++) {
         if (t % report == 0) {
             double now = wall_seconds();
             double ms = t ? (now - last) * 1000.0 / (30.0 * report) : 0;
             SimStats st = sim_stats(s);
-            double total = st.energy_living + st.energy_food + st.energy_ground;
+            double total = st.energy_living + st.energy_food + st.energy_water;
             printf("%6d %5d %6d %6d %5.2f %4d | %5d %5d %5d %5d %6d | %5.1f%% %4.1f%% %5.1f%% %7.0f | %.3f\n", t, st.creatures, st.cells, st.food,
                    st.avg_cells, st.max_generation, st.leaf_only, st.mouth_only, st.mixed, st.neither, st.movers,
-                   100 * st.energy_living / total, 100 * st.energy_food / total, 100 * st.energy_ground / total, total, ms);
+                   100 * st.energy_living / total, 100 * st.energy_food / total, 100 * st.energy_water / total, total, ms);
             last = now;
         }
         for (int i = 0; i < 30; i++) sim_step(s);
