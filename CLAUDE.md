@@ -19,6 +19,8 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
    - Compute sin/cos once per creature, never per cell.
    - Draw in batches and skip what is off screen.
    - Measure before and after changing `sim_step` with `life_headless`, and report ms/step.
+   - A comment that starts with `Speed:` marks code that is written in a roundabout way on purpose, because it
+     was measured to be faster. Keep it that way, or measure again before simplifying it.
 2. **Emergence.** Set rules and let different kinds of creatures emerge; never target an exact behaviour.
    - No code for species, roles or goals ("herbivore", "hunt", "flee"), and no fitness score.
      Such names are allowed only in statistics.

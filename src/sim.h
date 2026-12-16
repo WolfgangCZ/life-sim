@@ -91,6 +91,7 @@ typedef struct {
     bool reaches_food;
     bool injured;  // a cell broke in this step
     bool wired;  // has connections, so its signals matter
+    bool grabs;  // has grab cells, whose grip is worked out whenever its cells are placed
 } Body;
 
 // What each type of cell cost when the creature was built. It is released again when a cell is lost,
@@ -219,6 +220,7 @@ typedef struct {
     int item_tile[MAX_ITEMS];
     int item_owner[MAX_ITEMS];
     uint8_t item_touch[MAX_ITEMS];  // what it does to others: TOUCH_SHARP, or how firmly it holds, up to TOUCH_GRIP
+    uint8_t item_stripe[MAX_ITEMS];  // which stripe of tile rows it is in
     int items_by_stripe[MAX_ITEMS];
     int stripe_fill[MAX_CHUNKS][MAX_STRIPES];
     int stripe_start[MAX_STRIPES + 1];
@@ -226,9 +228,9 @@ typedef struct {
 
     // The same items sorted by tile: tile t owns [tile_start[t], tile_start[t + 1])
     int tile_start[MAX_TILES + 1];
-    // Slightly longer than needed, because items are read in groups of four
-    float sorted_x[MAX_ITEMS + 4], sorted_y[MAX_ITEMS + 4];
-    int sorted_owner[MAX_ITEMS + 4];
+    // Slightly longer than needed, because items are read in groups of eight
+    float sorted_x[MAX_ITEMS + 8], sorted_y[MAX_ITEMS + 8];
+    int sorted_owner[MAX_ITEMS + 8];
     uint8_t sorted_touch[MAX_ITEMS];
 
     int food_count;

@@ -91,9 +91,48 @@ static uint64_t creature_rng(const Sim *s, const Body *b) {
     return mix(s->seed ^ mix(((uint64_t)b->id << 32) + s->step));
 }
 
+// Speed: comments that start like this one mark code that is shaped the way it is to be fast. It was
+// measured; measure again (life_headless) before making it simpler.
+
+// Speed: the cell loops must not call functions for small things. Compilers leave large functions out of
+// line unless they are told otherwise.
+#if defined(_MSC_VER)
+#define ALWAYS_INLINE static __forceinline
+#else
+#define ALWAYS_INLINE static inline __attribute__((always_inline))
+#endif
+
+// Speed: each kind of data of a creature lies in its own array, far from the others, and with many creatures
+// they do not fit in the processor's cache. Asking for the data of a creature a few rounds before its turn
+// lets the memory deliver it while the creatures before it are worked on. It changes no result, and
+// asking for memory past the end of an array is harmless.
+#if defined(USE_SSE2)
+#define FETCH(pointer) _mm_prefetch((const char *)(pointer), _MM_HINT_T0)
+#elif defined(__GNUC__)
+#define FETCH(pointer) __builtin_prefetch(pointer)
+#else
+#define FETCH(pointer) ((void)0)
+#endif
+// How many creatures ahead. Measured: anything from half to twice these is equally fast.
+#define FETCH_AHEAD_PLACE 8  // while placing cells, which takes little time per creature
+#define FETCH_AHEAD_ACT 3    // while acting, which takes more
+#define FETCH_LINE 64        // bytes that arrive together
+
+// The wires of a creature and the signals they carry: enough for the first cells and wires, which is
+// all that most creatures have
+ALWAYS_INLINE void fetch_wiring(const Sim *s, int i) {
+    FETCH(&s->wirings[i]);
+    FETCH((const char *)&s->wirings[i] + FETCH_LINE);
+    FETCH(&s->signals[i]);
+}
+
 // --- Grid helpers ---------------------------------------------------------
 static int mini(int a, int b) { return a < b ? a : b; }
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+// Speed: fmaxf and fminf are real function calls with Visual Studio. These give the same results for
+// everything but NaN, which never gets here.
+static float above_zero(float v) { return v > 0 ? v : 0; }
+static float at_most_one(float v) { return v < 1 ? v : 1; }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static int wrap_index(int i, int n) { return i < 0 ? i + n : i >= n ? i - n : i; }
 
@@ -109,22 +148,42 @@ static int water_at(const Sim *s, float x, float y) {
 // A run of sorted items near a position. The shift is added to distances across an edge.
 typedef struct { int from, to; float shift_x; } Range;
 
-// Finds all items within 1 TILE of a position: the 3 x 3 tiles around it. Returns the number of ranges.
-static int nearby(const Sim *s, float x, float y, Range out[9]) {
+// How much farther than needed a search looks, so that rounding never hides something that touches
+#define NEAR_MARGIN (1.0f / 256)
+
+// Finds all items within reach of a position, which is at most 1 TILE: those in its own tile, and in the
+// tiles beside it that it is close enough to. Mostly that is 2 x 2 tiles of the 3 x 3 around it.
+// Returns the number of ranges.
+// Speed: looking only at the tiles within reach halves the items to test. A reach of TILE gives all 3 x 3.
+static int nearby(const Sim *s, float x, float y, float reach, Range out[9]) {
     int w = s->grid_w, h = s->grid_h, n = 0;
     int tx = mini((int)x / TILE, w - 1), ty = clampi((int)y / TILE, 0, h - 1);
-    for (int ny = ty > 0 ? ty - 1 : 0; ny <= ty + 1 && ny < h; ny++) {
-        const int *start = &s->tile_start[ny * w];
-        if (tx > 0 && tx < w - 1) {  // three tiles in a row are contiguous in memory
-            out[n++] = (Range){start[tx - 1], start[tx + 2], 0};
-            continue;
-        }
-        for (int nx = tx - 1; nx <= tx + 1; nx++) {
-            int t = wrap_index(nx, w);
-            out[n++] = (Range){start[t], start[t + 1], nx < 0 ? -s->width : nx >= w ? s->width : 0};
-        }
+    float in_x = x - (float)(tx * TILE), in_y = clampf(y - (float)(ty * TILE), 0, TILE), far = reach + NEAR_MARGIN;
+    int x0 = tx - (in_x < far), x1 = tx + (in_x > TILE - far);
+    int y0 = ty - (in_y < far), y1 = ty + (in_y > TILE - far);
+    if (y0 < 0) y0 = 0;
+    if (y1 > h - 1) y1 = h - 1;
+    if (x0 >= 0 && x1 < w) {  // nearly always; tiles in a row are contiguous in memory
+        const int *start = &s->tile_start[y0 * w + x0];
+        for (int ny = y0, span = x1 - x0 + 1; ny <= y1; ny++, start += w) out[n++] = (Range){start[0], start[span], 0};
+    } else {
+        for (int ny = y0; ny <= y1; ny++)
+            for (int nx = x0; nx <= x1; nx++) {
+                const int *start = &s->tile_start[ny * w + wrap_index(nx, w)];
+                out[n++] = (Range){start[0], start[1], nx < 0 ? -s->width : nx >= w ? s->width : 0};
+            }
     }
     return n;
+}
+
+static int lowest_bit(int v) {  // v must not be 0
+#if defined(_MSC_VER)
+    unsigned long at;
+    _BitScanForward(&at, (unsigned long)v);
+    return (int)at;
+#else
+    return __builtin_ctz((unsigned)v);
+#endif
 }
 
 // --- Creatures ------------------------------------------------------------
@@ -153,6 +212,8 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
     b->max_energy = storage(p, g);
     b->push = g->traits[TRAIT_PUSH];
     b->wired = wires > 0;
+    b->grabs = false;
+    for (int i = 0; i < g->count; i++) b->grabs |= g->cells[i].type == CELL_GRAB;
     b->upkeep = p->wire_upkeep * wires + p->dna_repair_cost * g->traits[TRAIT_DNA_REPAIR] * g->count;
 
     float mass = 0, inertia = 0;
@@ -380,7 +441,7 @@ static bool spot_is_free(const Sim *s, float x, float y, int creature) {
     if (y < 0.5f || y > s->height - 0.5f) return false;
     x = wrap_position(x, s->width);
     Range ranges[9];
-    int n = nearby(s, x, y, ranges);
+    int n = nearby(s, x, y, 1.0f, ranges);
     for (int r = 0; r < n; r++)
         for (int j = ranges[r].from; j < ranges[r].to; j++) {
             float dx = s->sorted_x[j] - x + ranges[r].shift_x, dy = s->sorted_y[j] - y;
@@ -498,14 +559,15 @@ static void carry_out_division(Sim *s, int i) {
 
 // How firmly a grab cell holds
 static float grip_of(const Sim *s, int i, int k) {
-    const Wiring *wiring = &s->wirings[i];
     float grip = s->plans[i].traits[TRAIT_GRIP];
-    if (wiring->connected >> k & 1) {
+    // Speed: most creatures have no wires. Asking the body first saves reading their (empty) wiring from memory.
+    if (s->bodies[i].wired && s->wirings[i].connected >> k & 1) {
+        const Wiring *wiring = &s->wirings[i];
         grip = 0;
         for (int w = 0; w < wiring->count; w++)
             if (wiring->wires[w].to == k) grip += wire_source(&s->signals[i], wiring->wires[w]) * (float)wiring->wires[w].weight / WEIGHT_ONE;
     }
-    return clampf(grip, 0, 1) * fmaxf(0, 1 - s->damage[i].of[k] / s->params.cells[CELL_GRAB].toughness);
+    return clampf(grip, 0, 1) * above_zero(1 - s->damage[i].of[k] / s->params.cells[CELL_GRAB].toughness);
 }
 
 static void count_chunk_cells(void *context, int begin, int end) {
@@ -523,6 +585,14 @@ static void place_chunk_cells(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         const BodyCell *cells = s->plans[i].cells;
+        // Speed: see FETCH. Only bodies of this chunk are looked at, others are being written by other threads.
+        int later = i + FETCH_AHEAD_PLACE;
+        FETCH(&s->plans[later]);
+        if (later < end && s->bodies[later].grabs) {  // what grip_of reads
+            FETCH(s->plans[later].traits);
+            FETCH(&s->damage[later]);
+            if (s->bodies[later].wired) fetch_wiring(s, later);
+        }
         b->first_cell = n;
         for (int k = 0; k < b->cell_count; k++, n++) {
             float x, y;
@@ -534,6 +604,7 @@ static void place_chunk_cells(void *context, int begin, int end) {
             s->item_tile[n] = ty * s->grid_w + mini((int)x / TILE, s->grid_w - 1);
             s->item_owner[n] = i;
             s->item_touch[n] = cells[k].type == CELL_SPIKE ? TOUCH_SHARP : cells[k].type == CELL_GRAB ? (uint8_t)(TOUCH_GRIP * grip_of(s, i, k)) : 0;
+            s->item_stripe[n] = (uint8_t)(ty / STRIPE_ROWS);
             count[ty / STRIPE_ROWS]++;
         }
     }
@@ -552,17 +623,20 @@ static void place_chunk_food(void *context, int begin, int end) {
         s->item_tile[n] = t;
         s->item_owner[n] = f->energy > 0 ? ~i : EATEN;
         s->item_touch[n] = 0;
-        count[t / s->grid_w / STRIPE_ROWS]++;
+        s->item_stripe[n] = (uint8_t)(t / s->grid_w / STRIPE_ROWS);
+        count[s->item_stripe[n]]++;
     }
 }
 
 static void hand_to_stripes(void *context, int begin, int end) {
     Sim *s = context;
-    int chunk = begin, tiles_per_stripe = STRIPE_ROWS * s->grid_w;
+    int chunk = begin;
     int *fill = s->stripe_fill[chunk];
     (void)end;
+    // Speed: the stripe was noted when the item was placed. Working it out from the tile here would take
+    // a division per item.
     for (int n = s->chunk_first_item[chunk]; n < s->chunk_first_item[chunk + 1]; n++)
-        s->items_by_stripe[fill[s->item_tile[n] / tiles_per_stripe]++] = n;
+        s->items_by_stripe[fill[s->item_stripe[n]]++] = n;
 }
 
 static void sort_stripe(void *context, int begin, int end) {
@@ -683,7 +757,7 @@ static float contact_force(float dx, float dy, float d2, float reach, float rvx,
     float d = sqrtf(d2), nx = dx / d, ny = dy / d;
     float vn = rvx * nx + rvy * ny;
     float vt = -rvx * ny + rvy * nx;
-    float fn = fmaxf(0.0f, STIFFNESS * (reach - d) - DAMPING * vn);  // the contact itself never pulls
+    float fn = above_zero(STIFFNESS * (reach - d) - DAMPING * vn);  // the contact itself never pulls
     float ft = -(FRICTION + hold.friction) * vt, push = fn - hold.pull;
     *fx = ny * ft - nx * push;
     *fy = -ny * push - nx * ft;
@@ -706,7 +780,8 @@ typedef struct {
     bool touches;    // result: whether there is anything
 } Toucher;
 
-static Toucher toucher(const Sim *s, int creature, int cell) {
+// (inline only so that compilers do not complain: here just the tests use it, see act_chunk)
+ALWAYS_INLINE Toucher toucher(const Sim *s, int creature, int cell) {
     int n = s->bodies[creature].first_cell + cell;
     return (Toucher){.creature = creature, .cell = cell, .x = s->item_x[n], .y = s->item_y[n], .touch = s->item_touch[n]};
 }
@@ -748,7 +823,7 @@ static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx,
 }
 
 // The surface and the floor are solid, and can be held. They do not give way, so that can be firmer.
-static void touch_edges(const Sim *s, Body *b, Toucher *t) {
+ALWAYS_INLINE void touch_edges(const Sim *s, Body *b, Toucher *t) {
     float above = 0.5f - t->y, below = t->y - (s->height - 0.5f);
     if (above <= 0 && below <= 0) return;
     Hold hold = hold_between(s, t->touch, 0);
@@ -758,41 +833,79 @@ static void touch_edges(const Sim *s, Body *b, Toucher *t) {
     t->touches = true;
 }
 
-// Finds everything a cell touches, testing four items at once where possible
-static void touch_neighbours(Sim *s, Toucher *t) {
-    int creature = t->creature;
-    float x = t->x, y = t->y;
-    Range ranges[9];
-    int n = nearby(s, x, y, ranges);
-    for (int r = 0; r < n; r++) {
-        Range range = ranges[r];
 #ifdef USE_SSE2
-        __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), one = _mm_set1_ps(1.0f);
-        __m128 shift_x4 = _mm_set1_ps(range.shift_x);
-        __m128i creature4 = _mm_set1_epi32(creature);
-        for (int j = range.from; j < range.to; j += 4) {
-            __m128 dx = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_x[j]), x4), shift_x4);
-            __m128 dy = _mm_sub_ps(_mm_loadu_ps(&s->sorted_y[j]), y4);
-            __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), one);
-            __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), creature4);
-            int hits = _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(own), near4));
-            // Items past the end can be real neighbours from the next row and would count twice
-            if (range.to - j < 4) hits &= (1 << (range.to - j)) - 1;
-            for (int k = j; hits; k++, hits >>= 1) {
-                if (!(hits & 1)) continue;
-                float hx = s->sorted_x[k] - x + range.shift_x, hy = s->sorted_y[k] - y;
-                touch_item(s, t, s->sorted_owner[k], s->sorted_touch[k], hx, hy, hx * hx + hy * hy);
-            }
-        }
-#else
-        for (int j = range.from; j < range.to; j++) {
-            float dx = s->sorted_x[j] - x + range.shift_x, dy = s->sorted_y[j] - y;
-            float d2 = dx * dx + dy * dy;
-            if (d2 < 1.0f && s->sorted_owner[j] != creature)
-                touch_item(s, t, s->sorted_owner[j], s->sorted_touch[j], dx, dy, d2);
-        }
+// Which of the four items from j on are closer than 1 to a position and belong to someone else, as bits
+ALWAYS_INLINE int near_four(const Sim *s, int j, __m128 x4, __m128 y4, __m128 shift_x4, __m128i creature4) {
+    __m128 dx = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_x[j]), x4), shift_x4);
+    __m128 dy = _mm_sub_ps(_mm_loadu_ps(&s->sorted_y[j]), y4);
+    __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), _mm_set1_ps(1.0f));
+    __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), creature4);
+    return _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(own), near4));
+}
 #endif
+
+// Everything in one run of sorted items that a cell touches.
+// Speed: the processor guesses which way each branch goes, and a wrong guess costs more than testing a
+// few items. So this always tests eight items at once, whether the run has that many or not (even none):
+// while nothing touches, every branch goes the same way nearly every time. Do not turn it into a loop
+// that stops at the end of the run.
+ALWAYS_INLINE void touch_run(Sim *s, Toucher *t, int from, int to, float shift_x) {
+    float x = t->x, y = t->y;
+#ifdef USE_SSE2
+    __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), shift_x4 = _mm_set1_ps(shift_x);
+    __m128i creature4 = _mm_set1_epi32(t->creature);
+    int j = from;
+    do {
+        int left = to - j;
+        int hits = near_four(s, j, x4, y4, shift_x4, creature4) | near_four(s, j + 4, x4, y4, shift_x4, creature4) << 4;
+        // Items past the end can be real neighbours from the next row and would count twice
+        hits &= (1 << (left < 8 ? left : 8)) - 1;
+        while (hits) {
+            int k = j + lowest_bit(hits);
+            hits &= hits - 1;
+            float hx = s->sorted_x[k] - x + shift_x, hy = s->sorted_y[k] - y;
+            touch_item(s, t, s->sorted_owner[k], s->sorted_touch[k], hx, hy, hx * hx + hy * hy);
+        }
+        j += 8;
+    } while (j < to);
+#else
+    for (int j = from; j < to; j++) {
+        float dx = s->sorted_x[j] - x + shift_x, dy = s->sorted_y[j] - y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < 1.0f && s->sorted_owner[j] != t->creature) touch_item(s, t, s->sorted_owner[j], s->sorted_touch[j], dx, dy, d2);
     }
+#endif
+}
+
+// For the few cells at the left and right edge of the world, or exactly between two tiles
+static void touch_neighbours_anywhere(Sim *s, Toucher *t) {
+    Range ranges[9];
+    int n = nearby(s, t->x, t->y, 1.0f, ranges);
+    for (int r = 0; r < n; r++) touch_run(s, t, ranges[r].from, ranges[r].to, ranges[r].shift_x);
+}
+
+// Finds everything a cell touches.
+// Speed: this is the innermost loop of the simulation. It does by hand what nearby() does, for the usual
+// case of two rows of tiles that do not cross the edge of the world, and always looks at exactly two rows
+// (the second may be empty), so that it runs the same way for nearly every cell. The order in which things
+// are found must stay the same, because forces are added up in that order.
+ALWAYS_INLINE void touch_neighbours(Sim *s, Toucher *t) {
+    int w = s->grid_w, h = s->grid_h;
+    float x = t->x, y = t->y;
+    int tx = mini((int)x / TILE, w - 1), ty = clampi((int)y / TILE, 0, h - 1);
+    float in_x = x - (float)(tx * TILE), in_y = clampf(y - (float)(ty * TILE), 0, TILE), far = 1.0f + NEAR_MARGIN;
+    int x0 = tx - (in_x < far), x1 = tx + (in_x > TILE - far);
+    int y0 = ty - (in_y < far), y1 = ty + (in_y > TILE - far);
+    if (y0 < 0) y0 = 0;
+    if (y1 > h - 1) y1 = h - 1;
+    if (x0 < 0 || x1 >= w || y1 - y0 > 1) {
+        touch_neighbours_anywhere(s, t);
+        return;
+    }
+    const int *first = &s->tile_start[y0 * w + x0], *second = first + (y1 - y0) * w;
+    int span = x1 - x0 + 1;
+    touch_run(s, t, first[0], first[span], 0);
+    touch_run(s, t, second[0], y1 > y0 ? second[span] : second[0], 0);
 }
 
 // Force of everything that touches a piece of food. Contacts between two pieces are weaker, like their
@@ -800,7 +913,7 @@ static void touch_neighbours(Sim *s, Toucher *t) {
 static void push_food(const Sim *s, int food, float *fx, float *fy) {
     const Food *f = &s->food[food];
     Range ranges[9];
-    int n = nearby(s, f->x, f->y, ranges);
+    int n = nearby(s, f->x, f->y, FOOD_REACH, ranges);
     *fx = *fy = 0;
     for (int r = 0; r < n; r++)
         for (int j = ranges[r].from; j < ranges[r].to; j++) {
@@ -1066,9 +1179,10 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
 // --- Cell behaviour -------------------------------------------------------
 // Several mouths may touch the same food. All of them claim it first, then the closest one
 // eats it. Uses the grid, which still has the positions from the start of the step.
+// A mouth also takes what another mouth of its creature has claimed, anywhere in the 3 x 3 tiles around it.
 static void eat_claimed_food(Sim *s, int creature, float x, float y, Energy *content) {
     Range ranges[9];
-    int n = nearby(s, x, y, ranges);
+    int n = nearby(s, x, y, TILE, ranges);
     for (int r = 0; r < n; r++)
         for (int j = ranges[r].from; j < ranges[r].to; j++) {
             if (s->sorted_owner[j] >= 0 || s->sorted_owner[j] == EATEN) continue;
@@ -1082,8 +1196,28 @@ static void eat_claimed_food(Sim *s, int creature, float x, float y, Energy *con
         }
 }
 
-static void change_water(Sim *s, float x, float y, Energy change) {
-    atomic_add_i32(&s->water_change[water_at(s, x, y)], change);
+// Changes to the water that a thread has collected for one tile and not handed in yet.
+// Speed: handing in is an atomic operation. That is slow, and it stops the processor from working on
+// several cells at the same time. The cells of a creature and of its neighbours mostly lie in the same
+// tile, so their changes are added up here first. The sum that arrives is the same. Whoever uses a note
+// must hand it in at the end.
+typedef struct { int tile; Energy change; } WaterNote;
+
+static void hand_in_water(Sim *s, WaterNote *note) {
+    if (note->change != 0) atomic_add_i32(&s->water_change[note->tile], note->change);
+    note->change = 0;
+}
+
+ALWAYS_INLINE void change_water_tile(Sim *s, WaterNote *note, int tile, Energy change) {
+    if (tile != note->tile) {
+        hand_in_water(s, note);
+        note->tile = tile;
+    }
+    note->change += change;
+}
+
+ALWAYS_INLINE void change_water(Sim *s, WaterNote *note, float x, float y, Energy change) {
+    change_water_tile(s, note, water_at(s, x, y), change);
 }
 
 // First half of a step: reads other creatures and food, changes only its own creature
@@ -1091,10 +1225,22 @@ static void act_chunk(void *context, int begin, int end) {
     Sim *s = context;
     float per_damage[CELL_TYPE_COUNT];
     for (int t = 0; t < CELL_TYPE_COUNT; t++) per_damage[t] = 1 / s->params.cells[t].toughness;
+    // Speed: read once. The compiler cannot know that writing to a creature leaves these numbers alone,
+    // and would read and convert them again for every cell.
+    const Energy mouth_full = ENERGY(s->params.mouth_size);
+    const float leaf_share = s->params.leaf_rate * SIM_DT;
+    WaterNote water = {0};
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         const BodyCell *cells = s->plans[i].cells;
+        // Speed: see FETCH. Only bodies of this chunk are looked at, others are being written by other threads.
+        int later = i + FETCH_AHEAD_ACT;
+        FETCH(&s->plans[later]);
+        FETCH(&s->damage[later]);
+        FETCH(&s->contents[later]);
+        if (later < end && s->bodies[later].wired) fetch_wiring(s, later);
         float *signal = s->signals[i].of;
+        const float *damage = s->damage[i].of;
         bool wired = b->wired;  // without wires nobody reads the signals
         uint32_t connected = wired ? s->wirings[i].connected : 0;
         Inputs in;
@@ -1105,27 +1251,31 @@ static void act_chunk(void *context, int begin, int end) {
         // Used energy is not lost, it dissolves in the water
         Energy used = mini(b->energy, ENERGY((b->upkeep + b->effort) * s->params.upkeep * SIM_DT));
         b->energy -= used;
-        change_water(s, b->x, b->y, used);
+        change_water(s, &water, b->x, b->y, used);
 
         b->reaches_food = b->injured = false;
         b->effort = 0;
-        for (int k = 0; k < b->cell_count; k++) {
-            float x = s->item_x[b->first_cell + k], y = s->item_y[b->first_cell + k];
-            Toucher touch = toucher(s, i, k);
+        int first = b->first_cell, count = b->cell_count;
+        for (int k = 0; k < count; k++) {
+            // Speed: the same as toucher(s, i, k), written out. Visual Studio builds the copy that a function
+            // returns in memory first, which made the whole step a fifth slower when measured.
+            float x = s->item_x[first + k], y = s->item_y[first + k];
+            Toucher touch = {.creature = i, .cell = k, .x = x, .y = y, .touch = s->item_touch[first + k]};
             touch_edges(s, b, &touch);
-            touch.bites = cells[k].type == CELL_MOUTH && s->contents[i].of[k] < ENERGY(s->params.mouth_size);
+            touch.bites = cells[k].type == CELL_MOUTH && s->contents[i].of[k] < mouth_full;
             touch_neighbours(s, &touch);
             // A damaged cell does less, and its signal is weaker
-            float health = fmaxf(0, 1 - s->damage[i].of[k] * per_damage[cells[k].type]);
+            float health = above_zero(1 - damage[k] * per_damage[cells[k].type]);
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
                     float light = sim_light(s, y);
-                    float share = s->params.leaf_rate * SIM_DT * light * health;
-                    Energy offered = (Energy)((float)s->water[water_at(s, x, y)] * share);
+                    float share = leaf_share * light * health;
+                    int tile = water_at(s, x, y);
+                    Energy offered = (Energy)((float)s->water[tile] * share);
                     Energy taken = mini(offered, b->max_energy - b->energy);
                     b->energy += taken;
-                    change_water(s, x, y, -taken);
+                    change_water_tile(s, &water, tile, -taken);
                     if (wired) signal[k] = health * light / (1.0f + light);
                     break;
                 }
@@ -1135,8 +1285,8 @@ static void act_chunk(void *context, int begin, int end) {
                     Energy cost = (Energy)((float)digested * s->params.digest_cost);
                     *content -= digested;
                     b->energy += digested - cost;
-                    if (cost > 0) change_water(s, x, y, cost);
-                    if (wired) signal[k] = health * fminf(1, energy_value(*content) / s->params.mouth_size);
+                    if (cost > 0) change_water(s, &water, x, y, cost);
+                    if (wired) signal[k] = health * at_most_one(energy_value(*content) / s->params.mouth_size);
                     break;
                 }
                 case CELL_THRUSTER: {
@@ -1153,7 +1303,7 @@ static void act_chunk(void *context, int begin, int end) {
                     break;
                 case CELL_SHELL: break;
                 case CELL_SPIKE:  // does its damage in touch_item
-                    if (wired) signal[k] = health * fminf(1, touch.pressure / (s->params.thrust + 1e-6f));
+                    if (wired) signal[k] = health * at_most_one(touch.pressure / (s->params.thrust + 1e-6f));
                     break;
                 case CELL_EYE:
                     if (wired && (s->step + b->id) % EYE_STEPS == 0 && s->wirings[i].read >> k & 1) look(s, i, k, x, y, health);
@@ -1168,10 +1318,11 @@ static void act_chunk(void *context, int begin, int end) {
             }
         }
     }
+    hand_in_water(s, &water);
 }
 
 // Cells take damage, faster with age, and heal if the DNA says so. Returns whether one broke.
-static bool wear_and_heal(Sim *s, int i) {
+static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
     const Params *p = &s->params;
     const BodyPlan *plan = &s->plans[i];
     Body *b = &s->bodies[i];
@@ -1194,13 +1345,14 @@ static bool wear_and_heal(Sim *s, int i) {
         }
         broken |= *damage >= cell->toughness;
     }
-    if (used > 0) change_water(s, b->x, b->y, used);
+    if (used > 0) change_water(s, water, b->x, b->y, used);
     return broken;
 }
 
 // Second half: eats, ages and moves. Births, deaths and lost cells are only noted.
 static void finish_chunk(void *context, int begin, int end) {
     Sim *s = context;
+    WaterNote water = {0};
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         if (b->reaches_food) {
@@ -1215,7 +1367,7 @@ static void finish_chunk(void *context, int begin, int end) {
             continue;
         }
         bool time_to_wear = (s->step + b->id) % WEAR_STEPS == 0;
-        bool worn = time_to_wear && wear_and_heal(s, i);
+        bool worn = time_to_wear && wear_and_heal(s, i, &water);
         integrate(s, b);
         if (b->injured || worn) {
             s->event[i] = b->injured ? EVENT_INJURY : EVENT_WORN;
@@ -1230,6 +1382,7 @@ static void finish_chunk(void *context, int begin, int end) {
             if (divide(s, i, &child)) s->event[i] = EVENT_BIRTH;
         }
     }
+    hand_in_water(s, &water);
 }
 
 static void apply_water_change(void *context, int begin, int end) {
