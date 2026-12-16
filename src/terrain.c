@@ -1,9 +1,23 @@
 #include "terrain.h"
 
+#include "random.h"
+
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define TAU 6.28318530718f
+
+const TerrainText TERRAINS[TERRAIN_KIND_COUNT] = {
+    [TERRAIN_OPEN] = {"Open", "No stone"},
+    [TERRAIN_MAP] = {"Map", "A ready-made map of stone"},
+    [TERRAIN_WILD] = {"Wild", "Random rocks and currents, new each time"},
+    [TERRAIN_SEAS] = {"Seas", "Six seas, rich and poor, narrow doors"},
+    [TERRAIN_RIVER] = {"River", "A fast river with islands, calm banks"},
+    [TERRAIN_OASES] = {"Oases", "Small bright lights far apart in the dark"},
+    [TERRAIN_CAVES] = {"Caves", "A bright hall, dark tunnels to both sides"},
+    [TERRAIN_WHIRLS] = {"Whirls", "Four whirlpools, a light in the eye of each"},
+    [TERRAIN_MAZE] = {"Maze", "A maze with a few lights, new each time"}};
 
 typedef struct {
     uint8_t stone[MAX_WATER_TILES];
@@ -47,24 +61,233 @@ static bool table(float x, float y, float width, const float *n) {
     return under > 0 && dx < (under < 0.025f ? n[2] : 0.02f + 0.04f * under);
 }
 
-void terrain_build(Sim *s, TerrainKind terrain) {
+// --- Wild -----------------------------------------------------------------
+static float corner(uint32_t seed, int x, int y) { return (float)(mix(((uint64_t)seed << 32) ^ mix((uint64_t)(y * 4096 + x + 1))) >> 40) / 16777216.0f; }
+
+// Smooth random bumps, from 0 to 1. There are across of them from side to side, so they continue across the edge.
+static float bumps(uint32_t seed, float x, float y, int across) {
+    int left = (int)floorf(x), top = (int)floorf(y), x0 = ((left % across) + across) % across, x1 = (x0 + 1) % across;
+    float fx = x - left, fy = y - top;
+    fx *= fx * (3 - 2 * fx);
+    fy *= fy * (3 - 2 * fy);
+    float above = corner(seed, x0, top) + (corner(seed, x1, top) - corner(seed, x0, top)) * fx;
+    float below = corner(seed, x0, top + 1) + (corner(seed, x1, top + 1) - corner(seed, x0, top + 1)) * fx;
+    return above + (below - above) * fy;
+}
+
+static int by_height(const void *a, const void *b) { return (*(const float *)a > *(const float *)b) - (*(const float *)a < *(const float *)b); }
+
+// A landscape of large and small bumps, of which only the highest places rise out of the water. Around each light it is lower.
+static void grow_rocks(Map *m, uint32_t seed, const Sim *s) {
+    static const float STONE_SHARE = 0.15f;
+    static float height[MAX_WATER_TILES], sorted[MAX_WATER_TILES];
+    int tiles = m->w * m->h;
+    for (int i = 0; i < tiles; i++) {
+        float x = (i % m->w + 0.5f) / m->w, y = (i / m->w + 0.5f) / m->size, sum = 0, weight = 1;
+        for (int n = 0, across = (int)ceilf(5 * m->w / m->size); n < 4; n++, across *= 2, weight *= 0.5f)
+            sum += weight * bumps(seed + n, x * across, y * across * m->size / m->w, across);
+        float lower = 0;
+        for (int l = 0; l < s->params.light_count && s->params.world == WORLD_FLAT; l++) {
+            const Light *light = &s->params.lights[l];
+            float dx = wrap_delta(x * s->width - light->x, s->width) / s->height, dy = y - light->y / s->height;
+            lower = fmaxf(lower, 1 - sqrtf(dx * dx + dy * dy) / (0.35f * light->reach));
+        }
+        height[i] = sorted[i] = sum - 0.9f * lower;
+    }
+    qsort(sorted, tiles, sizeof sorted[0], by_height);
+    for (int i = 0; i < tiles; i++) m->stone[i] = height[i] > sorted[(int)(tiles * (1 - STONE_SHARE))];
+}
+
+// --- Scenarios ------------------------------------------------------------
+// Positions are shares of the width and the height, so that everything fits into any world
+
+static void block(Map *m, float x0, float y0, float x1, float y1, bool stone) {  // at least one tile thick
+    int left = (int)(x0 * m->w + 0.5f), top = (int)(y0 * m->h + 0.5f), right = (int)(x1 * m->w + 0.5f), bottom = (int)(y1 * m->h + 0.5f);
+    if (left > m->w - 1) left = m->w - 1;
+    if (top > m->h - 1) top = m->h - 1;
+    for (int y = top; y < m->h && (y < bottom || y == top); y++)
+        for (int x = left; x < m->w && (x < right || x == left); x++) m->stone[y * m->w + x] = stone;
+}
+
+static void boulder(Map *m, float x, float y, float radius) { carve(m, rock, (float[]){(x - 0.5f) * m->w / m->size, y, radius * fminf(1, m->w / m->size)}); }
+
+static void lights(Sim *s, Map *m, const Light *shares, int count) {  // never in stone
+    s->params.light_count = count;
+    for (int i = 0; i < count; i++) {
+        s->params.lights[i] = (Light){shares[i].x * s->width, shares[i].y * s->height, shares[i].strength, shares[i].reach};
+        m->stone[(int)(shares[i].y * m->h) * m->w + (int)(shares[i].x * m->w)] = 0;
+    }
+}
+
+// Life can hardly get from one sea to the next, so each goes its own way
+static void build_seas(Sim *s, Map *m) {
+    float half_door = 1.5f / m->w;
+    block(m, 0, 0.5f, 1, 0.5f, true);
+    for (int i = 0; i < 3; i++) {
+        block(m, i / 3.0f, 0, i / 3.0f, 1, true);
+        block(m, (i + 0.5f) / 3 - half_door, 0.5f, (i + 0.5f) / 3 + half_door, 0.5f, false);
+        for (int k = 0; k < 2; k++) block(m, i / 3.0f, k * 0.5f + 0.25f - 1.5f / m->h, i / 3.0f, k * 0.5f + 0.25f + 1.5f / m->h, false);
+    }
+    lights(s, m, (Light[]){{1 / 6.0f, 0.3f, 1.2f, 0.4f}, {0.5f, 0.2f, 0.5f, 0.4f}, {5 / 6.0f, 0.3f, 0.9f, 0.25f},
+                        {1 / 6.0f, 0.7f, 0.6f, 0.25f}, {0.5f, 0.8f, 1, 0.4f}, {5 / 6.0f, 0.7f, 0.4f, 0.6f}}, 6);
+}
+
+// All around the world. What cannot hold on drifts past light and dark.
+static void build_river(Sim *s, Map *m) {
+    static const float ISLANDS[][3] = {{0.12f, 0.47f, 0.035f}, {0.36f, 0.55f, 0.05f}, {0.6f, 0.46f, 0.04f}, {0.85f, 0.54f, 0.045f},
+                                       {0.24f, 0.25f, 0.06f}, {0.74f, 0.27f, 0.05f}, {0.02f, 0.76f, 0.06f}, {0.5f, 0.78f, 0.05f}};
+    for (int i = 0; i < (int)(sizeof ISLANDS / sizeof ISLANDS[0]); i++) boulder(m, ISLANDS[i][0], ISLANDS[i][1], ISLANDS[i][2]);
+    for (int i = 0; i < 8; i++) sim_draw_current(s, i / 8.0f * s->width, 0.5f * s->height, (i + 1) / 8.0f * s->width, 0.5f * s->height, 0.09f * s->height, 5);
+    lights(s, m, (Light[]){{0.1f, 0.15f, 1, 0.45f}, {0.5f, 0.2f, 0.8f, 0.35f}, {0.25f, 0.83f, 0.8f, 0.35f}, {0.75f, 0.82f, 1, 0.45f}}, 4);
+}
+
+// Between them there is only what drifts there
+static void build_oases(Sim *s, Map *m, uint32_t seed) {
+    terrain_new_currents(s, seed);
+    s->params.flow = 2;
+    static const Light OASES[] = {{0.12f, 0.2f, 2.0f, 0.27f}, {0.45f, 0.12f, 1.7f, 0.21f}, {0.8f, 0.25f, 2.2f, 0.24f},
+                                  {0.28f, 0.62f, 2.2f, 0.24f}, {0.6f, 0.58f, 1.7f, 0.3f}, {0.9f, 0.75f, 2.0f, 0.21f}, {0.5f, 0.9f, 2.0f, 0.24f}};
+    int count = (int)(sizeof OASES / sizeof OASES[0]);
+    for (int i = 0; i < count; i++) boulder(m, OASES[i].x + 0.07f * m->size / m->w, OASES[i].y + 0.07f, 0.03f);
+    lights(s, m, OASES, count);
+}
+
+// Light for leaves only in the middle. The current takes what dies there into the dark, and two tunnels hide a faint light.
+static void build_caves(Sim *s, Map *m) {
+    block(m, 0, 0, 0, 1, true);
+    for (int i = 1; i < 6; i++) {
+        block(m, 0, i / 6.0f, 0.34f, i / 6.0f, true);
+        block(m, 0.66f, i / 6.0f, 1, i / 6.0f, true);
+    }
+    sim_draw_current(s, 0.5f * s->width, 0.95f * s->height, 0.5f * s->width, 0.05f * s->height, 0.08f * s->height, 5);
+    lights(s, m, (Light[]){{0.5f, 0.35f, 1.2f, 0.4f}, {0.5f, 0.7f, 1, 0.35f}, {0.06f, 0.25f, 0.5f, 0.15f}, {0.94f, 0.75f, 0.5f, 0.15f}}, 4);
+}
+
+// Neighbours turn opposite ways, so their streams run together where they meet
+static void build_whirls(Sim *s, Map *m) {
+    float radius = 0.17f * fminf(s->width, s->height);
+    for (int i = 0; i < 4; i++) {
+        float x = (i % 2 ? 0.75f : 0.25f) * s->width, y = (i / 2 ? 0.75f : 0.25f) * s->height, way = i == 1 || i == 2 ? -1.0f : 1.0f;
+        for (int k = 0; k < 12; k++) {
+            float a = way * TAU * k / 12, b = way * TAU * (k + 1) / 12;
+            sim_draw_current(s, x + radius * cosf(a), y + radius * sinf(a), x + radius * cosf(b), y + radius * sinf(b), 0.3f * radius, 7);
+        }
+    }
+    boulder(m, 0.5f, 0.5f, 0.06f);
+    boulder(m, 0.02f, 0.5f, 0.05f);
+    lights(s, m, (Light[]){{0.25f, 0.25f, 1.8f, 0.45f}, {0.75f, 0.25f, 1.2f, 0.45f}, {0.25f, 0.75f, 1.2f, 0.45f}, {0.75f, 0.75f, 1.8f, 0.45f}}, 4);
+}
+
+// Walks at random to rooms that were not visited yet, and opens the walls on its way
+static void build_maze(Sim *s, Map *m, uint32_t seed) {
+    enum { ROOM = 10, MOST = MAX_WATER_TILES / (ROOM * ROOM) + 1024 };  // in tiles, with its wall
+    static bool visited[MOST];
+    static int path[MOST];
+    uint64_t rng = seed;
+    int columns = m->w / ROOM > 1 ? m->w / ROOM : 1, rows = m->h / ROOM > 1 ? m->h / ROOM : 1, length = 1;
+    memset(visited, 0, sizeof visited);
+    for (int i = 0; i < columns; i++) block(m, (float)i / columns, 0, (float)i / columns, 1, true);
+    for (int i = 1; i < rows; i++) block(m, 0, (float)i / rows, 1, (float)i / rows, true);
+    path[0] = 0;
+    visited[0] = true;
+    while (length > 0) {
+        int x = path[length - 1] % columns, y = path[length - 1] / columns, start = rnd_int(&rng, 4), side = -1, next = 0;
+        for (int k = 0; k < 4 && side < 0; k++) {
+            int to_x = (x + DX[(start + k) % 4] + columns) % columns, to_y = y + DY[(start + k) % 4];
+            if (to_y < 0 || to_y >= rows) continue;
+            next = to_y * columns + to_x;
+            if (!visited[next] || rnd_int(&rng, 16) == 0) side = (start + k) % 4;  // sometimes a second way, so there are rounds
+        }
+        if (side < 0) {
+            length--;
+            continue;
+        }
+        // The wall belongs to the room on its right, or below it
+        int wall_x = side == 0 ? (x + 1) % columns : x, wall_y = side == 1 ? y + 1 : y;
+        float inset_x = 1.5f / m->w, inset_y = 1.5f / m->h;
+        if (side % 2 == 0) block(m, (float)wall_x / columns, (float)y / rows + inset_y, (float)wall_x / columns, (float)(y + 1) / rows - 0.5f / m->h, false);
+        else block(m, (float)x / columns + inset_x, (float)wall_y / rows, (float)(x + 1) / columns - 0.5f / m->w, (float)wall_y / rows, false);
+        if (visited[next]) continue;
+        visited[next] = true;
+        path[length++] = next;
+    }
+    sim_set_stone(s, m->stone);
+    terrain_new_lights(s, seed);
+}
+
+static Map *empty_map(const Sim *s) {
     static Map m;
     memset(m.stone, 0, sizeof m.stone);
     m.w = s->water_w;
     m.h = s->water_h;
     m.size = (float)m.h;
+    return &m;
+}
+
+void terrain_new_rocks(Sim *s, uint32_t seed) {
+    Map *m = empty_map(s);
+    grow_rocks(m, seed, s);
+    sim_set_stone(s, m->stone);
+}
+
+void terrain_new_lights(Sim *s, uint32_t seed) {
+    uint64_t rng = seed;
+    Params *p = &s->params;
+    p->light_count = 2 + rnd_int(&rng, 5);
+    for (int i = 0; i < p->light_count; i++) {
+        Light *light = &p->lights[i];
+        float best = -1;
+        for (int tries = 0; tries < 10; tries++) {  // the place farthest from all others, not in stone
+            float x = rnd(&rng) * s->width, y = s->height * rnd_range(&rng, 0.1f, 0.9f), space = s->width;
+            for (int k = 0; k < i; k++) space = fminf(space, hypotf(wrap_delta(x - p->lights[k].x, s->width), y - p->lights[k].y));
+            if (s->stone[(int)(y / WATER_TILE) * s->water_w + (int)fminf(x / WATER_TILE, s->water_w - 1.0f)]) space = 0;
+            if (space <= best) continue;
+            best = space;
+            light->x = x;
+            light->y = y;
+        }
+        light->strength = rnd_range(&rng, 0.5f, 1.2f);
+        light->reach = rnd_range(&rng, 0.3f, 0.7f);
+    }
+}
+
+void terrain_new_currents(Sim *s, uint32_t seed) {
+    uint64_t rng = seed;
+    for (int i = 0; i < VENTS && s->params.world == WORLD_OCEAN; i++) s->params.vent_x[i] = rnd(&rng) * s->width;
+    if (s->params.world == WORLD_FLAT) s->params.currents = seed | 1;  // never 0
+    if (s->params.flow == 0) s->params.flow = 4;
+    sim_clear_drawn(s);
+}
+
+void terrain_build(Sim *s, TerrainKind terrain) {
+    Map *m = empty_map(s);
+    if (s->has_drawn) sim_clear_drawn(s);
+    if (terrain != TERRAIN_WILD && s->params.currents) {
+        s->params.currents = 0;
+        s->params.flow = sim_normal_params(s->params.world).flow;
+    }
     if (terrain == TERRAIN_MAP && s->params.world == WORLD_FLAT) {
         // Two broken rings around the light, and rocks in the dim corners
-        carve(&m, ring, (float[]){0.2f, 5, 0.08f, 0.25f});
-        carve(&m, ring, (float[]){0.38f, 8, 0.09f, 0});
+        carve(m, ring, (float[]){0.2f, 5, 0.08f, 0.25f});
+        carve(m, ring, (float[]){0.38f, 8, 0.09f, 0});
         static const float ROCKS[][3] = {{-0.62f, 0.2f, 0.06f}, {-0.68f, 0.55f, 0.045f}, {-0.55f, 0.83f, 0.07f},
                                          {0.6f, 0.16f, 0.05f},  {0.66f, 0.48f, 0.065f},  {0.58f, 0.84f, 0.05f}};
-        for (int i = 0; i < (int)(sizeof ROCKS / sizeof ROCKS[0]); i++) carve(&m, rock, ROCKS[i]);
+        for (int i = 0; i < (int)(sizeof ROCKS / sizeof ROCKS[0]); i++) carve(m, rock, ROCKS[i]);
+    } else if (terrain == TERRAIN_WILD) {
+        uint32_t seed = (uint32_t)mix(s->seed + 1);
+        terrain_new_currents(s, seed);
+        terrain_new_rocks(s, seed);
+        return;
     } else if (terrain == TERRAIN_MAP) {
-        carve(&m, hills, NULL);
-        carve(&m, table, (float[]){-0.42f, 0.4f, 0.13f});
-        carve(&m, table, (float[]){0.2f, 0.28f, 0.09f});
-        carve(&m, table, (float[]){0.58f, 0.6f, 0.15f});
-    }
-    sim_set_stone(s, m.stone);
+        carve(m, hills, NULL);
+        carve(m, table, (float[]){-0.42f, 0.4f, 0.13f});
+        carve(m, table, (float[]){0.2f, 0.28f, 0.09f});
+        carve(m, table, (float[]){0.58f, 0.6f, 0.15f});
+    } else if (terrain == TERRAIN_SEAS) build_seas(s, m);
+    else if (terrain == TERRAIN_RIVER) build_river(s, m);
+    else if (terrain == TERRAIN_OASES) build_oases(s, m, (uint32_t)mix(s->seed + 1));
+    else if (terrain == TERRAIN_CAVES) build_caves(s, m);
+    else if (terrain == TERRAIN_WHIRLS) build_whirls(s, m);
+    else if (terrain == TERRAIN_MAZE) build_maze(s, m, (uint32_t)mix(s->seed + 1));
+    sim_set_stone(s, m->stone);
 }

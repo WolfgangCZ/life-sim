@@ -1,4 +1,4 @@
-// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat|map]
+// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat|map|wild|seas|river|oases|caves|whirls|maze]
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,10 +18,14 @@ int main(int argc, char **argv) {
 
     Sim *s = sim_create(seed, threads);
     if (!s) return 1;
-    bool map = argc > 7 && strcmp(argv[7], "map") == 0;
-    if (map || (argc > 7 && strcmp(argv[7], "flat") == 0)) sim_set_world(s, WORLD_FLAT);
+    int terrain = TERRAIN_OPEN;
+    for (int i = 1; i < TERRAIN_KIND_COUNT && argc > 7; i++) {
+        const char *name = TERRAINS[i].name;
+        if (argv[7][0] == name[0] + 'a' - 'A' && strcmp(argv[7] + 1, name + 1) == 0) terrain = i;
+    }
+    if (argc > 7) sim_set_world(s, WORLD_FLAT);
     sim_reset(s, seed, width, height, 0);
-    if (map) terrain_build(s, TERRAIN_MAP);
+    if (terrain) terrain_build(s, terrain);
     sim_spawn_random(s, count);
 
     int report = seconds > 12 ? seconds / 12 : 1;

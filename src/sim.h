@@ -117,20 +117,16 @@ typedef struct {
 // The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
 typedef struct {
     float of[MAX_BODY_CELLS];
-    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes and eyespots
+    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes, eyespots and thrusters
 } Signals;
 
 static inline float wire_source(const Signals *s, Wire w) {
     return w.output == OUTPUT_MAIN ? s->of[w.from] : w.output == OUTPUT_NEAR ? s->nearness[w.from] : s->angle[w.from];
 }
 
-// What an eye can see. Directions are relative to the body, clockwise on the screen, 0 = to the right in its lattice.
-#define VIEW_DIRECTIONS 32
+// What an eye can see: everything up to half_width on both sides of the middle, in radians, clockwise on the screen from the right
 typedef struct {
-    uint32_t open;  // bit k: nothing of the body is in the way between k and k + 1 parts of a full turn
-    int open_count;
-    float range;
-    float middle, half_width;  // of the open directions, in radians
+    float range, middle, half_width;
 } View;
 
 // Food being digested in each mouth
@@ -159,15 +155,23 @@ typedef struct {
     Energy energy;
 } Food;
 
-// An ocean seen from the side, with light from above, or flat water seen from above, with one light in it
+// An ocean seen from the side, with light from above, or flat water seen from above, with lights in it
 typedef enum { WORLD_OCEAN, WORLD_FLAT, WORLD_KIND_COUNT } WorldKind;
+
+#define MAX_LIGHTS 8
+typedef struct {
+    float x, y;
+    float strength, reach;  // these multiply Params.light and light_depth
+} Light;
 
 typedef struct {
     WorldKind world;      // set it with sim_set_world
     float light;          // strength where it is brightest, 1 = normal
     float light_depth;    // how far it reaches
-    float light_x, light_y;  // where it is in a flat world
-    float flow;           // speed of the water above a vent, or of the whirl in a flat world
+    Light lights[MAX_LIGHTS];  // of a flat world; where they overlap, they add up
+    int light_count;           // at least 1
+    float flow;           // speed of the water above a vent, or of the currents in a flat world
+    uint32_t currents;    // flat world: 0 = one whirl around the light, any other number = random currents, different for each
     float vent_x[VENTS];
     float heat_reach;     // how high above a vent the water is warm, or how far around the light in a flat world
     float upkeep;         // upkeep multiplier
@@ -177,13 +181,15 @@ typedef struct {
     float mutation_chance, mutation_impact;
     uint32_t locked;                   // bit t: every new creature has the following value for trait t
     float locked_traits[TRAIT_COUNT];
-    float new_life;       // single cells that arise per minute and 1000 energy in cold water
+    float new_life;       // creatures that arise by themselves per minute and 1000 energy in cold water
+    float new_life_cells; // the largest of them have this many cells
     float heat_boost;     // how many times more arise at full heat, on top of that
     float nudges;         // strength of small random pushes, like Brownian motion
 
     CellStats cells[CELL_TYPE_COUNT];
     float push_upkeep;    // energy per second of a thruster at full power, on top of the cell's own
     float wire_upkeep;    // energy per second and wire
+    float neuron_time;    // seconds in which a memory follows its input, a rhythm swings once and a random neuron changes
     float divide_cost;    // energy used up per new cell, when dividing or growing back
     float digest_cost;    // share of the food that digesting uses up
     float digest_rate;    // energy a mouth digests per second
@@ -220,11 +226,6 @@ typedef struct {
 
     struct Jobs *jobs;
     Lineages *lineages;
-
-    // Which directions a cell blocks for an eye, by its position relative to the eye (worked out once)
-#define VIEW_REACH (2 * MAX_OFFSET)
-    uint32_t view_blocked[2 * VIEW_REACH + 1][2 * VIEW_REACH + 1];
-    float view_x[VIEW_DIRECTIONS + 1], view_y[VIEW_DIRECTIONS + 1];  // the borders between the directions
 
     uint64_t seed, rng;
     double time;
@@ -285,6 +286,8 @@ typedef struct {
     // Stream function at the tile corners. Water flows along its contour lines, so it can neither
     // pile up nor run out anywhere. The flow through a tile side is the difference of its ends.
     float stream[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];
+    float drawn[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];  // the part of it that was drawn by hand, see sim_draw_current
+    bool has_drawn;
 } Sim;
 
 typedef struct {
@@ -303,13 +306,17 @@ Params sim_normal_params(WorldKind world);  // for a world of 640 x 400
 // Changes the light, the flow and how things sink to what is normal there. Other numbers stay, and so does what lives.
 void sim_set_world(Sim *s, WorldKind world);
 void sim_destroy(Sim *s);
-// Keeps params and stone; the stone, the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
+// Keeps params, stone and drawn currents; these, the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
 // Puts stone where the map, with a byte for each water tile, is not 0, and removes it elsewhere. New stone dissolves what
 // it covers, and the energy from there spreads over all the water. Returns false if it would leave too little water.
 bool sim_set_stone(Sim *s, const uint8_t *map);
 // The same along a line, as wide as a brush. A radius of 0 is one tile.
 bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone);
+// Makes the water along a line flow in its direction, on top of the currents that are there anyway. It returns on both
+// sides. Drawing again does not add up. A speed of 0 calms what was drawn there.
+void sim_draw_current(Sim *s, float x0, float y0, float x1, float y1, float radius, float speed);
+void sim_clear_drawn(Sim *s);
 void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
 // For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
 bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
@@ -318,7 +325,7 @@ void sim_step(Sim *s);
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
-float sim_input(const Sim *s, int creature, int cell);  // what arrives at a cell right now, -1 to 1
+float sim_input(const Sim *s, int creature, int cell, Input input);  // what arrives at a cell right now, -1 to 1
 View sim_view(const Sim *s, int creature, int eye);
 void sim_copy(const Sim *s, int creature, Specimen *copy);
 void sim_exhibit(Sim *s, const Specimen *copy);  // until the next step, everything that reads a creature can read EXHIBIT
@@ -334,15 +341,22 @@ static inline float wrap_delta(float d, float size) {
     return d > size * 0.5f ? d - size : d < -size * 0.5f ? d + size : d;
 }
 
-// Full strength at the surface, or at the light of a flat world, fading to nothing at light_depth
+static inline float light_left(float away, float reach) {
+    float left = 1.0f - away / reach;
+    return left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left;
+}
+
+// Full strength at the surface, or at each light of a flat world, fading to nothing at light_depth
 static inline float sim_light(const Sim *s, float x, float y) {
-    float away = y;
-    if (s->params.world == WORLD_FLAT) {
-        float dx = wrap_delta(x - s->params.light_x, s->width), dy = y - s->params.light_y;
-        away = sqrtf(dx * dx + dy * dy);
+    const Params *p = &s->params;
+    if (p->world == WORLD_OCEAN) return p->light * light_left(y, p->light_depth);
+    float sum = 0;
+    for (int i = 0; i < p->light_count; i++) {
+        const Light *l = &p->lights[i];
+        float dx = wrap_delta(x - l->x, s->width), dy = y - l->y;
+        sum += l->strength * light_left(sqrtf(dx * dx + dy * dy), p->light_depth * l->reach);
     }
-    float left = 1.0f - away / s->params.light_depth;
-    return s->params.light * (left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left);
+    return p->light * sum;
 }
 
 static inline void water_velocity(const Sim *s, float x, float y, float *vx, float *vy) {

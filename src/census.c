@@ -22,7 +22,11 @@ static uint64_t body_key(const BodyPlan *p) {
         for (int k = 0; k < p->count; k++) {
             uint64_t type = p->cells[k].type, setting = 0;
             if (type == CELL_THRUSTER || type == CELL_EYESPOT) setting = (p->cells[k].setting + turn) % 4;
-            if (type == CELL_NEURON || type == CELL_EYE) setting = p->cells[k].setting;
+            if (type == CELL_NEURON) setting = p->cells[k].setting;
+            if (type == CELL_EYE) {  // how wide it sees does not matter
+                int faces = eye_faces(p->cells[k].setting) + turn * EYE_DIRECTIONS / 4;
+                setting = eye_setting(eye_sees(p->cells[k].setting), faces % EYE_DIRECTIONS, 1);
+            }
             if (type == CELL_MOUTH) setting = (p->cells[k].setting >= DIET_BOTH) + (p->cells[k].setting >= DIET_ONLY_PREY);  // only food, both or only prey
             key += mix(1 + (uint64_t)(x[k] - x0) + ((uint64_t)(y[k] - y0) << 8) + (type << 16) + (setting << 24));
         }
@@ -58,7 +62,7 @@ static bool passes(const Sim *s, int i, Filter f) {
         if (f.kind == FILTER_CELL && type == f.value) return true;
         if (f.kind == FILTER_NEURON && type == CELL_NEURON && setting == f.value) return true;
         if (f.kind == FILTER_MOUTH && type == CELL_MOUTH && bin(prey_share(setting)) == f.value) return true;
-        if (f.kind == FILTER_EYE && type == CELL_EYE && setting == f.value) return true;
+        if (f.kind == FILTER_EYE && type == CELL_EYE && eye_sees(setting) == f.value) return true;
     }
     return false;
 }
@@ -80,7 +84,7 @@ void census_take(Census *c, const Sim *s, Filter filter) {
             types |= 1u << type;
             if (type == CELL_NEURON) c->neurons[p->cells[k].setting]++;
             if (type == CELL_MOUTH) c->mouths[bin(prey_share(p->cells[k].setting))]++;
-            if (type == CELL_EYE) c->eyes[p->cells[k].setting]++;
+            if (type == CELL_EYE) c->eyes[eye_sees(p->cells[k].setting)]++;
         }
         for (int t = 0; t < CELL_TYPE_COUNT; t++) c->owners_by_type[t] += types >> t & 1;
         for (int t = 0; t < TRAIT_COUNT; t++) c->by_trait[t][bin(p->traits[t])]++;

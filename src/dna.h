@@ -13,10 +13,23 @@
 typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_EYESPOT, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
-typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
+typedef enum {
+    NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_MULTIPLY, NEURON_SIZE, NEURON_SWITCH,
+    NEURON_MEMORY, NEURON_RHYTHM, NEURON_RANDOM,  // these depend on time, see Params.neuron_time
+    NEURON_FUNCTION_COUNT
+} NeuronFunction;
 
 // What an eye sees
 typedef enum { SEES_FOOD, SEES_CREATURES, SEES_COUNT } Sees;
+
+// Where an eye faces, clockwise from the right of the body, and how wide it sees, from one step to all around
+#define EYE_STEP 45  // degrees
+#define EYE_DIRECTIONS (360 / EYE_STEP)
+#define EYE_SETTINGS (SEES_COUNT * EYE_DIRECTIONS * EYE_DIRECTIONS)
+static inline int eye_setting(int sees, int faces, int width) { return sees + SEES_COUNT * (faces + EYE_DIRECTIONS * (width - 1)); }
+static inline int eye_sees(int setting) { return setting % SEES_COUNT; }
+static inline int eye_faces(int setting) { return setting / SEES_COUNT % EYE_DIRECTIONS; }      // in steps, 0 to EYE_DIRECTIONS - 1
+static inline int eye_width(int setting) { return setting / SEES_COUNT / EYE_DIRECTIONS + 1; }  // in steps, 1 to EYE_DIRECTIONS
 
 // What a mouth is made for, from 0 = only food it finds to DIET_MAX = only prey, which it bites off other creatures.
 // About a third of all values each mean only food, both (20 to 80 % prey) and only prey.
@@ -30,8 +43,11 @@ static inline float prey_share(int diet) {
     return 0.2f + 0.6f * (float)(diet - DIET_BOTH) / (DIET_ONLY_PREY - 1 - DIET_BOTH);
 }
 
-// Eyes have all of them, eyespots the first and the angle, all other cells only the first
+// Eyes have all of them, eyespots and thrusters the first and the angle, all other cells only the first
 typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
+
+// Thrusters have both, all other cells only the first
+typedef enum { INPUT_MAIN, INPUT_TURN, INPUT_COUNT } Input;
 
 // Properties of the whole creature, each from 0 to 1
 typedef enum {
@@ -57,14 +73,15 @@ typedef struct {
 typedef struct {
     int8_t x, y;   // position on the body's own lattice
     uint8_t type;     // CellType
-    uint8_t setting;  // thruster and eyespot: direction in quarter turns; neuron: NeuronFunction; eye: Sees; mouth: diet
+    uint8_t setting;  // thruster and eyespot: direction in quarter turns; neuron: NeuronFunction; eye: see eye_setting; mouth: diet
 } BodyCell;
 
 // Carries the output of one cell to the input of another, or of the same
 typedef struct {
     uint8_t from, to;  // indices of cells
-    int16_t weight;    // in 1 / WEIGHT_ONE; the sizes of all weights into one cell add up to 1
+    int16_t weight;    // in 1 / WEIGHT_ONE; the sizes of all weights into one input add up to 1
     uint8_t output;    // which Output of the first cell it carries
+    uint8_t input;     // to which Input of the second
 } Wire;
 #define WEIGHT_ONE 32767
 
@@ -77,7 +94,8 @@ typedef struct {
 
 typedef struct {
     int count;
-    uint32_t connected;  // bit k: something is connected to the input of cell k
+    uint32_t connected;  // bit k: something is connected to the main input of cell k
+    uint32_t turned;     // bit k: the same for the turn input
     uint32_t read;       // bit k: something is connected to an output of cell k
     Wire wires[MAX_WIRES];
 } Wiring;
@@ -91,10 +109,15 @@ static inline bool takes_input(int type) {
 }
 
 static inline bool has_output(int type, int output) {
-    return output == OUTPUT_MAIN || type == CELL_EYE || (type == CELL_EYESPOT && output == OUTPUT_ANGLE);
+    return output == OUTPUT_MAIN || type == CELL_EYE || ((type == CELL_EYESPOT || type == CELL_THRUSTER) && output == OUTPUT_ANGLE);
+}
+
+static inline bool has_input(int type, int input) {
+    return input == INPUT_MAIN ? takes_input(type) : type == CELL_THRUSTER;
 }
 
 Dna dna_random(uint64_t *rng, int length);
+Dna dna_random_body(uint64_t *rng, int cells, int wires);  // random genes for that many, without any useless bits
 void dna_mutate(uint64_t *rng, Dna *dna, float impact);  // how many changes, and how far traits move
 // Any DNA can be read, but it may describe no cells at all
 void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
@@ -103,6 +126,7 @@ void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring);
 // How much of the larger body has no counterpart in the other, 0 to 1. Counts cells by what they are for, wherever they sit.
 float body_difference(const BodyPlan *a, const BodyPlan *b);
-void balance_weights(Wiring *wiring);  // makes the sizes of all weights into one cell add up to 1
+void add_wire(Wiring *wiring, Wire wire);
+void balance_weights(Wiring *wiring);  // makes the sizes of all weights into one input add up to 1
 
 #endif

@@ -35,13 +35,53 @@ static Body touch_everything(Sim *s, int i) {
     return result;
 }
 
+// All water of a ready-made world must be connected, with every light in it
+static void test_maps(void) {
+    static const int SIZES[][2] = {{64, 64}, {68, 1200}, {1000, 68}, {640, 400}, {1920, 1200}};
+    static int reached[MAX_WATER_TILES];
+    static bool seen[MAX_WATER_TILES];
+    Sim *s = sim_create(1, 1);
+    for (int n = 0; n < 5; n++) {
+        bool ok = true;
+        for (int t = TERRAIN_SEAS; t < TERRAIN_KIND_COUNT; t++) {
+            sim_set_world(s, WORLD_FLAT);
+            terrain_build(s, TERRAIN_OPEN);
+            sim_reset(s, 5, SIZES[n][0], SIZES[n][1], 0);
+            terrain_build(s, t);
+            int w = s->water_w, h = s->water_h, count = 0, open = 0;
+            for (int i = 0; i < w * h; i++) {
+                seen[i] = s->stone[i] != 0;
+                open += !seen[i];
+                if (count == 0 && !seen[i]) reached[count++] = i, seen[i] = true;
+            }
+            for (int i = 0; i < count; i++)
+                for (int k = 0; k < 4; k++) {
+                    int x = (reached[i] % w + (k == 0) - (k == 1) + w) % w, y = reached[i] / w + (k == 2) - (k == 3);
+                    if (y >= 0 && y < h && !seen[y * w + x]) seen[y * w + x] = true, reached[count++] = y * w + x;
+                }
+            ok &= count == open && s->params.light_count > 1;
+            for (int i = 0; i < s->params.light_count; i++)
+                ok &= !s->stone[(int)(s->params.lights[i].y / WATER_TILE) * w + (int)(s->params.lights[i].x / WATER_TILE)];
+            if (count != open) printf("%s: %d of %d tiles connected\n", TERRAINS[t].name, count, open);
+        }
+        check(ok, "scenarios are connected and lit", SIZES[n][0], SIZES[n][1]);
+    }
+    sim_destroy(s);
+}
+
 static void test_world(int width, int height, int steps, TerrainKind terrain) {
     Sim *s = sim_create(1, 0), *single = sim_create(1, 1);
     int creatures = width * height / 100;
+    if (terrain >= TERRAIN_WILD) sim_set_world(s, WORLD_FLAT), sim_set_world(single, WORLD_FLAT);
     sim_reset(s, 7, width, height, 0);
     sim_reset(single, 7, width, height, 0);
     terrain_build(s, terrain);
     terrain_build(single, terrain);
+    for (int i = 0; i < 12 && terrain == TERRAIN_WILD; i++) {  // strong ones, also over stone, edges and each other
+        float x = width * 0.09f * i, y = height * (i % 4) / 3.0f;
+        sim_draw_current(s, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
+        sim_draw_current(single, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
+    }
     sim_spawn_random(s, creatures);
     sim_spawn_random(single, creatures);
     for (int i = 0; i < steps; i++) {
@@ -129,7 +169,7 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     for (int t = 0; t < TRAIT_COUNT; t++) ok &= p->traits[t] >= 0 && p->traits[t] <= 1;
     for (int i = 0; ok && i < p->count; i++) {
         bool attached = i == 0;  // to an earlier cell, which makes the whole body connected
-        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : p->cells[i].type == CELL_EYE ? SEES_COUNT : p->cells[i].type == CELL_MOUTH ? DIET_MAX + 1 : 4);
+        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : p->cells[i].type == CELL_EYE ? EYE_SETTINGS : p->cells[i].type == CELL_MOUTH ? DIET_MAX + 1 : 4);
         for (int k = 0; k < i; k++) {
             int distance = abs(p->cells[i].x - p->cells[k].x) + abs(p->cells[i].y - p->cells[k].y);
             attached |= distance == 1;
@@ -138,14 +178,15 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
         ok &= attached;
     }
     ok &= wiring->count >= 0 && wiring->count <= MAX_WIRES;
-    int sum[MAX_BODY_CELLS] = {0};
+    int sum[INPUT_COUNT][MAX_BODY_CELLS] = {0};
     for (int i = 0; ok && i < wiring->count; i++) {
         Wire w = wiring->wires[i];
-        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0 && has_output(p->cells[w.from].type, w.output);
-        if (ok) sum[w.to] += abs(w.weight);
+        ok &= w.from < p->count && w.to < p->count && has_input(p->cells[w.to].type, w.input) && w.weight != 0 && has_output(p->cells[w.from].type, w.output);
+        if (ok) sum[w.input][w.to] += abs(w.weight);
     }
     for (int i = 0; ok && i < MAX_BODY_CELLS; i++)
-        ok &= wiring->connected >> i & 1 ? abs(sum[i] - WEIGHT_ONE) <= MAX_WIRES : sum[i] == 0;
+        for (int n = 0; n < INPUT_COUNT; n++)
+            ok &= (n == INPUT_TURN ? wiring->turned : wiring->connected) >> i & 1 ? abs(sum[n][i] - WEIGHT_ONE) <= MAX_WIRES : sum[n][i] == 0;
     return ok;
 }
 
@@ -222,8 +263,8 @@ static void test_dna_write(void) {
         written++;
         bool traits = true;  // rounded
         for (int t = 0; t < TRAIT_COUNT; t++) traits &= fabsf(plan.traits[t] - again.traits[t]) < 0.01f;
-        for (int w = 0; w < wiring.count; w++) traits &= wiring.wires[w].output == wiring_again.wires[w].output;
-        same += traits && plan.count == again.count && !memcmp(plan.cells, again.cells, sizeof plan.cells) && wiring.count == wiring_again.count && wiring.connected == wiring_again.connected && wiring.read == wiring_again.read;
+        for (int w = 0; w < wiring.count; w++) traits &= wiring.wires[w].output == wiring_again.wires[w].output && wiring.wires[w].input == wiring_again.wires[w].input;
+        same += traits && plan.count == again.count && !memcmp(plan.cells, again.cells, sizeof plan.cells) && wiring.count == wiring_again.count && wiring.connected == wiring_again.connected && wiring.turned == wiring_again.turned && wiring.read == wiring_again.read;
     }
     check(written > 1000 && same == written, "written DNA reads back the same", 0, 0);
 }
@@ -369,15 +410,18 @@ static void test_census(void) {
     bool ok = sized == st.creatures && cells == st.cells && wired == st.wired && c.kinds > 1 && c.common_count == CENSUS_BODIES;
     ok &= !memcmp(c.cells_by_type, st.cells_by_type, sizeof c.cells_by_type);
 
-    // Count the bodies of single cells again: they are the same if the type and neuron function are
-    int single[CELL_TYPE_COUNT][8] = {0}, most = 0;
+    // Count the bodies of single cells again: they are the same if the type and its setting are
+    int single[CELL_TYPE_COUNT][16] = {0}, most = 0;
     for (int i = 0; i < s->creature_count; i++) {
         BodyCell cell = s->plans[i].cells[0];
-        bool matters = cell.type == CELL_NEURON || cell.type == CELL_EYE;  // not the direction of a thruster
-        if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : cell.type == CELL_MOUTH ? (cell.setting >= DIET_BOTH) + (cell.setting >= DIET_ONLY_PREY) : 0]++;
+        int kind = 0;  // the direction of a thruster does not matter, that of an eye only if it is diagonal
+        if (cell.type == CELL_NEURON) kind = cell.setting;
+        if (cell.type == CELL_EYE) kind = 2 * eye_sees(cell.setting) + eye_faces(cell.setting) % 2;
+        if (cell.type == CELL_MOUTH) kind = (cell.setting >= DIET_BOTH) + (cell.setting >= DIET_ONLY_PREY);
+        if (s->plans[i].count == 1) single[cell.type][kind]++;
     }
-    for (int i = 0; i < CELL_TYPE_COUNT * 8; i++)
-        if (single[i / 8][i % 8] > most) most = single[i / 8][i % 8];
+    for (int i = 0; i < CELL_TYPE_COUNT * 16; i++)
+        if (single[i / 16][i % 16] > most) most = single[i / 16][i % 16];
     int found = 0;
     for (int i = 0; i < c.common_count; i++)
         if (c.common[i].plan.count == 1 && c.common[i].count > found) found = c.common[i].count;
@@ -414,6 +458,10 @@ int main(void) {
     puts("With stone");
     test_world(260, 160, 900, TERRAIN_MAP);
     test_world(1000, 68, 300, TERRAIN_MAP);
+    test_world(260, 160, 900, TERRAIN_WILD);
+    test_world(68, 1000, 300, TERRAIN_WILD);
+    for (int t = TERRAIN_SEAS; t < TERRAIN_KIND_COUNT; t++) test_world(260, 160, 300, t);
+    test_maps();
     puts(failures ? "FAILED" : "All passed");
     return failures != 0;
 }

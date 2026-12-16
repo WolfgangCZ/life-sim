@@ -19,11 +19,12 @@
 #define SIDE_BITS 2   // on which side; if it is taken, the cell moves on in that direction
 // More bits than needed, so that every value is about equally likely whatever their number
 #define TYPE_BITS 7   // CellType
-#define SETTING_BITS 5
+#define SETTING_BITS 7
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
 #define WEIGHT_BITS 5
 #define OUTPUT_BITS 2
+#define INPUT_BITS 1
 
 typedef enum { GENE_CELL, GENE_WIRE } GeneKind;  // every other value also means a cell
 
@@ -118,7 +119,7 @@ static bool occupied(const BodyPlan *p, int x, int y) {
 static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
     int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
-    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? SEES_COUNT : type == CELL_MOUTH ? DIET_MAX + 1 : 4;
+    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? EYE_SETTINGS : type == CELL_MOUTH ? DIET_MAX + 1 : 4;
     if (*at > d->length || p->count >= MAX_BODY_CELLS) return;
     int x = 0, y = 0;
     if (p->count > 0) {
@@ -134,26 +135,32 @@ static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     p->cells[p->count++] = (BodyCell){(int8_t)x, (int8_t)y, (uint8_t)type, (uint8_t)setting};
 }
 
+void add_wire(Wiring *w, Wire wire) {
+    w->wires[w->count++] = wire;
+    *(wire.input == INPUT_TURN ? &w->turned : &w->connected) |= 1u << wire.to;
+    w->read |= 1u << wire.from;
+}
+
 static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     int from = take(d, at, END_BITS), to = take(d, at, END_BITS);
     int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
-    int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT;
+    int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT, input = take(d, at, INPUT_BITS);
     if (*at > d->length || p->count == 0 || w->count >= MAX_WIRES) return;
     from = p->count - 1 - from % p->count;
     to = p->count - 1 - to % p->count;
     if (!takes_input(p->cells[to].type)) return;
     int type = p->cells[from].type;
-    if (type == CELL_EYESPOT && output == OUTPUT_NEAR) output = OUTPUT_ANGLE;  // so that both it has are equally likely
-    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight, (uint8_t)(has_output(type, output) ? output : OUTPUT_MAIN)};
-    w->connected |= 1u << to;
-    w->read |= 1u << from;
+    if (output == OUTPUT_NEAR && !has_output(type, output)) output = OUTPUT_ANGLE;  // makes the angle the likelier one of two
+    if (!has_output(type, output)) output = OUTPUT_MAIN;
+    if (!has_input(p->cells[to].type, input)) input = INPUT_MAIN;
+    add_wire(w, (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight, (uint8_t)output, (uint8_t)input});
 }
 
 void balance_weights(Wiring *w) {
-    int sum[MAX_BODY_CELLS] = {0};
-    for (int i = 0; i < w->count; i++) sum[w->wires[i].to] += abs(w->wires[i].weight);
+    int sum[INPUT_COUNT][MAX_BODY_CELLS] = {0};
+    for (int i = 0; i < w->count; i++) sum[w->wires[i].input][w->wires[i].to] += abs(w->wires[i].weight);
     for (int i = 0; i < w->count; i++)
-        w->wires[i].weight = (int16_t)(w->wires[i].weight * WEIGHT_ONE / sum[w->wires[i].to]);
+        w->wires[i].weight = (int16_t)(w->wires[i].weight * WEIGHT_ONE / sum[w->wires[i].input][w->wires[i].to]);
 }
 
 void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
@@ -176,6 +183,15 @@ void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
 static void start_gene(Dna *d, GeneKind kind) {
     append_bits(d, MARKER, MARKER_BITS);
     append_bits(d, kind, KIND_BITS);
+}
+
+Dna dna_random_body(uint64_t *rng, int cells, int wires) {
+    Dna d = dna_random(rng, 0);
+    for (int i = 0; i < cells + wires; i++) {
+        start_gene(&d, i < cells ? GENE_CELL : GENE_WIRE);
+        append_bits(&d, rnd_u32(rng), i < cells ? BACK_BITS + SIDE_BITS + TYPE_BITS + SETTING_BITS : 2 * END_BITS + WEIGHT_BITS + OUTPUT_BITS + INPUT_BITS);
+    }
+    return d;
 }
 
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
@@ -205,6 +221,7 @@ Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
         append_bits(&d, plan->count - 1 - w->to, END_BITS);
         append_bits(&d, (uint32_t)lroundf(((float)w->weight / WEIGHT_ONE + 1) * most / 2), WEIGHT_BITS);
         append_bits(&d, w->output, OUTPUT_BITS);
+        append_bits(&d, w->input, INPUT_BITS);
     }
     return d;
 }
@@ -215,7 +232,7 @@ float body_difference(const BodyPlan *a, const BodyPlan *b) {
     for (int p = 0; p < 2; p++)
         for (int k = 0; k < plans[p]->count; k++) {
             BodyCell c = plans[p]->cells[k];
-            int kind = c.type == CELL_MOUTH ? (c.setting >= DIET_BOTH) + (c.setting >= DIET_ONLY_PREY) : c.type == CELL_EYE ? c.setting : 0;
+            int kind = c.type == CELL_MOUTH ? (c.setting >= DIET_BOTH) + (c.setting >= DIET_ONLY_PREY) : c.type == CELL_EYE ? eye_sees(c.setting) : 0;
             extra[c.type][kind] += p ? -1 : 1;
         }
     int only_a = 0, larger = a->count > b->count ? a->count : b->count;

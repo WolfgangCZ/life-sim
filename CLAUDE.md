@@ -59,7 +59,7 @@ hand-built creatures, in which only what is being tested is switched on.
 ## Build and run
 
 - `build.bat` uses Visual Studio if installed, otherwise GCC. `build.bat gcc` or `build.bat msvc` forces one.
-- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads] [flat|map]`,
+- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads] [flat|map|wild|seas|river|oases|caves|whirls|maze]`,
   `life_test.exe` (automatic checks).
 - `life_sim.exe --shot <seconds> [zoom]` saves `screenshot.png` and exits.
 

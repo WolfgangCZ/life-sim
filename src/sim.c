@@ -20,7 +20,7 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f}, 235, 160,  60,
         "Eats food it finds and pieces it bites off other creatures. The better it is at one, the worse at the other. When full, it stops eating. Heavy enough to sink."},
     [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.1f, 1.0f},  90, 190, 250,
-        "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
+        "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. One input sets how hard; a negative one reverses it. The other turns it."},
     [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 200, 120, 235,
         "Combines the signals it receives with its function and passes on the result."},
     [CELL_SHELL]    = {"Shell",    {0.01f, 2.0f,  0.0f, 3.0f, 5.0f}, 150, 158, 170,
@@ -30,7 +30,7 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
     [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.1f, 1.0f}, 236, 242, 248,
-        "Sees food or creatures, but not through its own body. The narrower the view, the farther it sees."},
+        "Sees food or creatures, also through its own body. The narrower its view, the farther it sees."},
     [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.1f, 1.0f},  20, 165, 165,
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
     [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.1f, 1.0f},  95,  90, 215,
@@ -39,13 +39,13 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
 
 Params sim_normal_params(WorldKind world) {
     Params p = {
-        .world = world, .light = 1.5f, .light_depth = 220, .light_x = 320, .light_y = 200, .flow = 4.0f, .vent_x = {130, 310, 520},
+        .world = world, .light = 1.5f, .light_depth = 220, .lights = {{320, 200, 1, 1}}, .light_count = 1, .flow = 4.0f, .vent_x = {130, 310, 520},
         .upkeep = 1.0f, .food_half_life = 300, .mutation_chance = 1.0f, .mutation_impact = 1.0f,
         // Otherwise creatures could evolve to stop mutating
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
         .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
                           [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
-        .new_life = 0.03f, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
+        .neuron_time = 2.0f, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
@@ -73,7 +73,6 @@ static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 
 #define RANDOM_DNA_MIN 128    // length of the DNA of random creatures, in bits
 #define RANDOM_DNA_MAX 384
-#define NEW_LIFE_DNA 64       // the same for single cells that arise by themselves
 #define REORDER_STEPS 30      // how often creatures are sorted in memory by position
 #define REORDER_BLOCK 16      // world units; creatures in the same block count as equally close
 #define REORDER_KEYS (128 * 128)  // blocks in the largest world, rounded up to powers of two
@@ -483,9 +482,7 @@ static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to)
         if (!(keep >> wire.from & keep >> wire.to & 1)) continue;
         wire.from = (uint8_t)moved_to[wire.from];
         wire.to = (uint8_t)moved_to[wire.to];
-        result.wires[result.count++] = wire;
-        result.connected |= 1u << wire.to;
-        result.read |= 1u << wire.from;
+        add_wire(&result, wire);
     }
     balance_weights(&result);
     return result;
@@ -1185,6 +1182,7 @@ static void integrate(const Sim *s, Body *b) {
 typedef struct {
     float sum[MAX_BODY_CELLS];    // of everything that arrives at a cell, weighted
     float first[MAX_BODY_CELLS];  // the part from its first wire
+    float turn[MAX_BODY_CELLS];   // the same sum for the turn input
 } Inputs;
 
 // Reads only the outputs of the last step, so a signal takes one step per wire, loops are
@@ -1195,15 +1193,20 @@ static void gather_inputs(const Wiring *wiring, const Signals *signals, Inputs *
     for (int i = 0; i < wiring->count; i++) {
         Wire w = wiring->wires[i];
         float value = wire_source(signals, w) * (float)w.weight / WEIGHT_ONE;
+        if (w.input == INPUT_TURN) {
+            in->turn[w.to] += value;
+            continue;
+        }
         in->sum[w.to] += value;
         if (!(seen >> w.to & 1)) in->first[w.to] = value;
         seen |= 1u << w.to;
     }
 }
 
-static float neuron_output(int function, float sum, float first) {
-    float result = sum;
-    switch (function) {
+// before is what it put out in the step before
+static float neuron_output(const Sim *s, const Body *b, int k, float sum, float first, bool connected, float before) {
+    float result = sum, time = fmaxf(s->params.neuron_time, SIM_DT);
+    switch (s->plans[b - s->bodies].cells[k].setting) {
         case NEURON_RELU: result = fmaxf(0, sum); break;
         case NEURON_COS: result = cosf(sum * TAU / 2); break;
         case NEURON_TAN: result = tanf(sum * TAU / 4); break;
@@ -1212,94 +1215,48 @@ static float neuron_output(int function, float sum, float first) {
             result = fabsf(rest) > 1e-6f ? first / rest : 0;
             break;
         }
+        case NEURON_MULTIPLY: result = 4 * first * (sum - first); break;  // two equal weights are 0.5 each, this makes up for it
+        case NEURON_SIZE: result = fabsf(sum); break;
+        case NEURON_SWITCH: result = sum > 0 ? 1.0f : 0.0f; break;
+        case NEURON_MEMORY: result = before + (sum - before) * fminf(1, SIM_DT / time); break;
+        case NEURON_RHYTHM: result = sinf(TAU * (fmodf(b->age / time, 1) + sum / 2)); break;
+        case NEURON_RANDOM: {
+            uint64_t moment = mix(b->id + ((uint64_t)k << 32) + ((uint64_t)(b->age / time) << 40));
+            result = rnd_range(&moment, -1, 1) * (connected ? sum : 1);
+            break;
+        }
         default: break;
     }
     return clampf(result, -1, 1);
 }
 
 // --- Vision ---------------------------------------------------------------
-static int count_bits(uint32_t v) {
-    int n = 0;
-    for (; v; v &= v - 1) n++;
-    return n;
-}
-
-// A direction is blocked if a ray through its middle hits the square of the cell
-static void prepare_views(Sim *s) {
-    for (int k = 0; k <= VIEW_DIRECTIONS; k++) {
-        s->view_x[k] = cosf(TAU * k / VIEW_DIRECTIONS);
-        s->view_y[k] = sinf(TAU * k / VIEW_DIRECTIONS);
-    }
-    for (int y = -VIEW_REACH; y <= VIEW_REACH; y++)
-        for (int x = -VIEW_REACH; x <= VIEW_REACH; x++) {
-            uint32_t blocked = 0;
-            for (int k = 0; k < VIEW_DIRECTIONS && (x || y); k++) {
-                float a = TAU * (k + 0.5f) / VIEW_DIRECTIONS, dx = cosf(a), dy = sinf(a);
-                float x1 = (x - 0.5f) / dx, x2 = (x + 0.5f) / dx, y1 = (y - 0.5f) / dy, y2 = (y + 0.5f) / dy;
-                float enter = fmaxf(fminf(x1, x2), fminf(y1, y2)), leave = fminf(fmaxf(x1, x2), fmaxf(y1, y2));
-                if (enter > 0 && enter < leave) blocked |= 1u << k;
-            }
-            s->view_blocked[y + VIEW_REACH][x + VIEW_REACH] = blocked;
-        }
-}
-
 static float turn_between(float from, float to) {  // the shorter way, -TAU / 2 to TAU / 2
-    float a = to - from;
+    float a = fmodf(to - from, TAU);
     return a > TAU / 2 ? a - TAU : a < -TAU / 2 ? a + TAU : a;
 }
 
 // The area is the same for every view, so a narrow one reaches farther
-static View view_of(const Sim *s, const BodyPlan *plan, int eye) {
-    View v = {0};
-    uint32_t blocked = 0;
-    for (int k = 0; k < plan->count; k++)
-        blocked |= s->view_blocked[plan->cells[k].y - plan->cells[eye].y + VIEW_REACH][plan->cells[k].x - plan->cells[eye].x + VIEW_REACH];
-    v.open = ~blocked;
-    v.open_count = count_bits(v.open);
-    if (v.open_count == 0) return v;
-    v.range = s->params.sight * sqrtf(plan->traits[TRAIT_SIGHT] * VIEW_DIRECTIONS / v.open_count);
-    v.range = fminf(v.range, s->width / 2 - TILE);  // or it would see things twice
-    v.half_width = TAU / 2;
-    if (v.open_count == VIEW_DIRECTIONS) return v;
-
-    float sum_x = 0, sum_y = 0;
-    for (int k = 0; k < VIEW_DIRECTIONS; k++)
-        if (v.open >> k & 1) {
-            sum_x += s->view_x[k] + s->view_x[k + 1];
-            sum_y += s->view_y[k] + s->view_y[k + 1];
-        }
-    if (fabsf(sum_x) + fabsf(sum_y) > 0.01f) v.middle = atan2f(sum_y, sum_x);
-    v.half_width = 0;
-    for (int k = 0; k < VIEW_DIRECTIONS; k++)
-        if (v.open >> k & 1) {
-            float a = TAU * (k + 0.5f) / VIEW_DIRECTIONS;
-            if (a > TAU / 2) a -= TAU;
-            v.half_width = fmaxf(v.half_width, fabsf(turn_between(v.middle, a)) + TAU / 2 / VIEW_DIRECTIONS);
-        }
-    return v;
+static View view_of(const Sim *s, int creature, int eye) {
+    const BodyPlan *plan = &s->plans[creature];
+    int setting = plan->cells[eye].setting, width = eye_width(setting);
+    float range = s->params.sight * sqrtf(plan->traits[TRAIT_SIGHT] * EYE_DIRECTIONS / width);
+    return (View){.range = fminf(range, s->width / 2 - TILE),  // or it would see things twice
+                  .middle = s->bodies[creature].angle + TAU / EYE_DIRECTIONS * eye_faces(setting),
+                  .half_width = TAU / EYE_DIRECTIONS / 2 * width};
 }
 
 // Goes through everything in the tiles that the view covers
 static int look_for_things(const Sim *s, int creature, const View *v, bool food, float x, float y, float *nearest, float *dx, float *dy) {
-    const Body *b = &s->bodies[creature];
     float r = v->range, x0 = -r, x1 = r, y0 = -r, y1 = r;
-    bool all = v->open_count == VIEW_DIRECTIONS;
-    if (!all) {  // the box around the open directions
-        x0 = x1 = y0 = y1 = 0;
-        for (int k = 0; k <= VIEW_DIRECTIONS; k++) {
-            uint32_t beside = v->open >> (k % VIEW_DIRECTIONS) | v->open >> ((k + VIEW_DIRECTIONS - 1) % VIEW_DIRECTIONS);
-            if (!(beside & 1)) continue;
-            float px = (s->view_x[k] * b->co - s->view_y[k] * b->si) * r, py = (s->view_x[k] * b->si + s->view_y[k] * b->co) * r;
-            x0 = fminf(x0, px);
-            x1 = fmaxf(x1, px);
-            y0 = fminf(y0, py);
-            y1 = fmaxf(y1, py);
-        }
-        float bulge = r * 0.02f;  // of the circle between two borders
-        x0 -= bulge;
-        x1 += bulge;
-        y0 -= bulge;
-        y1 += bulge;
+    float mx = cosf(v->middle), my = sinf(v->middle), edge = cosf(v->half_width);
+    bool all = v->half_width > TAU / 2 - 0.01f;
+    if (!all) {  // the box around the view: the eye, both ends of the arc, and the sides of the circle that it reaches
+        float across = sinf(v->half_width), ax = mx * edge - my * across, ay = my * edge + mx * across, bx = mx * edge + my * across, by = my * edge - mx * across;
+        x0 = -mx >= edge ? -r : r * fminf(0, fminf(ax, bx));
+        x1 = mx >= edge ? r : r * fmaxf(0, fmaxf(ax, bx));
+        y0 = -my >= edge ? -r : r * fminf(0, fminf(ay, by));
+        y1 = my >= edge ? r : r * fmaxf(0, fmaxf(ay, by));
     }
     int w = s->grid_w, left = (int)floorf((x + x0) / TILE), right = (int)floorf((x + x1) / TILE);
     int top = clampi((int)floorf((y + y0) / TILE), 0, s->grid_h - 1), bottom = clampi((int)floorf((y + y1) / TILE), 0, s->grid_h - 1);
@@ -1315,17 +1272,12 @@ static int look_for_things(const Sim *s, int creature, const View *v, bool food,
                 int owner = s->sorted_owner[j];
                 if (food ? owner >= 0 || owner == EATEN : owner < 0 || owner == creature) continue;
                 float px = s->sorted_x[j] + shift, py = s->sorted_y[j] - y, d2 = px * px + py * py;
-                if (d2 >= r * r) continue;
-                float bx = px * b->co + py * b->si, by = py * b->co - px * b->si;
-                if (!all) {
-                    float a = atan2f(by, bx) * (VIEW_DIRECTIONS / TAU);
-                    if (!(v->open >> ((int)floorf(a) & (VIEW_DIRECTIONS - 1)) & 1)) continue;
-                }
+                if (d2 >= r * r || (!all && px * mx + py * my < edge * sqrtf(d2))) continue;
                 seen++;
                 if (d2 >= best) continue;
                 best = d2;
-                *dx = bx;
-                *dy = by;
+                *dx = px;
+                *dy = py;
             }
         }
     *nearest = sqrtf(best);
@@ -1333,27 +1285,30 @@ static int look_for_things(const Sim *s, int creature, const View *v, bool food,
 }
 
 static void look(Sim *s, int creature, int eye, float x, float y, float health) {
-    const BodyPlan *plan = &s->plans[creature];
     Signals *out = &s->signals[creature];
-    View v = view_of(s, plan, eye);
-    float amount = 0, near_by = 0, dx = 0, dy = 0;
-    if (v.range > 0) {
-        float nearest;
-        int seen = look_for_things(s, creature, &v, plan->cells[eye].setting == SEES_FOOD, x, y, &nearest, &dx, &dy);
-        amount = seen / (seen + SEEN_HALF);
-        near_by = seen ? 1 - nearest / v.range : 0;
-    }
-    float angle = fabsf(dx) + fabsf(dy) > 1e-4f ? turn_between(v.middle, atan2f(dy, dx)) / v.half_width : 0;
-    out->of[eye] = health * amount;
-    out->nearness[eye] = health * near_by;
-    out->angle[eye] = health * clampf(angle, -1, 1);
+    View v = view_of(s, creature, eye);
+    float nearest = 0, dx = 0, dy = 0;
+    bool food = eye_sees(s->plans[creature].cells[eye].setting) == SEES_FOOD;
+    int seen = v.range > 0 ? look_for_things(s, creature, &v, food, x, y, &nearest, &dx, &dy) : 0;
+    out->of[eye] = health * seen / (seen + SEEN_HALF);
+    out->nearness[eye] = seen ? health * (1 - nearest / v.range) : 0;
+    out->angle[eye] = seen ? health * turn_between(v.middle, atan2f(dy, dx)) / (TAU / 2) : 0;
 }
 
 // --- Cell behaviour -------------------------------------------------------
-// Where the light comes from, in turns clockwise on the screen, 0 = from the right
+// Where most of the light comes from, in turns clockwise on the screen, 0 = from the right
 static float light_direction(const Sim *s, float x, float y) {
     if (s->params.world == WORLD_OCEAN) return -0.25f;
-    return atan2f(s->params.light_y - y, wrap_delta(s->params.light_x - x, s->width)) / TAU;
+    const Params *p = &s->params;
+    float sum_x = 0, sum_y = 0;  // brighter ones count more
+    for (int i = 0; i < p->light_count; i++) {
+        const Light *l = &p->lights[i];
+        float dx = wrap_delta(l->x - x, s->width), dy = l->y - y, away = sqrtf(dx * dx + dy * dy) + 1e-6f;
+        float bright = l->strength * light_left(away, p->light_depth * l->reach);
+        sum_x += dx / away * bright;
+        sum_y += dy / away * bright;
+    }
+    return atan2f(sum_y, sum_x) / TAU;
 }
 
 // Changes to the water that a thread has collected for one tile and not handed in yet.
@@ -1420,7 +1375,7 @@ static void act_chunk(void *context, int begin, int end) {
         const float *damage = s->damage[i].of;
         const float pace = b->pace;
         bool wired = b->wired;  // without wires nobody reads the signals
-        uint32_t connected = wired ? s->wirings[i].connected : 0;
+        uint32_t connected = wired ? s->wirings[i].connected : 0, turned = wired ? s->wirings[i].turned : 0;
         Inputs in;
         if (wired) gather_inputs(&s->wirings[i], &s->signals[i], &in);
         b->fx = b->fy = b->torque = 0;
@@ -1473,14 +1428,23 @@ static void act_chunk(void *context, int begin, int end) {
                 case CELL_THRUSTER: {
                     float push = connected >> k & 1 ? clampf(in.sum[k], -1, 1) : b->push;
                     float force = s->params.thrust * push * health;
-                    float dx = DX[cells[k].setting] * force, dy = DY[cells[k].setting] * force;
+                    float dx = DX[cells[k].setting] * force, dy = DY[cells[k].setting] * force, turn = 0;
+                    if (turned >> k & 1) {  // by up to half a turn either way
+                        turn = clampf(in.turn[k], -1, 1);
+                        float angle = TAU * (0.25f * cells[k].setting + 0.5f * turn);
+                        dx = cosf(angle) * force;
+                        dy = sinf(angle) * force;
+                    }
                     apply_force(b, wrap_delta(x - b->x, s->width), y - b->y, dx * b->co - dy * b->si, dx * b->si + dy * b->co);
                     b->effort += s->params.push_upkeep * fabsf(push);
-                    if (wired) signal[k] = health * push;
+                    if (wired) {
+                        signal[k] = health * push;
+                        s->signals[i].angle[k] = health * turn;
+                    }
                     break;
                 }
                 case CELL_NEURON:
-                    if (wired) signal[k] = health * neuron_output(cells[k].setting, in.sum[k], in.first[k]);
+                    if (wired) signal[k] = health * neuron_output(s, b, k, in.sum[k], in.first[k], connected >> k & 1, signal[k] / health);
                     break;
                 case CELL_SHELL: break;
                 case CELL_SPIKE:  // does its damage in touch_item
@@ -1604,16 +1568,51 @@ static float plume_sway(const Sim *s, int vent, float rise) {
     return SWAY * rise * sinf(5.0f * rise - SWAY_SPEED * (float)s->time + 2.0f * vent);
 }
 
-// In a flat world the water can turn around the light, clockwise on the screen. It is fastest between the
+// In a flat world the water can turn around the first light, clockwise on the screen. It is fastest between the
 // light and the nearer of the two walls and still at the walls.
 static void update_whirl_rows(void *context, int begin, int end) {
     Sim *s = context;
-    float middle = clampf(s->params.light_y, 1, s->height - 1);
+    float middle = clampf(s->params.lights[0].y, 1, s->height - 1);
     float most = s->params.flow * fminf(middle, s->height - middle) * 4 / TAU;
     for (int row = begin; row < end; row++) {
         float y = (float)(row * WATER_TILE), from_wall = sinf(TAU / 4 * (y < middle ? y / middle : (s->height - y) / (s->height - middle)));
         for (int i = 0; i < s->water_w; i++)
-            s->stream[row * s->water_w + i] = most * from_wall * from_wall * 0.5f * (1 + cosf(TAU * (i * WATER_TILE - s->params.light_x) / s->width));
+            s->stream[row * s->water_w + i] = most * from_wall * from_wall * 0.5f * (1 + cosf(TAU * (i * WATER_TILE - s->params.lights[0].x) / s->width));
+    }
+}
+
+// Random currents: waves in all directions on top of each other make eddies and streams between them. The waves
+// drift, so the pattern changes within minutes. Sizes are measured in the shorter side of the world.
+#define CURRENT_WAVES 10
+static void update_current_rows(void *context, int begin, int end) {
+    Sim *s = context;
+    struct { float along, down, start, height; } waves[CURRENT_WAVES];
+    uint64_t rng = s->params.currents;
+    float size = fminf(s->width, s->height);
+    for (int n = 0; n < CURRENT_WAVES; n++) {
+        float direction = rnd(&rng) * TAU, length = size * rnd_range(&rng, 0.35f, 1.1f);
+        float along = TAU / s->width * roundf(s->width * cosf(direction) / length);  // whole waves, to continue across the edge
+        float down = TAU * sinf(direction) / length;
+        float start = rnd(&rng) * TAU + rnd_range(&rng, -0.02f, 0.02f) * (float)s->time;
+        // All are equally fast, together half the flow on average, so the fastest places come close to the full flow
+        float height = 0.5f * s->params.flow * sqrtf(2.0f / CURRENT_WAVES) / fmaxf(hypotf(along, down), 1 / size);
+        waves[n].along = along, waves[n].down = down, waves[n].start = start, waves[n].height = height;
+    }
+    for (int row = begin; row < end; row++) {
+        float *stream = &s->stream[row * s->water_w];
+        float inner = 1 - 2.0f * row / s->water_h, strength = 1 - inner * inner * inner * inner;  // no flow through the walls
+        memset(stream, 0, sizeof(float) * s->water_w);
+        for (int n = 0; n < CURRENT_WAVES; n++) {
+            // Speed: turning an arrow a bit further for each tile instead of one sine each
+            float angle = waves[n].start + waves[n].down * row * WATER_TILE, turn = waves[n].along * WATER_TILE;
+            float x = cosf(angle), y = sinf(angle), turn_x = cosf(turn), turn_y = sinf(turn), height = strength * waves[n].height;
+            for (int i = 0; i < s->water_w; i++) {
+                stream[i] += height * y;
+                float next = x * turn_x - y * turn_y;
+                y = x * turn_y + y * turn_x;
+                x = next;
+            }
+        }
     }
 }
 
@@ -1641,8 +1640,12 @@ static void update_warm_light_rows(void *context, int begin, int end) {
     Sim *s = context;
     for (int row = begin; row < end; row++)
         for (int i = 0; i < s->water_w; i++) {
-            float dx = wrap_delta((i + 0.5f) * WATER_TILE - s->params.light_x, s->width), dy = (row + 0.5f) * WATER_TILE - s->params.light_y;
-            s->heat[row * s->water_w + i] = fmaxf(0, 1 - sqrtf(dx * dx + dy * dy) / (s->params.heat_reach + 1e-6f));
+            float *heat = &s->heat[row * s->water_w + i];
+            *heat = 0;
+            for (int l = 0; l < s->params.light_count; l++) {  // the closest light decides
+                float dx = wrap_delta((i + 0.5f) * WATER_TILE - s->params.lights[l].x, s->width), dy = (row + 0.5f) * WATER_TILE - s->params.lights[l].y;
+                *heat = fmaxf(*heat, 1 - sqrtf(dx * dx + dy * dy) / (s->params.heat_reach + 1e-6f));
+            }
         }
 }
 
@@ -1704,9 +1707,10 @@ static void flow_around_stone(Sim *s, int sweeps) {
 
 static void update_flow(Sim *s, int sweeps) {
     bool flat = s->params.world == WORLD_FLAT;
-    jobs_run(s->jobs, s->water_h + 1, 8, flat ? update_whirl_rows : update_stream_rows, s);
+    jobs_run(s->jobs, s->water_h + 1, 8, !flat ? update_stream_rows : s->params.currents ? update_current_rows : update_whirl_rows, s);
     jobs_run(s->jobs, s->water_h, 8, flat ? update_warm_light_rows : update_heat_rows, s);
-    if (s->stone_count > 0 && s->params.flow > 0) flow_around_stone(s, sweeps);
+    for (int i = 0; i < (s->water_h + 1) * s->water_w && s->has_drawn; i++) s->stream[i] += s->drawn[i];
+    if (s->stone_count > 0 && (s->params.flow > 0 || s->has_drawn)) flow_around_stone(s, sweeps);
 }
 
 // Energy moving from tile a to its neighbour b when the given share of a tile flows that way
@@ -1715,11 +1719,11 @@ static Energy carried(Energy a, Energy b, float share, float spread) {
     return (Energy)(share * (float)(share > 0 ? a : b) + spread * (float)(a - b));
 }
 
-// The share that the flow carries through a side. Where stone leaves only a narrow gap, the water can be so fast that
-// more would leave a tile than is in it.
+// The share that the flow carries through a side. Where stone leaves only a narrow gap, or where currents are drawn
+// over each other, the water can be so fast that more would leave a tile than is in it.
 static float carried_share(const Sim *s, float flow) {
     float share = flow * (WATER_STEPS * SIM_DT / (WATER_TILE * WATER_TILE));
-    return s->stone_count > 0 ? clampf(share, -0.24f, 0.24f) : share;
+    return s->stone_count > 0 || s->has_drawn ? clampf(share, -0.24f, 0.24f) : share;
 }
 
 // Both tiles at a side compute the same amount, so whatever leaves one enters the other
@@ -1801,7 +1805,7 @@ static int64_t chance_of_life(const Sim *s, int tile) {
     return (int64_t)((float)s->water[tile] * (1 + s->params.heat_boost * s->heat[tile]));
 }
 
-// Single cells arise by themselves, with short random DNA. The chance of a place is proportional to the
+// Small creatures arise by themselves, with random cells and random connections. The chance of a place is proportional to the
 // energy in the water, and heat multiplies it.
 static void let_life_arise(Sim *s) {
     if (s->params.new_life <= 0) return;
@@ -1815,10 +1819,11 @@ static void let_life_arise(Sim *s) {
         while (tile < tiles - 1 && (chosen -= chance_of_life(s, tile)) >= 0) tile++;
         Creature c;
         do {
-            c.dna = dna_random(&s->rng, NEW_LIFE_DNA);
+            int cells = 1 + rnd_int(&s->rng, clampi((int)lroundf(s->params.new_life_cells), 1, MAX_BODY_CELLS));
+            c.dna = dna_random_body(&s->rng, cells, rnd_int(&s->rng, cells + 1));
             apply_locks(&s->params, &c.dna);
             dna_read(&c.dna, &c.plan, &c.wiring);
-        } while (c.plan.count != 1 || c.plan.cells[0].type == CELL_SHELL);  // a shell alone cannot hold any energy
+        } while (storage(&s->params, &c.plan) == 0);  // like a shell alone
         float x = wrap_position((tile % s->water_w + rnd(&s->rng)) * WATER_TILE, s->width);
         float y = (tile / s->water_w + rnd(&s->rng)) * WATER_TILE;
         s->arisen += create_from_water(s, &c, x, y, true);
@@ -1913,9 +1918,12 @@ void sim_set_world(Sim *s, WorldKind world) {
     Params normal = sim_normal_params(world), *p = &s->params;
     p->world = world;
     p->light_depth = normal.light_depth * s->height / 400;
-    p->light_x = normal.light_x * s->width / 640;
-    p->light_y = normal.light_y * s->height / 400;
+    p->light_count = 1;
+    p->lights[0] = normal.lights[0];
+    p->lights[0].x *= s->width / 640;
+    p->lights[0].y *= s->height / 400;
     p->flow = normal.flow;
+    p->currents = normal.currents;
     p->heat_reach = normal.heat_reach;
     p->food_sink = normal.food_sink;
     p->sink = normal.sink;
@@ -2038,6 +2046,52 @@ bool sim_set_stone(Sim *s, const uint8_t *map) {
     return true;
 }
 
+// A push to the right at the origin, as a stream function. The water returns above and below.
+static float push_at(float x, float y, float dx, float dy, float radius) {
+    return (dx * y - dy * x) * expf(-(x * x + y * y) / (radius * radius));
+}
+
+void sim_draw_current(Sim *s, float x0, float y0, float x1, float y1, float radius, float speed) {
+    int w = s->water_w, h = s->water_h;
+    float dx = wrap_delta(x1 - x0, s->width), dy = y1 - y0, length = sqrtf(dx * dx + dy * dy);
+    if (speed > 0 && length < 0.01f) return;  // has no direction
+    radius = fmaxf(radius, 2 * WATER_TILE);   // the tiles cannot show anything finer
+    int steps = (int)(4 * length / radius) + 1, reach = mini((int)(3 * radius / WATER_TILE) + 1, w / 2);
+    for (int n = 0; n < steps; n++) {
+        float x = wrap_position(x0 + dx * (n + 0.5f) / steps, s->width), y = clampf(y0 + dy * (n + 0.5f) / steps, 0, s->height);
+        int column = (int)(x / WATER_TILE + 0.5f), row = (int)clampf(y / WATER_TILE + 0.5f, 1, h - 1.0f);
+        float push_x = 0, push_y = 0;
+        if (speed > 0) {
+            // Only what is missing to the speed is added. With this factor, one stroke just reaches it.
+            const float *here = &s->drawn[row * w];
+            float vx = (here[wrap_index(column, w) + w] - here[wrap_index(column, w) - w]) / (2 * WATER_TILE);
+            float vy = (here[wrap_index(column - 1, w)] - here[wrap_index(column + 1, w)]) / (2 * WATER_TILE);
+            float push = 1.13f * (speed - (vx * dx + vy * dy) / length) / (steps * radius);
+            push_x = push * dx;
+            push_y = push * dy;
+        }
+        for (int j = row - reach < 1 ? 1 : row - reach; j <= row + reach && j < h; j++)
+            for (int i = column - reach; i <= column + reach && i < column - reach + w; i++) {
+                float *drawn = &s->drawn[j * w + wrap_index(i, w)];
+                float ox = i * WATER_TILE - x, oy = j * WATER_TILE - y;
+                if (speed > 0)  // less its mirror images, so that nothing flows through the floor and the surface
+                    *drawn += push_at(ox, oy, push_x, push_y, radius) - push_at(ox, -j * WATER_TILE - y, push_x, push_y, radius) -
+                              push_at(ox, 2 * s->height - j * WATER_TILE - y, push_x, push_y, radius);
+                else *drawn *= 1 - 0.3f * expf(-(ox * ox + oy * oy) / (radius * radius));
+                if (fabsf(*drawn) < 0.01f) *drawn = 0;
+            }
+    }
+    s->has_drawn = false;
+    for (int i = 0; i < (h + 1) * w; i++) s->has_drawn |= s->drawn[i] != 0;
+    update_flow(s, 20);
+}
+
+void sim_clear_drawn(Sim *s) {
+    memset(s->drawn, 0, sizeof s->drawn);
+    s->has_drawn = false;
+    update_flow(s, 100);
+}
+
 bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone) {
     static uint8_t map[MAX_WATER_TILES];
     memcpy(map, s->stone, s->water_w * s->water_h);
@@ -2064,6 +2118,15 @@ static void stretch_stone(Sim *s, int old_w, int old_h) {
         for (int x = 0; x < s->water_w; x++) s->stone[y * s->water_w + x] = old[y * old_h / s->water_h * old_w + x * old_w / s->water_w];
 }
 
+static void stretch_drawn(Sim *s, int old_w, int old_h) {
+    static float old[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];
+    memcpy(old, s->drawn, sizeof old);
+    memset(s->drawn, 0, sizeof s->drawn);
+    float larger = sqrtf((float)s->water_w / old_w * s->water_h / old_h);  // keeps the speed about the same
+    for (int y = 1; y < s->water_h; y++)
+        for (int x = 0; x < s->water_w; x++) s->drawn[y * s->water_w + x] = larger * old[y * old_h / s->water_h * old_w + x * old_w / s->water_w];
+}
+
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count) {
     int old_w = s->water_w, old_h = s->water_h;
     s->water_w = clampi(width, WORLD_MIN, WORLD_MAX_W) / WATER_TILE;
@@ -2074,8 +2137,10 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->width = (float)(s->water_w * WATER_TILE);
     s->height = (float)(s->water_h * WATER_TILE);
     s->params.light_depth *= s->height / old_height;
-    s->params.light_x *= s->width / old_width;
-    s->params.light_y *= s->height / old_height;
+    for (int i = 0; i < s->params.light_count; i++) {
+        s->params.lights[i].x *= s->width / old_width;
+        s->params.lights[i].y *= s->height / old_height;
+    }
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] *= s->width / old_width;
 
     s->seed = s->rng = seed;
@@ -2086,6 +2151,7 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->creature_count = s->cell_count = s->food_count = 0;
     lineages_reset(s->lineages);
     for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] = ENERGY(WATER_START);
+    if (s->has_drawn && (old_w != s->water_w || old_h != s->water_h)) stretch_drawn(s, old_w, old_h);
     if (s->stone_count > 0) {
         if (old_w != s->water_w || old_h != s->water_h) stretch_stone(s, old_w, old_h);
         survey_stone(s);
@@ -2112,7 +2178,6 @@ Sim *sim_create(uint64_t seed, int threads) {
         return NULL;
     }
     memset(s->food_claim, 0xFF, sizeof s->food_claim);  // NO_CLAIM
-    prepare_views(s);
     s->params = sim_normal_params(WORLD_OCEAN);
     s->width = 640;
     s->height = 400;
@@ -2135,13 +2200,13 @@ float sim_leaf_income(const Sim *s, float x, float y) {
     return energy_value(s->water[water_at(s, x, y)]) * s->params.leaf_rate * sim_light(s, x, y);
 }
 
-float sim_input(const Sim *s, int creature, int cell) {
+float sim_input(const Sim *s, int creature, int cell, Input input) {
     Inputs in;
     gather_inputs(&s->wirings[creature], &s->signals[creature], &in);
-    return clampf(in.sum[cell], -1, 1);
+    return clampf(input == INPUT_TURN ? in.turn[cell] : in.sum[cell], -1, 1);
 }
 
-View sim_view(const Sim *s, int creature, int eye) { return view_of(s, &s->plans[creature], eye); }
+View sim_view(const Sim *s, int creature, int eye) { return view_of(s, creature, eye); }
 
 int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }
 

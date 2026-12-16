@@ -21,11 +21,13 @@ There are two kinds of world, chosen in the *New world* window that Restart open
 | | Ocean | Flat |
 |---|---|---|
 | Seen | from the side | from above |
-| Light | comes from the surface | a single light in the middle, which can be dragged elsewhere |
+| Light | comes from the surface | one light in the middle, which can be dragged elsewhere. There can be up to 8, see *Map editor* |
 | Food and heavy bodies | sink | stay where they are |
-| Water | rises from three vents on the floor | is still; *Flow* makes it turn around the light |
+| Water | rises from three vents on the floor | is still; *Flow* makes it turn around the light. A wild world has random currents |
 | Top and bottom | surface and floor | walls |
 | The map of stone | hills on the floor and ledges in the light | two broken rings around the light, rocks in the corners |
+| Wild stone | none | random rocks and islands, different in each new world |
+| Scenarios | none | six ready-made worlds with their own stone, lights and currents, see below |
 
 That is all that differs, and it can be changed afterwards. Everything below describes the ocean; where a flat world is different, it
 says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there; all other numbers stay as they are.
@@ -36,10 +38,24 @@ creatures touch, eat and divide across that edge as anywhere else.
 Width (64 to 1920), height (64 to 1200) and the number of random creatures at the start are chosen
 in the same window. Sizes are rounded down to a multiple of 4.
 
+## Scenarios
+
+Ready-made flat worlds, which fit into any size. They only place stone, lights and currents; all rules are the same. Everything can be
+changed afterwards with the *Map editor*.
+
+| Scenario | What is there | What it asks |
+|---|---|---|
+| **Seas** | six seas with lights of different strength, walls between them with one narrow door each | Does each sea get its own kinds? Who conquers the others? |
+| **River** | a fast river all around the world with islands, calm bright banks that slowly flow back | Hold on, swim, or let it carry you past light and dark? |
+| **Oases** | seven small bright lights far apart, slow random currents in the dark between them | Who survives the way to the next one? |
+| **Caves** | a bright hall with a current, dark tunnels to both sides, a faint light hidden in two of them | Can anything live off what drifts in, or find the hidden lights? |
+| **Whirls** | four whirlpools that turn opposite ways, each with a light in its eye | Who stays in the eye, who gets thrown out? |
+| **Maze** | corridors of a random maze, 2 to 6 lights somewhere in it, different in each new world | Who finds the way from light to light? |
+
 ## Stone
 
-Stone fills whole squares of 4 x 4 units. It is put there by hand (*Stone* and *Erase* in the panel, or keys B and E; the closer the
-view, the finer the brush), or comes with the world: the *New world* window offers no stone, a ready-made map, or the stone that is there now.
+Stone fills whole squares of 4 x 4 units. It is put there by hand, see *Map editor*, or comes with the world: the *New world* window offers no stone, a ready-made map, the scenarios above, or the stone that is there now. A flat world can also be wild:
+random rocks cover 15 % of it, fewer near the lights, and the water has random currents, see *Water flow*.
 
 - It is solid for creatures and food, which can rest on it. Grab cells hold on to it.
 - The water flows around it, never through it. Where it leaves only a narrow gap, the water there is fast.
@@ -47,6 +63,25 @@ view, the finer the brush), or comes with the world: the *New world* window offe
   evenly over the rest of the water. At least a quarter of the world stays water.
 - Children are never born inside it.
 - It blocks neither light nor the view of eyes.
+
+## Map editor
+
+*Edit map* in the panel (or key B) opens the tools that change the world while it runs or is paused:
+
+| Tool | What it does |
+|---|---|
+| **Stone**, **Erase** (B, E) | draw stone and take it away |
+| **Current** (C) | dragging makes the water flow that way, at the chosen speed. It returns on both sides and goes around stone |
+| **Calm** | calms drawn currents |
+| **Light** | in a flat world, clicking adds a light and dragging moves one; in the ocean, sets how deep the light reaches |
+
+- Drawn currents come on top of the others and stay until they are calmed. Drawing over one again does not make it faster, drawing the other way
+  turns it around. The water never piles up, and nothing flows through walls, the floor or the surface.
+- With *Current* and *Calm*, lines show how the water flows: from their faint to their bright end, longer where it is faster.
+- Each light of a flat world has its own strength and reach. Both multiply the sliders *Light* and *Light reach*, so those still change all lights at once.
+  *Random lights* replaces them by 2 to 6 others. The last one cannot be removed, but its strength can be 0.
+- *Random rocks* replaces all stone. *Random currents* replaces all currents; in the ocean it moves the vents. *Still water* ends all of them.
+- A new world keeps stone and currents if *Keep* is chosen.
 
 ## Energy
 
@@ -84,6 +119,7 @@ evenly to nothing at a certain depth (*slider: Light depth*, 220 at the start, o
     light = strength x (1 - y / depth)
 
 In a flat world it fades in the same way with the distance from the light, in all directions (*slider: Light reach*, 250 at the start).
+Where the light of several overlaps, it adds up.
 
 Light adds no energy to the world. It only sets how fast leaves can draw energy from the water. Below
 that depth leaves do not work at all, so creatures there live on their reserve or on food.
@@ -97,11 +133,13 @@ floor. Vents can be dragged sideways.
 - The flow pulls creatures and food along. Thrusters push against it.
 - It carries dissolved energy, and so brings energy from the dark up into the light.
 - Water never piles up or runs out anywhere.
-- In a flat world there are no vents. The same slider, 0 at the start, makes the water turn around the light, clockwise.
+- In a flat world there are no vents. The same slider, 0 at the start, makes the water turn around the first light, clockwise.
+- A wild flat world has random currents instead: eddies of different sizes, turning either way, with streams between them. They drift and change
+  within minutes. *Flow*, 4 at the start, sets how fast they are: about half of it on average in open water, less between rocks, more in narrow gaps.
 
 **Heat.** The water above a vent is warm, shown as a reddish glow. It is hottest at the vent, follows the swaying plume and
 fades evenly to nothing 80 units above the floor. Weaker vents are cooler. Heat is not energy and not part of the budget:
-like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* warms the water around its light.
+like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* warms the water around its lights.
 
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
@@ -117,7 +155,7 @@ build, and lets the creature store 15 more energy in its reserve.
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
 | **Mouth** (orange) | Eats food and creatures, see *Eating*. Holds up to 10 energy and digests 1 per second. Weighs 1.5 | 0.01, plus up to 0.5 while it bites. Digesting costs as well |
-| **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
+| **Thruster** (blue) | Pushes the body in the direction it faces, or is turned to, see *Connections*. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
 | **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 0.9, so it floats | 0.03 |
@@ -169,7 +207,7 @@ itself. Signals are numbers from -1 to 1.
 |---|---|---|
 | **Leaf** | how bright it is: light / (1 + light), so 0 in the dark and 0.5 at light 1 | none |
 | **Mouth** | how full it is: 1 when full, falling to 0 while it digests | how hard to bite; 0 or less does not bite |
-| **Thruster** | how hard it pushes | how hard to push; negative pushes backwards |
+| **Thruster** | two outputs: how hard it pushes, and how far it is turned | two inputs: how hard to push (negative pushes backwards), and how far to turn |
 | **Neuron** | the result of its function | any signals |
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
 | **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
@@ -179,7 +217,12 @@ itself. Signals are numbers from -1 to 1.
 | **Shell** | always 0 | none |
 
 - Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
-  cell add up to 1, so an input also stays between -1 and 1. A single connection always has weight 1 or -1.
+  input add up to 1, so an input also stays between -1 and 1. A single connection always has weight 1 or -1.
+- **Turning a thruster:** 0 is the direction set in the DNA, 0.5 a quarter turn clockwise of it, -0.5 a quarter turn the other way,
+  -1 and 1 half a turn. It turns at once and costs nothing but the connection. With nothing connected to this input it stays as it is in the DNA.
+  If only this input is connected, the *Push* trait says how hard it pushes.
+- These are the same angles that eyes and eyespots report, so one connection points a thruster at food or light if both face the same way.
+  With weight -1 it turns the opposite way. At the back of a body that swings the front towards what is seen, like an outboard motor.
 - A signal takes one step (1/30 s) per connection. Loops are allowed and can act as memory or as a rhythm.
 - A creature can have up to 32 connections. Each costs 0.01 energy per second.
 
@@ -190,18 +233,23 @@ itself. Signals are numbers from -1 to 1.
 | **Cos** | cos(180° x). Without any input this is always 1 |
 | **Tan** | tan(90° x), which makes weak signals stronger |
 | **Divide** | the first input divided by all others together, or 0 if they add up to 0 |
+| **Multiply** | the first input times all others together, so one can switch the other on or off. Times 4, which makes up for the weights of 0.5 |
+| **Size** | x without its sign |
+| **Switch** | 1 if x is above 0, otherwise 0 |
+| **Memory** | moves slowly towards x: about two thirds of the way in 2 s |
+| **Rhythm** | swings between -1 and 1 by itself, once in 2 s. x shifts it by up to half a swing |
+| **Random** | a random number that changes every 2 s, times x. Without any input it is used as it is |
 
-Results are limited to -1 to 1.
+The 2 s are one setting for all three (*setting: Neuron time*). Results are limited to -1 to 1.
 
 ## Vision
 
 Each eye sees one kind of thing, set in the DNA: **food** or **other creatures**. It does not need light for that.
 
-**View.** An eye looks in all directions, but not through the cells of its own body. One cell beside it takes away a
-quarter of the view. In a pocket with cells on three sides and at the front corners, 45 degrees are left. Other creatures and
-food do not block the view.
+**View.** The DNA says where each eye faces, in eight directions around the body, and how wide it sees, in eight steps from 45 to 360 degrees.
+Nothing blocks the view: an eye looks through its own body, through other creatures and through food.
 
-**Range.** The *Sight* trait sets how large an area each eye of the creature covers. The shape of the view does not change the
+**Range.** The *Sight* trait sets how large an area each eye of the creature covers. The width of the view does not change the
 area, so a narrow view reaches farther:
 
     range = 12 x square root of (Sight x 360 / degrees of the view)
@@ -215,14 +263,14 @@ of its upkeep, so equal areas always cost the same.
 |---|---|
 | **How much** | n / (n + 3) for n pieces of food or cells of creatures in view, so three give 0.5 |
 | **Near** | how near the nearest one is: 1 = here, 0 = at the edge of the view or nothing there |
-| **Angle** | where the nearest one is: 0 = middle of the view, -1 and 1 = its edges |
+| **Angle** | where the nearest one is: 0 = straight ahead of the eye, 0.5 = a quarter turn clockwise of that, -0.5 = a quarter turn the other way, -1 and 1 = behind it |
 
-- The angle grows clockwise, seen on the screen. For an eye with a free view all around, 0 is the direction that is *right* for the body.
+- A narrow view only gives small angles: with 90 degrees they stay between -0.25 and 0.25.
 - If nothing is in view, all three are 0.
 - Eyes look six times per second, and only if something is connected to them.
 - Eyes cannot tell relatives from others, and never see their own body.
 
-Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters.
+Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters, to set how hard they push or where they point.
 
 One creature can have several eyes that see different things, each with its own connections. They all cover the same area.
 
@@ -236,7 +284,7 @@ the DNA and shown by its yellow spot. Each connection that starts at it carries 
 | **Light** | how bright it is: light / (1 + light), the same as a leaf reports |
 | **Light angle** | where the light comes from: 0 = from where it faces, 0.5 = a quarter turn clockwise of that, -0.5 = a quarter turn the other way, -1 or 1 = from behind |
 
-- In the ocean the light comes from straight above, in a flat world from its light.
+- In the ocean the light comes from straight above, in a flat world from its lights: several pull like weights, the brighter it is from one, the more it counts.
 - In the dark, both are 0.
 - The angle is as clear in dim light as in bright light.
 - Through a Cos neuron, the angle becomes 1 when facing the light, 0 sideways and -1 when facing away.
@@ -316,7 +364,7 @@ be read, and unused stretches are raw material for later changes.
 | Gene | Contains | Bits, with marker |
 |---|---|---|
 | **Cell** | type, direction it faces, neuron function, diet or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
-| **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye or eyespot | 23 |
+| **Connection** | from which cell, to which cell, its weight, which output it carries if the first cell has several, and to which input it leads if it ends at a thruster | 24 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
   always in one piece.
@@ -360,14 +408,14 @@ have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle
 
-**New life.** Single cells arise by themselves anywhere. The chance of a place is proportional to the energy dissolved in
+**New life.** Small random creatures arise by themselves anywhere. The chance of a place is proportional to the energy dissolved in
 its water: on average 0.03 per minute for every 1000 energy. So the more energy is bound in creatures and food, the fewer.
 Heat multiplies the chance: at a vent it is 100 times higher. If all energy of the default world were in the water, about 15 per minute
 would arise all over it and about as many again near the vents, in the dark, from where the rising water carries them up.
 
-Their type is random and their DNA is 64 random bits, so it may hold more than the cell, such as traits. The water around
-the spot pays for the cell and a half full reserve. If it cannot, or something is in the way, nothing arises. A shell
-never arises alone, because it cannot hold any energy.
+Each has 1 to 5 cells (*setting: Its size*), all numbers equally likely, and from none to as many connections as cells. Everything about them is
+random, so most are useless, and now and then one works. The water around the spot pays for the cells and a half full reserve.
+If it cannot, or something is in the way, nothing arises. A shell never arises alone, because it cannot hold any energy.
 
 1. **Division.** A creature builds a second body on top of itself, from a mutated copy of its DNA.
    - The child starts half a cell to the side that the trait *Child side* says, which turns with the body. It is
@@ -400,12 +448,12 @@ Consequences nobody programmed:
   others by only 0.1. Lighter ones rise: fat by 0.1.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
 - Food is solid too, also to other food, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
-  creature feels it in return. Single cells that arise from the water need a spot free of both, children do not.
+  creature feels it in return. Creatures that arise from the water need a spot free of both, children do not.
 - One step is 1/30 s.
 
 ## Lineages
 
-A lineage is everyone who descends from the same first ancestor: a creature that was there at the start, or a single cell
+A lineage is everyone who descends from the same first ancestor: a creature that was there at the start, or one
 that arose from the water. A child belongs to the lineage of its parent, unless more than half of its body differs from the
 body the lineage began with: then it begins a branch, a lineage of its own that remembers where it came from. What differs is
 the number of cells of each type, what mouths eat and what eyes see, not where the cells sit (*setting: Branch at, in the
