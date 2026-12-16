@@ -69,6 +69,20 @@ static void test_maps(void) {
     sim_destroy(s);
 }
 
+static void test_newcomers(void) {
+    Sim *s = sim_create(1, 1);
+    long arisen[2];
+    for (int on = 0; on < 2; on++) {
+        sim_reset(s, 5, 320, 200, 0);
+        s->params.newcomers = on;
+        s->params.new_life = 1;
+        for (int i = 0; i < 600; i++) sim_step(s);
+        arisen[on] = s->arisen;
+    }
+    check(arisen[0] == 0 && arisen[1] > 0, "newcomers can be switched off", 320, 200);
+    sim_destroy(s);
+}
+
 static void test_world(int width, int height, int steps, TerrainKind terrain) {
     Sim *s = sim_create(1, 0), *single = sim_create(1, 1);
     int creatures = width * height / 100;
@@ -447,6 +461,7 @@ int main(void) {
     test_signal_delay();
     test_split();
     test_census();
+    test_newcomers();
     test_lineages();
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory
     puts("Whole worlds");

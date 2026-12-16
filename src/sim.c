@@ -45,7 +45,7 @@ Params sim_normal_params(WorldKind world) {
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
         .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
                           [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
-        .neuron_time = 2.0f, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
+        .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
@@ -1808,7 +1808,7 @@ static int64_t chance_of_life(const Sim *s, int tile) {
 // Small creatures arise by themselves, with random cells and random connections. The chance of a place is proportional to the
 // energy in the water, and heat multiplies it.
 static void let_life_arise(Sim *s) {
-    if (s->params.new_life <= 0) return;
+    if (!s->params.newcomers || s->params.new_life <= 0) return;
     int tiles = s->water_w * s->water_h;
     int64_t total = 0;
     for (int i = 0; i < tiles; i++) total += chance_of_life(s, i);

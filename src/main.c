@@ -1630,6 +1630,14 @@ static void draw_mechanics(App *app) {
         float left = x + 256 * (i % 2);
         y = top + 200 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
+        if (GROUPS[i].settings[0].offset == offsetof(Params, new_life)) {
+            bool on = p->newcomers;
+            GuiCheckBox((Rectangle){left + 154, y - 2, 14, 14}, "", &on);
+            if (on) DrawRectangleRec((Rectangle){left + 157, y + 1, 8, 8}, (Color){151, 232, 255, 255});
+            DrawText("Newcomers", (int)left + 174, (int)y, 10, on ? RAYWHITE : DIM_TEXT);
+            if (CheckCollisionPointRec(mouse, (Rectangle){left + 154, y - 2, 96, 16})) help = "Ticked: new life arises by itself, as often as set below. Not ticked: creatures only come from division and the random button.";
+            p->newcomers = on;
+        }
         y += 18;
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
             const Setting *g = &GROUPS[i].settings[k];
@@ -1660,6 +1668,7 @@ static void draw_mechanics(App *app) {
         memcpy(p->cells, usual.cells, sizeof p->cells);
         memcpy(p->locked_traits, usual.locked_traits, sizeof p->locked_traits);
         p->locked = usual.locked;
+        p->newcomers = usual.newcomers;
         for (int i = 0; i < COUNT(GROUPS); i++)
             for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++)
                 *setting_value(p, &GROUPS[i].settings[k]) = *setting_value(&usual, &GROUPS[i].settings[k]);

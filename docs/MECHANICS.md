@@ -408,7 +408,7 @@ have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle
 
-**New life.** Small random creatures arise by themselves anywhere. The chance of a place is proportional to the energy dissolved in
+**New life.** Small random creatures arise by themselves anywhere, unless that is switched off (*setting: Newcomers*). The chance of a place is proportional to the energy dissolved in
 its water: on average 0.03 per minute for every 1000 energy. So the more energy is bound in creatures and food, the fewer.
 Heat multiplies the chance: at a vent it is 100 times higher. If all energy of the default world were in the water, about 15 per minute
 would arise all over it and about as many again near the vents, in the dark, from where the rising water carries them up.

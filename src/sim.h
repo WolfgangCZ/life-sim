@@ -181,6 +181,7 @@ typedef struct {
     float mutation_chance, mutation_impact;
     uint32_t locked;                   // bit t: every new creature has the following value for trait t
     float locked_traits[TRAIT_COUNT];
+    int32_t newcomers;    // 1: creatures arise by themselves, 0: they do not, whatever the numbers below say
     float new_life;       // creatures that arise by themselves per minute and 1000 energy in cold water
     float new_life_cells; // the largest of them have this many cells
     float heat_boost;     // how many times more arise at full heat, on top of that
