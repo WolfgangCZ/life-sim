@@ -37,19 +37,21 @@ typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
 typedef enum {
     TRAIT_DIVIDE_AT,  // when to divide: 0 = as soon as it can pay for it, 1 = only when the reserve is full
     TRAIT_PUSH,       // how hard thrusters push that nothing is connected to
-    TRAIT_HEAL,       // how quickly damaged cells heal
-    TRAIT_DNA_REPAIR,  // how much of its ageing it prevents
+    TRAIT_PACE,       // how fast the body runs, from slowest to fastest, see Params.pace_range
     TRAIT_REGROW,     // share of the reserve it spends on growing back a lost cell
     TRAIT_SIGHT,      // how large an area each eye covers
     TRAIT_GRIP,       // how firmly grab cells hold that nothing is connected to
     TRAIT_BITE,       // how hard mouths bite that nothing is connected to
     TRAIT_CHILD_SIDE,  // to which side a child leaves: a full turn clockwise from the right, as seen by the body
+    TRAIT_MUTATION_CHANCE,  // how often its children are changed
+    TRAIT_MUTATION_IMPACT,  // and how much, see Params.mutation_impact
     TRAIT_COUNT
 } Trait;
 
 typedef struct {
     int length;  // in bits
     uint32_t words[MAX_DNA_BITS / 32];  // bits after the end are 0
+    float traits[TRAIT_COUNT];  // not part of the string, so that every creature has all of them
 } Dna;
 
 typedef struct {
@@ -93,11 +95,11 @@ static inline bool has_output(int type, int output) {
 }
 
 Dna dna_random(uint64_t *rng, int length);
-void dna_mutate(uint64_t *rng, Dna *dna);  // one random change
+void dna_mutate(uint64_t *rng, Dna *dna, float impact);  // how many changes, and how far traits move
 // Any DNA can be read, but it may describe no cells at all
 void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
 // The opposite, for creatures built by hand. Each cell must touch one of the 8 before it; otherwise the
-// result is empty. Traits and weights are rounded.
+// result is empty. Weights are rounded.
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring);
 // How much of the larger body has no counterpart in the other, 0 to 1. Counts cells by what they are for, wherever they sit.
 float body_difference(const BodyPlan *a, const BodyPlan *b);

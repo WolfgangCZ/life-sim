@@ -258,9 +258,10 @@ A grab cell pulls on every cell of another creature and every piece of food it t
 - A spike damages the cell it presses against, by 0.1 per second for each unit of force. A thruster at full
   power pushes with 12, so it needs a bit under a second to break a normal cell. Ramming at speed does the
   same in an instant, and more weight behind it helps.
-- A cell breaks after taking 1 damage, a shell after 5. Damage heals only if the DNA says so, see *Wear and repair*.
-- A damaged cell works worse: at half health, a leaf takes half as much, a mouth digests half as fast, a thruster
-  pushes half as hard, and any signal it sends is half as strong. Its upkeep stays the same.
+- A cell breaks after taking 1 damage, a shell after 5. Damage heals with time, see *Pace and ageing*.
+- A damaged cell works worse, slightly at first and badly at the end: half broken it still does 75 % of its work, at 90 %
+  damage only 19 %. This is true for what leaves take, how fast mouths digest, how hard thrusters push and how strong signals
+  are. Its upkeep stays the same.
 - Spikes hurt any other creature, including relatives, but never their own body. Two spikes that meet damage
   each other.
 - A broken cell leaves the body and becomes food, or goes into the mouth that bit it off. The food holds what the cell cost to build, its share of the
@@ -272,30 +273,41 @@ A grab cell pulls on every cell of another creature and every piece of food it t
 Hurting others with a spike costs no energy in itself. What costs is the spike and the pushing. It also brings nothing in
 itself: someone still has to eat the pieces. Mouths that bite pay for it, and eat what they break.
 
-## Wear and repair
+## Pace and ageing
+
+**Pace.** The trait *Pace* says how fast the body runs: from a fifth of the normal speed at 0 to five times at 1 (*setting: Pace*),
+with 0.5 as normal.
+It is at once the speed of its metabolism and of its ageing.
+
+| | Slowest, 0.2 x | Normal | Fastest, 5 x |
+|---|---|---|---|
+| What leaves take up and mouths digest | a fifth | 1 | five times |
+| Upkeep of the body | 1/25 | 1 | 25 times |
+| Wear, healing and ageing | a fifth | 1 | five times |
+| Age at which it grows old | about 670 s | about 130 s | about 27 s |
+
+Upkeep grows with the square of the pace, because running fast is wasteful. So a fast body wins where there is plenty: it has
+children sooner. Where there is little, it starves on what still feeds a slow one. What muscles, bites and grips use does not
+depend on the pace. Nothing says who should be fast.
 
 **Wear.** Every cell takes 0.004 damage per second, at random moments more or less. This grows by 0.00012 for
-each second of the creature's age, because its DNA gets damaged. Without repair, normal cells last about 100 s and break
-one after another. A shell lasts about two and a half times as long. A creature has no fixed lifespan: it dies when its last cell
-breaks, or when the worn ones no longer gain enough energy.
+each second of the creature's age, because its DNA gets damaged.
 
-**Repair.** Three traits in the DNA, each from 0 to 1 and 0 if missing:
+**Healing.** Every cell heals 0.02 damage per second, if it has any. Healing a cell completely costs half of what building it
+does; this energy dissolves in the water. A creature that cannot pay does not heal.
 
-| Trait | At 1 | Costs |
-|---|---|---|
-| **Heal** | each cell heals 0.02 damage per second, if it has any | half of what building the cell costs, for healing it completely |
-| **DNA repair** | ageing is 90 % slower | 0.02 energy per second and cell, all the time |
-| **Regrow** | spends up to its whole reserve on growing back a lost cell; at 0.5, up to half of it | building the cell, and 1 for growing it |
+So a body stays whole while it is young. When its wear has become faster than its healing, damage builds up more and more
+quickly, and normal cells break about as long after that as it took to get there. There is no fixed lifespan: a creature dies
+when its last cell breaks, or when the worn ones no longer gain enough energy.
 
-- Energy for healing, DNA repair and growing dissolves in the water. The cost of building goes into the new cell.
-- One cell can grow back per second, where the DNA wants it, if that spot touches the body and is free.
-  Its connections return with it.
-- Healing cannot keep up forever: once a creature wears faster than 0.02 per second, at an age of about 130 s
-  without DNA repair, damage builds up anyway.
+**Regrowth.** The trait *Regrow* says how much of its reserve a creature spends on growing back a lost cell: at 1 up to all of it,
+at 0.5 up to half. It costs building the cell, which goes into it, and 1 for growing it, which dissolves in the water.
+One cell can grow back per second, where the DNA wants it, if that spot touches the body and is free. Its connections return with it.
 
 ## DNA
 
-Everything a creature inherits is one string of up to 1024 bits. It is read once, at birth.
+A creature inherits a string of up to 1024 bits, which describes its cells and connections, and a value for each of the
+traits below. It is read once, at birth.
 
 **Reading.** Genes can start anywhere. Reading moves along the string until it finds the marker `1000`,
 takes the gene behind it, and goes on from there. Everything in between is ignored, and so is a gene cut off by the end. So any string can
@@ -304,34 +316,46 @@ be read, and unused stretches are raw material for later changes.
 | Gene | Contains | Bits, with marker |
 |---|---|---|
 | **Cell** | type, direction it faces, neuron function, diet or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
-| **Trait** | which trait, and its value from 0 to 1 | 17 |
 | **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye or eyespot | 23 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
   always in one piece.
 - Cells beyond the 32nd, or more than 7 places from the first cell, are skipped.
 - A connection counts both cells back from the latest one. If it leads to a cell without an input, it is skipped.
-- If a trait appears several times, the last one counts.
 
-| Trait | Meaning | If missing |
-|---|---|---|
-| **Divide at** | when to divide: 0 as soon as the reserve can pay for the child, 1 only when it is full | 0.75 |
-| **Push** | how hard thrusters push that nothing is connected to | 1 |
-| **Heal**, **DNA repair**, **Regrow** | see *Wear and repair* | 0 |
-| **Sight** | how large an area each eye covers, see *Vision* | 0.5 |
-| **Grip** | how firmly grab cells hold that nothing is connected to | 1 |
-| **Bite** | how hard mouths bite that nothing is connected to | 1 |
-| **Child side** | to which side of the body a child leaves, see *Division*: a full turn clockwise, 0 = right | 0 |
+Three of four genes are cells, the fourth is a connection.
 
-**Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
-or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
-All three are equally likely. *Slider: Mutation* sets how many changes happen per division on average
-(0.5 at the start).
+Every creature has all of these traits, each from 0 to 1. At the start they are random. The Mechanics window can lock any of them
+to a value that everyone born from then on has. Once it is unlocked, they inherit and change it again.
+
+| Trait | Meaning |
+|---|---|
+| **Divide at** | when to divide: 0 as soon as the reserve can pay for the child, 1 only when it is full |
+| **Push** | how hard thrusters push that nothing is connected to |
+| **Pace** | how fast the body runs and ages, see *Pace and ageing*; 0.5 is normal |
+| **Regrow** | how much it spends on growing back lost cells, see *Pace and ageing* |
+| **Sight** | how large an area each eye covers, see *Vision* |
+| **Grip** | how firmly grab cells hold that nothing is connected to |
+| **Bite** | how hard mouths bite that nothing is connected to |
+| **Child side** | to which side of the body a child leaves, see *Division*: a full turn clockwise, 0 = right |
+| **Mutates** | how many of its children are changed: none at 0, all at 1 |
+| **Impact** | how much those are changed: 10 times this value, at least 1 |
+
+**Mutation.** How often and how much a creature's children change could itself be inherited. But most changes do harm, so creatures may
+evolve to stop changing at all. Therefore both are locked at the start: every child is changed (*Mutates* 1), 1.5 times on average
+(*Impact* 0.15). Many small changes led to more kinds of bodies and larger ones than few big changes. The sliders *Mut. chance* and *Mut. impact* multiply
+both; at chance 0 nothing ever changes. Children that are not changed are exact copies. The impact says:
+
+- how many changes there are: from 1 to nearly twice the impact, so as many as the impact on average
+- how far a trait moves: at most by 0.1 times the impact, mostly less
+
+Each change is one of four kinds, equally likely: a bit of the string flips, a piece of up to 64 bits is lost, such a piece is gained, or
+one of the traits moves. A gained piece is either random or copied from elsewhere in the string. Nothing looks at what the bits mean.
 
 Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body,
 including its connections.
 
-Random creatures start with 128 to 384 random bits, which is mostly 1 to 6 cells. About a third of them
+Random creatures start with 128 to 384 random bits, which is mostly 2 to 8 cells. About a third of them
 have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle

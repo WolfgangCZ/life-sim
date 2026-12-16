@@ -839,10 +839,10 @@ static void slider(App *app, Rectangle bar, Rectangle number, float *value, floa
     if (now != before) *value = now;
 }
 
-static void slider_row(App *app, float x, float *y, const char *label, float *value, float lo, float hi, const char *fmt) {
+static void slider_row(App *app, float x, float *y, float pitch, const char *label, float *value, float lo, float hi, const char *fmt) {
     DrawText(label, (int)x, (int)*y + 4, 10, DIM_TEXT);
     slider(app, (Rectangle){x + 76, *y, 104, 18}, (Rectangle){x + 188, *y, 50, 18}, value, lo, hi, fmt);
-    *y += 24;
+    *y += pitch;
 }
 
 static void draw_graph(const App *app, Rectangle r) {
@@ -878,14 +878,15 @@ static void draw_panel(App *app) {
     y += 40;
 
     float speed = app->speed;
-    slider_row(app, 16, &y, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
+    slider_row(app, 16, &y, 21, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
     if (app->speed != speed) app->turbo = false;  // choosing a speed ends turbo
-    slider_row(app, 16, &y, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
-    slider_row(app, 16, &y, is_flat(s) ? "Light reach" : "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
-    slider_row(app, 16, &y, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
-    slider_row(app, 16, &y, "Upkeep", &s->params.upkeep, 0.0f, 3.0f, "%.2f");
-    slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 4.0f, "%.2f");
-    slider_row(app, 16, &y, "Food lasts", &s->params.food_half_life, 10.0f, 1200.0f, "%.0f");
+    slider_row(app, 16, &y, 21, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
+    slider_row(app, 16, &y, 21, is_flat(s) ? "Light reach" : "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
+    slider_row(app, 16, &y, 21, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
+    slider_row(app, 16, &y, 21, "Upkeep", &s->params.upkeep, 0.0f, 3.0f, "%.2f");
+    slider_row(app, 16, &y, 21, "Mut. chance", &s->params.mutation_chance, 0.0f, 5.0f, "%.2f");
+    slider_row(app, 16, &y, 21, "Mut. impact", &s->params.mutation_impact, 0.0f, 5.0f, "%.2f");
+    slider_row(app, 16, &y, 21, "Food lasts", &s->params.food_half_life, 10.0f, 1200.0f, "%.0f");
     y += 10;
 
     text_row(&y, "Time", TextFormat("%d s", (int)s->time));
@@ -1155,8 +1156,11 @@ static void draw_inspector(App *app) {
     info_row(x, &y, "Weight", TextFormat("%.1f", 1 / b->inv_mass));
     info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
     if (!ancestor) info_row(x, &y, "Age", TextFormat(app->dead_id == app->selected_id ? "%.0f s, died after %.0f s" : "%.0f s", b->age, app->died));
-    info_row(x, &y, "Wears out by", TextFormat("%.1f damage per 100 s", 100 * (s->params.wear + b->dna_damage)));
-    info_row(x, &y, "Heals / DNA repair", TextFormat("%.0f %% / %.0f %%", 100 * g->traits[TRAIT_HEAL], 100 * g->traits[TRAIT_DNA_REPAIR]));
+    info_row(x, &y, "Wears out by", TextFormat("%.1f damage per 100 s", 100 * b->pace * (s->params.wear + b->dna_damage)));
+    info_row(x, &y, "Heals up to", TextFormat("%.1f damage per 100 s", 100 * b->pace * s->params.heal_rate));
+    info_row(x, &y, "Pace", TextFormat("%.2f x normal", b->pace));
+    info_row(x, &y, "Mutates", TextFormat("%.0f %% of children, impact %.1f", 100 * fminf(1, g->traits[TRAIT_MUTATION_CHANCE] * s->params.mutation_chance),
+                                           fmaxf(1, 10 * g->traits[TRAIT_MUTATION_IMPACT] * s->params.mutation_impact)));
     info_row(x, &y, "Lost cells", TextFormat("%d, regrows with %.0f %%", b->missing, 100 * g->traits[TRAIT_REGROW]));
     y += 6;
 
@@ -1357,9 +1361,9 @@ static void draw_setup(App *app) {
     float x = box.x + 26, y = box.y + 20;
     DrawText("New world", (int)x, (int)y, 20, RAYWHITE);
     y += 36;
-    slider_row(app, x, &y, "Creatures", &app->draft.creatures, 10, START_CREATURES_MAX, "%.0f");
-    slider_row(app, x, &y, "Width", &app->draft.width, WORLD_MIN, WORLD_MAX_W, "%.0f");
-    slider_row(app, x, &y, "Height", &app->draft.height, WORLD_MIN, WORLD_MAX_H, "%.0f");
+    slider_row(app, x, &y, 24, "Creatures", &app->draft.creatures, 10, START_CREATURES_MAX, "%.0f");
+    slider_row(app, x, &y, 24, "Width", &app->draft.width, WORLD_MIN, WORLD_MAX_W, "%.0f");
+    slider_row(app, x, &y, 24, "Height", &app->draft.height, WORLD_MIN, WORLD_MAX_H, "%.0f");
     y += 6;
     int kind = app->draft.kind;
     GuiToggleGroup((Rectangle){x, y, 118, 24}, "Ocean;Flat", &app->draft.kind);
@@ -1395,6 +1399,18 @@ typedef struct {
     const char *fmt, *help;
 } Setting;
 
+static const struct { const char *name, *help; } TRAITS[TRAIT_COUNT] = {
+    {"Divide at", "When to divide: 0 as soon as it can pay for a child, 1 only when its reserve is full."},
+    {"Push", "How hard thrusters push that nothing is connected to."},
+    {"Pace", "How fast the body gains energy, wears out and ages. 0.5 is normal, 0 slowest, 1 fastest."},
+    {"Regrow", "How much of its reserve it spends on growing back a lost cell."},
+    {"Sight", "How large an area each eye covers."},
+    {"Grip", "How firmly grab cells hold that nothing is connected to."},
+    {"Bite", "How hard mouths bite that nothing is connected to."},
+    {"Child side", "To which side a child leaves: a full turn clockwise, 0 = right."},
+    {"Mutates", "How often its children are changed. The slider Mut. chance multiplies it."},
+    {"Impact", "How much they are changed, 1 = ten changes on average. The slider Mut. impact multiplies it."}};
+
 static const Setting CELL_SETTINGS[] = {
     {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
     {"To build", offsetof(CellStats, build_cost), 0, 20, "%.1f", "Energy needed to build it, released as food when it dies. Applies to new creatures; living ones keep what theirs cost."},
@@ -1410,7 +1426,6 @@ static const SettingGroup GROUPS[] = {
         {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, "%.3f", "Energy per second for each connection between cells."},
         {"New cell", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per new cell, when dividing or growing back, on top of building it."},
         {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
-        {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."},
         {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
         {"Biting", offsetof(Params, bite_upkeep), 0, 5, "%.2f", "Energy per second of a mouth that bites a creature at full strength."},
         {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."}}},
@@ -1420,8 +1435,8 @@ static const SettingGroup GROUPS[] = {
         {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more single cells arise in the hottest water, on top of those that arise everywhere."},
         {"Wear", offsetof(Params, wear), 0, 0.05f, "%.4f", "Damage every cell takes per second. A normal cell breaks at 1, see Toughness."},
         {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
-        {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell in a creature that heals fully."},
-        {"DNA repair", offsetof(Params, dna_repair), 0, 1, "%.2f", "Share of the ageing that full DNA repair prevents. At 1, creatures can stay young forever."},
+        {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell. Bodies grow old when their wear becomes faster than this."},
+        {"Pace", offsetof(Params, pace_range), 1, 10, "%.1f", "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."},
         {"Spike damage", offsetof(Params, spike_damage), 0, 2, "%.2f", "Damage per second and unit of force. A thruster pushes with the force set below."}}},
     {"Gaining energy and seeing", {
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
@@ -1487,22 +1502,39 @@ static void draw_mechanics(App *app) {
 
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
-        float left = x + 390 * (i % 2);
+        float left = x + 256 * (i % 2);
         y = top + 200 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         y += 18;
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
             const Setting *g = &GROUPS[i].settings[k];
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 250, 22})) help = g->help;
-            slider_row(app, left, &y, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
-            y -= 2;  // closer together than elsewhere
+            slider_row(app, left, &y, 22, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
         }
     }
-    DrawText(help, (int)x, (int)(box->y + box->height - 24), 10, (Color){151, 232, 255, 255});
+    // Traits are inherited, but can be fixed for everyone born from now on
+    float right = x + 512;
+    y = top;
+    DrawText("Inherited traits: tick to lock a value", (int)right, (int)y, 10, RAYWHITE);
+    y += 18;
+    for (int t = 0; t < TRAIT_COUNT; t++, y += 22) {
+        bool locked = p->locked >> t & 1, was = locked;
+        GuiCheckBox((Rectangle){right, y + 2, 14, 14}, "", &locked);
+        if (locked != was) p->locked ^= 1u << t;
+        if (locked) DrawRectangleRec((Rectangle){right + 3, y + 5, 8, 8}, (Color){151, 232, 255, 255});
+        DrawText(TRAITS[t].name, (int)right + 20, (int)y + 4, 10, locked ? RAYWHITE : DIM_TEXT);
+        slider(app, (Rectangle){right + 84, y, 106, 18}, (Rectangle){right + 198, y, 50, 18}, &p->locked_traits[t], 0, 1, "%.2f");
+        if (CheckCollisionPointRec(mouse, (Rectangle){right, y, 248, 22})) help = TRAITS[t].help;
+    }
+    y += 4;
+    y += wrapped_text("Locked: everyone born from now on has this value. Unlocked: the value here has no effect, children inherit and mutate.", right, y, 244, DIM_TEXT) + 10;
+    wrapped_text(help, right, y, 244, (Color){151, 232, 255, 255});
 
     if (normal) {  // only what this window shows
         Params usual = sim_normal_params(p->world);
         memcpy(p->cells, usual.cells, sizeof p->cells);
+        memcpy(p->locked_traits, usual.locked_traits, sizeof p->locked_traits);
+        p->locked = usual.locked;
         for (int i = 0; i < COUNT(GROUPS); i++)
             for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++)
                 *setting_value(p, &GROUPS[i].settings[k]) = *setting_value(&usual, &GROUPS[i].settings[k]);
@@ -1573,7 +1605,6 @@ static void draw_tip(const App *app, const char *tip) {
 }
 
 static void draw_statistics(App *app) {
-    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip", "Bite", "Child side"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1634,7 +1665,7 @@ static void draw_statistics(App *app) {
     y += h + 16;
     const float gap = 20, w = (760 - gap * (TRAIT_COUNT - 1)) / TRAIT_COUNT;
     for (int t = 0; t < TRAIT_COUNT; t++) {
-        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("%s, %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
+        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("%s, %%", TRAITS[t].name), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
                         app->filter.trait == t ? filtered(app, FILTER_TRAIT) : -1, tip);
         if (bar >= 0) choose_filter(app, (Filter){FILTER_TRAIT, bar, t});
     }
@@ -1650,7 +1681,7 @@ static void draw_statistics(App *app) {
         case FILTER_NEURON: TextCopy(about, TextFormat(" with the neuron function %s", FUNCTIONS[value])); break;
         case FILTER_EYE: TextCopy(about, TextFormat(" with an eye for %s", SEES_NAMES[value])); break;
         case FILTER_MOUTH: TextCopy(about, TextFormat(" with a mouth made %s %% for prey", TENTHS[value])); break;
-        case FILTER_TRAIT: TextCopy(about, TextFormat(" with \"%s\" at %s %%", TRAIT_NAMES[app->filter.trait], TENTHS[value])); break;
+        case FILTER_TRAIT: TextCopy(about, TextFormat(" with \"%s\" at %s %%", TRAITS[app->filter.trait].name, TENTHS[value])); break;
         case FILTER_LINEAGE: TextCopy(about, TextFormat(" of lineage #%d", value)); break;
     }
     const char *head = app->filter.kind ? TextFormat("Most common of %d different bodies among the %d creatures%s", c->kinds, c->matching, about)

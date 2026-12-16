@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 
 // --- Format ---------------------------------------------------------------
 // Genes can start anywhere. Reading moves along the string until it meets MARKER, takes the gene
@@ -19,21 +20,15 @@
 // More bits than needed, so that every value is about equally likely whatever their number
 #define TYPE_BITS 7   // CellType
 #define SETTING_BITS 5
-// A trait gene. If a trait is set several times, the last one counts.
-#define TRAIT_BITS 5
-#define VALUE_BITS 6
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
 #define WEIGHT_BITS 5
 #define OUTPUT_BITS 2
 
-// The remaining value of KIND_BITS also means a cell
-typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
-
-// What is not listed is 0
-static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1.0f, [TRAIT_BITE] = 1};
+typedef enum { GENE_CELL, GENE_WIRE } GeneKind;  // every other value also means a cell
 
 #define MAX_PIECE 64   // longest piece of DNA that a mutation adds or loses, in bits
+#define TRAIT_STEP 0.1f  // how far a trait moves at most, for each unit of impact
 
 // --- Bits -----------------------------------------------------------------
 static uint32_t get_bits(const Dna *d, int at, int count) {
@@ -61,32 +56,50 @@ static void append_piece(Dna *d, const Dna *from, int at, int count) {
 Dna dna_random(uint64_t *rng, int length) {
     Dna d = {0};
     for (; length > 0; length -= 32) append_bits(&d, rnd_u32(rng), length < 32 ? length : 32);
+    for (int t = 0; t < TRAIT_COUNT; t++) d.traits[t] = rnd(rng);
     return d;
 }
 
+// Small steps are more likely than large ones. Bounces off 0 and 1, so that values do not collect there.
+static void move_trait(uint64_t *rng, float *trait, float impact) {
+    float value = *trait + (rnd(rng) - rnd(rng)) * fminf(1, TRAIT_STEP * impact);
+    *trait = value < 0 ? -value : value > 1 ? 2 - value : value;
+}
+
 // Knows nothing about genes. Gaining and losing are equally likely, so length has no built-in trend.
-void dna_mutate(uint64_t *rng, Dna *dna) {
+static void change_once(uint64_t *rng, Dna *dna, float impact) {
+    int change = rnd_int(rng, 4);
+    if (change == 3) {
+        move_trait(rng, &dna->traits[rnd_int(rng, TRAIT_COUNT)], impact);
+        return;
+    }
     if (dna->length < 2) return;
-    int change = rnd_int(rng, 3);
     if (change == 0) {
         int at = rnd_int(rng, dna->length);
         dna->words[at >> 5] ^= 1u << (at & 31);
         return;
     }
     int size = 1 + rnd_int(rng, MAX_PIECE);
-    if (size >= dna->length) size = dna->length - 1;
-    int at = rnd_int(rng, dna->length - size + 1);
+    bool copy = change == 2 && rnd_int(rng, 2);
+    if (change == 1 && size >= dna->length) size = dna->length - 1;
+    if (copy && size > dna->length) size = dna->length;
+    int at = rnd_int(rng, change == 1 ? dna->length - size + 1 : dna->length + 1);
     Dna result = {0};
+    memcpy(result.traits, dna->traits, sizeof result.traits);
     append_piece(&result, dna, 0, at);
     if (change == 1) {  // lose a piece
         append_piece(&result, dna, at + size, dna->length - at - size);
     } else {            // gain one: either new, or copied from somewhere else in the DNA
         Dna piece = dna_random(rng, size);
-        if (rnd_int(rng, 2)) append_piece(&result, &piece, 0, size);
-        else append_piece(&result, dna, rnd_int(rng, dna->length - size + 1), size);
+        if (copy) append_piece(&result, dna, rnd_int(rng, dna->length - size + 1), size);
+        else append_piece(&result, &piece, 0, size);
         append_piece(&result, dna, at, dna->length - at);
     }
     *dna = result;
+}
+
+void dna_mutate(uint64_t *rng, Dna *dna, float impact) {
+    for (int changes = 1 + (int)(rnd(rng) * (2 * impact - 1)); changes > 0; changes--) change_once(rng, dna, impact);
 }
 
 // --- Read -----------------------------------------------------------------
@@ -146,22 +159,15 @@ void balance_weights(Wiring *w) {
 void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
     *plan = (BodyPlan){0};
     *wiring = (Wiring){0};
-    for (int t = 0; t < TRAIT_COUNT; t++) plan->traits[t] = TRAIT_DEFAULTS[t];
+    memcpy(plan->traits, d->traits, sizeof plan->traits);
     for (int at = 0; at + MARKER_BITS <= d->length;) {
         if (get_bits(d, at, MARKER_BITS) != MARKER) {
             at++;
             continue;
         }
         at += MARKER_BITS;
-        switch (take(d, &at, KIND_BITS) % GENE_KIND_COUNT) {
-            case GENE_CELL: read_cell(d, &at, plan); break;
-            case GENE_WIRE: read_wire(d, &at, plan, wiring); break;
-            default: {
-                int trait = take(d, &at, TRAIT_BITS) % TRAIT_COUNT;
-                float value = (float)take(d, &at, VALUE_BITS) / ((1 << VALUE_BITS) - 1);
-                if (at <= d->length) plan->traits[trait] = value;
-            }
-        }
+        if (take(d, &at, KIND_BITS) == GENE_WIRE) read_wire(d, &at, plan, wiring);
+        else read_cell(d, &at, plan);
     }
     balance_weights(wiring);
 }
@@ -174,11 +180,7 @@ static void start_gene(Dna *d, GeneKind kind) {
 
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
     Dna d = {0};
-    for (int t = 0; t < TRAIT_COUNT; t++) {
-        start_gene(&d, GENE_TRAIT);
-        append_bits(&d, t, TRAIT_BITS);
-        append_bits(&d, (uint32_t)lroundf(plan->traits[t] * ((1 << VALUE_BITS) - 1)), VALUE_BITS);
-    }
+    memcpy(d.traits, plan->traits, sizeof d.traits);
     for (int i = 0; i < plan->count; i++) {
         const BodyCell *c = &plan->cells[i];
         int back = -1, side = 0;

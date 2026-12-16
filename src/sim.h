@@ -85,6 +85,7 @@ typedef struct {
     float upkeep;
     float effort;      // cost of pushing and holding per second in the last step, paid in the next one
     float age;
+    float pace;        // how fast it gains energy, wears out, ages and heals; 1 = normal
     float dna_damage;  // grows with age and makes cells wear out faster, see Params.ageing
 
     int cell_count;
@@ -171,7 +172,11 @@ typedef struct {
     float heat_reach;     // how high above a vent the water is warm, or how far around the light in a flat world
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
-    float mutation_rate;  // random changes to the DNA per division, on average
+    // Both multiply what the DNA of the parent says. The chance is the share of children that are changed. The impact,
+    // at most 10 in the DNA, is how many random changes those get on average (at least 1), and how far traits move.
+    float mutation_chance, mutation_impact;
+    uint32_t locked;                   // bit t: every new creature has the following value for trait t
+    float locked_traits[TRAIT_COUNT];
     float new_life;       // single cells that arise per minute and 1000 energy in cold water
     float heat_boost;     // how many times more arise at full heat, on top of that
     float nudges;         // strength of small random pushes, like Brownian motion
@@ -187,10 +192,9 @@ typedef struct {
     float water_spread;   // share of a difference between tiles levelled out per second
     float wear;           // damage per second to every cell
     float ageing;         // how much that grows per second of age
-    float heal_rate;      // damage healed per second and cell at full healing
+    float heal_rate;      // damage healed per second and cell
     float heal_cost;      // energy for healing a cell completely, as a share of what building it costs
-    float dna_repair;     // share of the ageing that full DNA repair prevents
-    float dna_repair_cost;  // energy per second and cell at full DNA repair
+    float pace_range;     // pace of the fastest bodies; the slowest have the inverse. Upkeep grows with its square
     float thrust;         // force of a thruster at full power
     float drag;           // how quickly things take on the speed of the water
     float spin_drag;

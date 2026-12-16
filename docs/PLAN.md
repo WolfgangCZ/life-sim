@@ -35,7 +35,7 @@ Built, see *Cells* and *Damage* in [MECHANICS.md](MECHANICS.md).
 
 ## 5. Wear and repair
 
-Built, see *Wear and repair* in [MECHANICS.md](MECHANICS.md).
+Built, see *Pace and ageing* in [MECHANICS.md](MECHANICS.md).
 
 ## 6. Connections between cells
 

@@ -158,7 +158,7 @@ static void test_dna(void) {
         struct { BodyPlan plan; Wiring wiring; } before, now;
         dna_read(&d, &before.plan, &before.wiring);
         for (int i = 0; i < 2000; i++) {
-            dna_mutate(&rng, &d);
+            dna_mutate(&rng, &d, 3);
             dna_read(&d, &now.plan, &now.wiring);
             valid &= body_is_valid(&now.plan, &now.wiring);
             for (int b = d.length; b < MAX_DNA_BITS; b++) clean &= !(d.words[b >> 5] >> (b & 31) & 1);
@@ -339,7 +339,7 @@ static void test_lineages(void) {
     s = sim_create(1, 1);
     sim_reset(s, 1, 64, 64, 0);
     s->params.new_life = 0;
-    BodyPlan plan = {.count = 1, .cells = {{0, 0, CELL_LEAF, 0}}, .traits = {1}};
+    BodyPlan plan = {.count = 1, .cells = {{0, 0, CELL_LEAF, 0}}, .traits = {[TRAIT_DIVIDE_AT] = 1, [TRAIT_PACE] = 0.5f}};
     Wiring none = {0};
     Dna dna = dna_write(&plan, &none);
     s->params.light = 0;
@@ -390,7 +390,7 @@ static void test_census(void) {
     for (int n = 1; n <= 8; n++) SAME(FILTER_SIZE, n, 0, c.by_size[n]);
     for (int n = 0; n <= CENSUS_WIRES; n++) SAME(FILTER_WIRES, n, 0, c.by_wires[n]);
     for (int t = 0; t < CELL_TYPE_COUNT; t++) SAME(FILTER_CELL, t, 0, c.owners_by_type[t]);
-    for (int b = 0; b < CENSUS_BINS; b++) SAME(FILTER_TRAIT, b, TRAIT_HEAL, c.by_trait[TRAIT_HEAL][b]);
+    for (int b = 0; b < CENSUS_BINS; b++) SAME(FILTER_TRAIT, b, TRAIT_PACE, c.by_trait[TRAIT_PACE][b]);
     check(same, "filters find what the bars show", 640, 400);
     sim_destroy(s);
 }

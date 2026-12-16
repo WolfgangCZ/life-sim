@@ -40,11 +40,16 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
 Params sim_normal_params(WorldKind world) {
     Params p = {
         .world = world, .light = 1.5f, .light_depth = 220, .light_x = 320, .light_y = 200, .flow = 4.0f, .vent_x = {130, 310, 520},
-        .upkeep = 1.0f, .food_half_life = 300, .mutation_rate = 0.5f, .new_life = 0.03f, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
+        .upkeep = 1.0f, .food_half_life = 300, .mutation_chance = 1.0f, .mutation_impact = 1.0f,
+        // Otherwise creatures could evolve to stop mutating
+        .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
+        .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
+                          [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
+        .new_life = 0.03f, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
-        .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
+        .pace_range = 5.0f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
         .sight = 12.0f, .sight_cost = 0.06f,
         .branch_at = 0.5f, .parting = 4.0f, .grip = 20.0f, .grip_upkeep = 0.05f,
@@ -264,7 +269,8 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
     b->wired = wires > 0;
     b->acts_on_touch = false;
     for (int i = 0; i < g->count; i++) b->acts_on_touch |= g->cells[i].type == CELL_GRAB || g->cells[i].type == CELL_MOUTH;
-    b->upkeep = p->wire_upkeep * wires + p->dna_repair_cost * g->traits[TRAIT_DNA_REPAIR] * g->count;
+    b->pace = powf(p->pace_range, 2 * g->traits[TRAIT_PACE] - 1);
+    b->upkeep = p->wire_upkeep * wires;
 
     float mass = 0, inertia = 0;
     b->com_x = b->com_y = b->radius = 0;
@@ -276,6 +282,9 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
         b->upkeep += cell->upkeep;
         if (g->cells[i].type == CELL_EYE) b->upkeep += p->sight_cost * g->traits[TRAIT_SIGHT];
     }
+    // A fast body is wasteful: twice the pace brings twice the energy, but costs four times as much. So fast bodies win
+    // where there is plenty, and slow ones can live where fast ones starve.
+    b->upkeep *= b->pace * b->pace;
     b->com_x /= mass;
     b->com_y /= mass;
     for (int i = 0; i < g->count; i++) {
@@ -296,13 +305,21 @@ static Body body_make(const Params *p, uint64_t *rng, const BodyPlan *g, int wir
     return b;
 }
 
+static void apply_locks(const Params *p, Dna *dna) {
+    for (int t = 0; t < TRAIT_COUNT; t++)
+        if (p->locked >> t & 1) dna->traits[t] = p->locked_traits[t];
+}
+
 // The next child of a creature: a copy of its DNA with random changes. It stays the same until it is born
 // or given up, so a parent can save up for an expensive one. Returns the cost, or -1 without any cells.
 static Energy conceive(const Sim *s, int i, Creature *child) {
     const Body *b = &s->bodies[i];
     uint64_t rng = mix(s->seed ^ mix(((uint64_t)b->id << 32) + b->conceived)) + 1;
     child->dna = s->dna[i];
-    for (int changes = (int)(s->params.mutation_rate + rnd(&rng)); changes > 0; changes--) dna_mutate(&rng, &child->dna);
+    const float *traits = s->dna[i].traits;
+    if (rnd(&rng) < traits[TRAIT_MUTATION_CHANCE] * s->params.mutation_chance)
+        dna_mutate(&rng, &child->dna, fmaxf(1, 10 * traits[TRAIT_MUTATION_IMPACT] * s->params.mutation_impact));
+    apply_locks(&s->params, &child->dna);
     dna_read(&child->dna, &child->plan, &child->wiring);
     child->prices = prices_now(&s->params);
     if (child->plan.count == 0) return -1;
@@ -661,6 +678,12 @@ static void carry_out_division(Sim *s, int i) {
 // Each chunk of creatures or food first hands its items to stripes of tile rows, then each
 // stripe is sorted on its own. Both passes run in parallel and keep a fixed order.
 
+// How well a cell works, 0 to 1. A worn one keeps up for long and fails at the end: half broken, it still does 75 %.
+static inline float health_of(float damage, float per_toughness) {
+    float broken = damage * per_toughness;
+    return above_zero(1 - broken * broken);
+}
+
 // How strongly a cell acts that has a fixed strength unless something is connected to it, 0 to 1
 static float strength_of(const Sim *s, int i, int k, float strength) {
     // Speed: most creatures have no wires. Asking the body first saves reading their (empty) wiring from memory.
@@ -670,7 +693,7 @@ static float strength_of(const Sim *s, int i, int k, float strength) {
         for (int w = 0; w < wiring->count; w++)
             if (wiring->wires[w].to == k) strength += wire_source(&s->signals[i], wiring->wires[w]) * (float)wiring->wires[w].weight / WEIGHT_ONE;
     }
-    return clampf(strength, 0, 1) * above_zero(1 - s->damage[i].of[k] / s->params.cells[s->plans[i].cells[k].type].toughness);
+    return clampf(strength, 0, 1) * health_of(s->damage[i].of[k], 1 / s->params.cells[s->plans[i].cells[k].type].toughness);
 }
 
 // What the cell does to everything that touches it, see TOUCH_GRIP
@@ -1395,6 +1418,7 @@ static void act_chunk(void *context, int begin, int end) {
         if (later < end && s->bodies[later].wired) fetch_wiring(s, later);
         float *signal = s->signals[i].of;
         const float *damage = s->damage[i].of;
+        const float pace = b->pace;
         bool wired = b->wired;  // without wires nobody reads the signals
         uint32_t connected = wired ? s->wirings[i].connected : 0;
         Inputs in;
@@ -1421,12 +1445,12 @@ static void act_chunk(void *context, int begin, int end) {
             touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_ONLY_PREY && s->contents[i].of[k] < mouth_full;
             touch_neighbours(s, &touch);
             // A damaged cell does less, and its signal is weaker
-            float health = above_zero(1 - damage[k] * per_damage[cells[k].type]);
+            float health = health_of(damage[k], per_damage[cells[k].type]);
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
                     float light = sim_light(s, x, y);
-                    float share = leaf_share * light * health;
+                    float share = leaf_share * light * health * pace;
                     int tile = water_at(s, x, y);
                     Energy offered = (Energy)((float)s->water[tile] * share);
                     Energy taken = mini(offered, b->max_energy - b->energy);
@@ -1438,7 +1462,7 @@ static void act_chunk(void *context, int begin, int end) {
                 case CELL_MOUTH: {  // what it touches is taken in later, see touch_item and finish_chunk
                     Energy *content = &s->contents[i].of[k];
                     if (touch.meets) b->effort += s->params.bite_upkeep * bite_strength(touch.touch);
-                    Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * health * SIM_DT)), b->max_energy - b->energy);
+                    Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * health * pace * SIM_DT)), b->max_energy - b->energy);
                     Energy cost = (Energy)((float)digested * s->params.digest_cost);
                     *content -= digested;
                     b->energy += digested - cost;
@@ -1485,14 +1509,15 @@ static void act_chunk(void *context, int begin, int end) {
     hand_in_water(s, &water);
 }
 
-// Cells take damage, faster with age, and heal if the DNA says so. Returns whether one broke.
+// Cells take damage, faster with age, and heal. Young bodies stay whole; from the age at which the wear is faster
+// than the healing, the damage builds up more and more quickly. Returns whether one broke.
 static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
     const Params *p = &s->params;
     const BodyPlan *plan = &s->plans[i];
     Body *b = &s->bodies[i];
-    float seconds = WEAR_STEPS * SIM_DT;
-    b->dna_damage += p->ageing * (1 - p->dna_repair * plan->traits[TRAIT_DNA_REPAIR]) * seconds;
-    float wear = (p->wear + b->dna_damage) * seconds, heal = p->heal_rate * plan->traits[TRAIT_HEAL] * seconds;
+    float seconds = WEAR_STEPS * SIM_DT * b->pace;  // as the body feels them
+    b->dna_damage += p->ageing * seconds;
+    float wear = (p->wear + b->dna_damage) * seconds, heal = p->heal_rate * seconds;
     uint64_t rng = mix(creature_rng(s, b));
     Energy used = 0;
     bool broken = false;
@@ -1791,6 +1816,7 @@ static void let_life_arise(Sim *s) {
         Creature c;
         do {
             c.dna = dna_random(&s->rng, NEW_LIFE_DNA);
+            apply_locks(&s->params, &c.dna);
             dna_read(&c.dna, &c.plan, &c.wiring);
         } while (c.plan.count != 1 || c.plan.cells[0].type == CELL_SHELL);  // a shell alone cannot hold any energy
         float x = wrap_position((tile % s->water_w + rnd(&s->rng)) * WATER_TILE, s->width);
@@ -1855,6 +1881,7 @@ void sim_spawn_random(Sim *s, int count) {
         Creature c;
         do {  // a few random strings describe no cells
             c.dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
+            apply_locks(&s->params, &c.dna);
             dna_read(&c.dna, &c.plan, &c.wiring);
         } while (c.plan.count == 0);
         bool done = false;

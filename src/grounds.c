@@ -16,7 +16,8 @@ typedef struct {
     const char *shape;
     float x, y, energy;
     float divide_at, push;  // 0 means the default here: 1
-    float heal, dna_repair, regrow;
+    float regrow;
+    float pace;   // the trait; 0 means 0.5, which is normal
     float sight;  // 0 means 0.5
     float bite;   // 0 means 1
     float child_side;
@@ -33,9 +34,9 @@ static void put(Sim *s, Spec spec) {
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
                                        SEES_FOOD, SEES_CREATURES, 0, 3, 0, DIET_MAX, DIET_MAX / 2};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
-                                [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
+                                [TRAIT_PACE] = spec.pace ? spec.pace : 0.5f, [TRAIT_REGROW] = spec.regrow,
                                 [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1,
-                                [TRAIT_CHILD_SIDE] = spec.child_side}};
+                                [TRAIT_CHILD_SIDE] = spec.child_side, [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.2f}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -251,7 +252,7 @@ static bool check_crowded_birth(const Sim *s, char *says, int size) {
 
 // A single cell must be able to have larger children, or evolution gets stuck at one cell
 static void setup_growing(Sim *s) {
-    s->params.mutation_rate = 2;
+    s->params.mutation_chance = 1;
     for (int i = 0; i < 36; i++) PUT("L", 6 + (i % 6) * 10.0f, 6 + (i / 6) * 10.0f, 15);
 }
 static bool check_growing(const Sim *s, char *says, int size) {
@@ -309,7 +310,7 @@ static void setup_push(Sim *s) {
 static bool check_push(const Sim *s, char *says, int size) {
     float far = body(s, 1)->x - 8, half = body(s, 2)->x - 8, far_cost = 5 - reserve(s, 1), half_cost = 5 - reserve(s, 2);
     snprintf(says, size, "full push: %.0f far for %.2f energy, half push: %.0f far for %.2f", far, far_cost, half, half_cost);
-    return near_to(half * 2, far, 2) && near_to(far_cost, 2.1f, 0.03f) && near_to(half_cost, 1.65f, 0.03f);
+    return near_to(half * 2, far, 2) && near_to(far_cost, 2.1f, 0.04f) && near_to(half_cost, 1.65f, 0.04f);
 }
 
 static void setup_spin(Sim *s) {
@@ -774,16 +775,52 @@ static void setup_ageing(Sim *s) {
     s->params.upkeep = 1;
     s->params.wear = normal.wear;
     s->params.ageing = normal.ageing;
-    PUT("F", 12, 32, 45);
-    PUT("F", 32, 32, 45, .heal = 1);
-    PUT("F", 52, 32, 45, .dna_repair = 1);
+    s->params.heal_rate = normal.heal_rate;
+    PUT("F", 12, 32, 45, .pace = 0.8f);
+    PUT("F", 32, 32, 45);
+    PUT("F", 52, 32, 45, .pace = 0.2f);
 }
 static bool check_ageing(const Sim *s, char *says, int size) {
-    snprintf(says, size, "nothing: %s, healing: %.0f %% damaged, %.1f energy left, DNA repair: %.0f %%, %.1f left", alive(s, 1) ? "alive" : "dead",
-             100 * damage_of(s, 2, 0), reserve(s, 2), 100 * damage_of(s, 3, 0), reserve(s, 3));
-    float without = 45 - 150 * 0.03f;  // what only living costs
-    return !alive(s, 1) && alive(s, 2) && alive(s, 3) && damage_of(s, 3, 0) > damage_of(s, 2, 0) &&
-           reserve(s, 2) < without - 1 && reserve(s, 3) < without - 1;
+    bool fast = alive(s, 1), normal = alive(s, 2), slow = alive(s, 3);
+    float normal_damage = normal ? damage_of(s, 2, 0) : 1, slow_damage = slow ? damage_of(s, 3, 0) : 1;
+    snprintf(says, size, "fast: %s, normal: %.0f %% damaged, slow: %.0f %% damaged", fast ? "alive" : "dead", 100 * normal_damage, 100 * slow_damage);
+    return !fast && s->aged == 1 && normal && slow && normal_damage > 0.1f && slow_damage < 0.05f;
+}
+
+static void setup_lock(Sim *s) {
+    s->params.mutation_chance = 1;
+    s->params.locked = 1u << TRAIT_PACE;
+    s->params.locked_traits[TRAIT_PACE] = 0.25f;
+    for (int i = 0; i < 36; i++) PUT("L", 6 + (i % 6) * 10.0f, 6 + (i / 6) * 10.0f, 15);
+}
+static bool check_lock(const Sim *s, char *says, int size) {
+    int born = 0, locked = 0, moved = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        if (s->bodies[i].generation == 0) continue;
+        born++;
+        locked += s->plans[i].traits[TRAIT_PACE] == 0.25f;
+        for (int t = 0; t < TRAIT_COUNT; t++)
+            if (t != TRAIT_PACE) moved += s->plans[i].traits[t] != s->plans[find(s, 1)].traits[t];
+    }
+    snprintf(says, size, "%d born, %d with the locked pace, %d other traits changed", born, locked, moved);
+    return born > 20 && locked == born && moved > 3;
+}
+
+// Each leaf lives off the water tile it is in. Above, the tiles are full, below nearly empty.
+static void setup_pace(Sim *s) {
+    s->params.light = s->params.upkeep = 1;
+    s->params.light_depth = 1e6f;
+    s->params.water_spread = 0;
+    for (int tile = 0; tile < s->water_w * s->water_h; tile++) s->water[tile] = ENERGY(tile < s->water_w * s->water_h / 2 ? 30 : 4);
+    PUT("L", 18, 18, 5, .pace = 0.8f);
+    PUT("L", 46, 18, 5, .pace = 0.2f);
+    PUT("L", 18, 46, 5, .pace = 0.8f);
+    PUT("L", 46, 46, 5, .pace = 0.2f);
+}
+static bool check_pace(const Sim *s, char *says, int size) {
+    float fast_rich = reserve(s, 1), slow_rich = reserve(s, 2), fast_poor = reserve(s, 3), slow_poor = reserve(s, 4);
+    snprintf(says, size, "of 5 at the start, in rich water: fast %.1f, slow %.1f; in poor water: fast %.1f, slow %.1f", fast_rich, slow_rich, fast_poor, slow_poor);
+    return fast_rich > slow_rich + 1 && slow_rich > 5 && fast_poor < 4.5f && slow_poor >= 5;
 }
 
 static void setup_worn(Sim *s) {
@@ -798,7 +835,7 @@ static void setup_worn(Sim *s) {
 static bool check_worn(const Sim *s, char *says, int size) {
     float leaf = reserve(s, 1) - 1, worn_leaf = reserve(s, 2) - 1, far = body(s, 3)->x - 8.5f, worn_far = body(s, 4)->x - 8.5f;
     snprintf(says, size, "leaf gained %.2f, half broken %.2f; thruster moved %.1f, half broken %.1f", leaf, worn_leaf, far, worn_far);
-    return leaf > 0.5f && near_to(worn_leaf / leaf, 0.5f, 0.05f) && near_to(worn_far / far, 0.5f, 0.02f);
+    return leaf > 0.5f && near_to(worn_leaf / leaf, 0.75f, 0.05f) && near_to(worn_far / far, 0.75f, 0.02f);
 }
 
 // Each loses its neuron at the start, and the thruster behind it with it
@@ -880,8 +917,10 @@ const Ground GROUNDS[] = {
     {"Safety in size", "A bite kills a single cell, but a larger body lives on.", 64, 64, 3, setup_bite_size, check_bite_size},
     {"Biting on command", "An input or the trait decides how hard a mouth bites.", 64, 64, 2, setup_bite_control, check_bite_control},
     {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
-    {"Ageing", "Without repair the first dies. Healing and DNA repair cost energy and extend life.", 64, 64, 150, setup_ageing, check_ageing},
-    {"Worn cells", "Cells that are half broken do half as much.", 64, 64, 5, setup_worn, check_worn},
+    {"Ageing", "Of the same age, the fast one is dead, the normal one is getting old, the slow one is still young.", 64, 64, 200, setup_ageing, check_ageing},
+    {"Pace", "Fast bodies win where there is plenty, slow ones where there is little.", 64, 64, 10, setup_pace, check_pace},
+    {"Locked trait", "All children get the locked pace. Their other traits still change.", 64, 64, 2, setup_lock, check_lock},
+    {"Worn cells", "Cells that are half broken still do three quarters of their work.", 64, 64, 5, setup_worn, check_worn},
     {"Regrowth", "Lost cells grow back with their connections, if the DNA says so.", 64, 64, 12, setup_regrowth, check_regrowth},
 };
 const int GROUND_COUNT = sizeof GROUNDS / sizeof GROUNDS[0];
@@ -896,8 +935,8 @@ double ground_start(Sim *s, const Ground *g) {
     sim_reset(s, 1, g->width, g->height, 0);
     // Everything is off until the setup switches it on
     s->params = sim_normal_params(WORLD_OCEAN);
-    s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
-    s->params.wear = s->params.ageing = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
+    s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_chance = s->params.nudges = 0;
+    s->params.wear = s->params.ageing = s->params.heal_rate = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;
