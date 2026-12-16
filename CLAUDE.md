@@ -37,9 +37,20 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
   `creature_rng`, the rest `s->rng`; nothing may depend on the order in which threads finish.
 - DNA is read only at birth. After that, `plans` is the living body and can lose cells (`lose_cells`), so anything
   stored per cell must be moved there too. In the DNA, every string of bits must be readable. Mutation never looks at what the bits mean.
-- Run `life_test` after changing `sim.c`, `dna.c` or `jobs.c`.
+- Run `life_test` after changing anything but the window. It takes a few seconds.
 - The code must build with both MSVC and GCC.
 - Movement comes from physics: cells apply forces, nothing sets a position or velocity directly.
+
+## Testing mechanics
+
+Test a mechanic in a proving ground (`src/grounds.c`), not with a long simulation: a small world with a few
+hand-built creatures, in which only what is being tested is switched on.
+
+- Every new mechanic gets a ground, every changed rule an updated one. Show the contrast in one world, such as the
+  same body with and without a shell side by side.
+- A ground must fail if the mechanic is broken or missing. `says` reports the measured values.
+- `life_test` runs all grounds and checks the total energy in each. In the window, G opens them to watch.
+- Runs of many creatures are only for speed and for what cannot be isolated (thread independence, collisions).
 
 ## Build and run
 
@@ -51,7 +62,12 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 ## Adding a cell type
 
 Extend `CellType` in `dna.h`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
-and describe it in `docs/MECHANICS.md`. A cell that accepts connections also goes into `takes_input` in `dna.h`;
+give it a letter and a ground in `grounds.c`, and describe it in `docs/MECHANICS.md`. A cell that accepts connections also goes into `takes_input` in `dna.h`;
 what it puts out is written to `signal[k]`, only if the creature is `wired`.
+
+Numbers that can be tuned are fields of `Params` with their normal value in `sim_normal_params` (or `CELL_DEFS`), never
+constants in the code. Add each to the tables of the Mechanics window (`CELL_SETTINGS`, `GROUPS` in `main.c`).
+
+Statistics about all creatures belong in `src/census.c`, which only runs while its window is open.
 
 A new property of the whole creature is a `Trait` in `dna.h` with a default in `dna.c`.

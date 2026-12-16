@@ -1,0 +1,30 @@
+// Detailed statistics about all creatures alive. Only for looking at; the simulation never uses them.
+#ifndef CENSUS_H
+#define CENSUS_H
+
+#include "sim.h"
+
+#define CENSUS_BODIES 8
+#define CENSUS_WIRES 8
+#define CENSUS_BINS 10
+
+typedef struct {
+    int creatures, cells;
+    int by_size[MAX_BODY_CELLS + 1];        // creatures with this many cells
+    int cells_by_type[CELL_TYPE_COUNT];
+    int owners_by_type[CELL_TYPE_COUNT];    // creatures with at least one such cell
+    int neurons[NEURON_FUNCTION_COUNT];
+    int by_wires[CENSUS_WIRES + 1];         // creatures with this many connections, the last: or more
+    int by_trait[TRAIT_COUNT][CENSUS_BINS];  // creatures by the value of a trait, 0 to 1
+    float avg_cells, avg_dna, avg_age, avg_generation;
+    float avg_reserve;  // how full it is, 0 to 1
+
+    int kinds;  // different bodies. Two are the same if one only has to be turned to match.
+    int common_count;
+    struct { BodyPlan plan; int count; } common[CENSUS_BODIES];  // the most frequent ones first
+} Census;
+
+// Linear apart from sorting the bodies. Not for several threads at once.
+void census_take(Census *c, const Sim *s);
+
+#endif

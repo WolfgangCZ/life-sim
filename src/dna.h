@@ -16,7 +16,7 @@ typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, N
 
 // Properties of the whole creature, each from 0 to 1
 typedef enum {
-    TRAIT_DIVIDE_AT,  // how full the reserve must be to divide
+    TRAIT_DIVIDE_AT,  // when to divide: 0 = as soon as it can pay for it, 1 = only when the reserve is full
     TRAIT_PUSH,       // how hard thrusters push that nothing is connected to
     TRAIT_COUNT
 } Trait;
@@ -62,6 +62,9 @@ Dna dna_random(uint64_t *rng, int length);
 void dna_mutate(uint64_t *rng, Dna *dna);  // one random change
 // Any DNA can be read, but it may describe no cells at all
 void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
+// The opposite, for creatures built by hand. Each cell must touch one of the 8 before it; otherwise the
+// result is empty. Traits and weights are rounded.
+Dna dna_write(const BodyPlan *plan, const Wiring *wiring);
 void balance_weights(Wiring *wiring);  // makes the sizes of all weights into one cell add up to 1
 
 #endif

@@ -31,6 +31,9 @@ Then run `bin\life_sim.exe`.
 | Space | Pause |
 | T | Turbo: run as fast as possible |
 | R | New world |
+| M | Mechanics: change all costs, rates and forces while it runs |
+| S | Statistics: numbers of cells, sizes, connections, the most common bodies |
+| G | Proving grounds: small worlds that show and check one mechanic each |
 | F | Fit the world to the window |
 | Wheel, right-drag | Zoom, pan |
 | Click a creature | Inspect it and its parts; Escape closes the inspector |

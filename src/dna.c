@@ -1,6 +1,7 @@
 #include "dna.h"
 #include "random.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -156,4 +157,44 @@ void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
         }
     }
     balance_weights(wiring);
+}
+
+// --- Write ----------------------------------------------------------------
+static void start_gene(Dna *d, GeneKind kind) {
+    append_bits(d, MARKER, MARKER_BITS);
+    append_bits(d, kind, KIND_BITS);
+}
+
+Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
+    Dna d = {0};
+    for (int t = 0; t < TRAIT_COUNT; t++) {
+        start_gene(&d, GENE_TRAIT);
+        append_bits(&d, t, TRAIT_BITS);
+        append_bits(&d, (uint32_t)lroundf(plan->traits[t] * ((1 << VALUE_BITS) - 1)), VALUE_BITS);
+    }
+    for (int i = 0; i < plan->count; i++) {
+        const BodyCell *c = &plan->cells[i];
+        int back = -1, side = 0;
+        for (int b = 0; i > 0 && b < 1 << BACK_BITS && b < i; b++)
+            for (int k = 0; k < 4; k++)
+                if (plan->cells[i - 1 - b].x + DX[k] == c->x && plan->cells[i - 1 - b].y + DY[k] == c->y) {
+                    back = b;
+                    side = k;
+                }
+        if (i > 0 && back < 0) return (Dna){0};
+        start_gene(&d, GENE_CELL);
+        append_bits(&d, i > 0 ? back : 0, BACK_BITS);
+        append_bits(&d, side, SIDE_BITS);
+        append_bits(&d, c->type, TYPE_BITS);
+        append_bits(&d, c->setting, SETTING_BITS);
+    }
+    for (int i = 0; i < wiring->count; i++) {
+        const Wire *w = &wiring->wires[i];
+        int most = (1 << WEIGHT_BITS) - 1;
+        start_gene(&d, GENE_WIRE);
+        append_bits(&d, plan->count - 1 - w->from, END_BITS);
+        append_bits(&d, plan->count - 1 - w->to, END_BITS);
+        append_bits(&d, (uint32_t)lroundf(((float)w->weight / WEIGHT_ONE + 1) * most / 2), WEIGHT_BITS);
+    }
+    return d;
 }

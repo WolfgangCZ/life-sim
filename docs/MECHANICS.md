@@ -1,11 +1,18 @@
 # Mechanics
 
-What the simulation does right now. The numbers are constants at the top of `src/sim.c`
-and `src/dna.c`;
-those marked *slider* can be changed while it runs.
+What the simulation does right now. The numbers given here are the normal ones.
+Those marked *slider* can be changed in the panel while it runs, and nearly all others in the *Mechanics*
+window (key M): what each type of cell costs, stores, weighs and withstands, and all rates and forces. They start
+as set in `CELL_DEFS` and `sim_normal_params` in `src/sim.c`. How DNA is read and changed is fixed in `src/dna.c`.
+
+Changing a number never creates or destroys energy. A cell gives back what it cost when it was built,
+whatever it costs now. If creatures can suddenly store less than they have, the rest goes to the water.
 
 We only write rules. Plants, scavengers and hunters are not defined anywhere: if they
 appear, it is because the rules made that way of living work.
+
+Each mechanic can be watched on its own: press G in the window for the *proving grounds*, small worlds in
+which everything else is switched off.
 
 ## World
 
@@ -72,7 +79,7 @@ floor sweeps it towards the vents, where the rising water can lift it again.
 ## Cells
 
 A creature is 1 to 32 connected square cells. Unless noted, a cell weighs 1, costs 4 to
-build, and lets the creature store 10 more energy in its reserve.
+build, and lets the creature store 15 more energy in its reserve.
 
 | Cell | Rule | Upkeep per second |
 |---|---|---|
@@ -81,7 +88,7 @@ build, and lets the creature store 10 more energy in its reserve.
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
-| **Fat** (pale yellow) | Stores 40 energy instead of 10. Weighs 2 | 0.03 |
+| **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 2 | 0.03 |
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
@@ -166,7 +173,7 @@ be read, and unused stretches are raw material for later changes.
 
 | Trait | Meaning | If missing |
 |---|---|---|
-| **Divide at** | how full the reserve must be before the creature divides | 0.75 |
+| **Divide at** | when to divide: 0 as soon as the reserve can pay for the child, 1 only when it is full | 0.75 |
 | **Push** | how hard thrusters push that nothing is connected to | 1 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
@@ -182,12 +189,14 @@ have at least one connection.
 
 ## Life cycle
 
-1. **Division.** When its reserve reaches the level in its DNA, a creature builds a second body next to
-   itself, from a mutated copy of its DNA.
-   - It pays for building the new cells and for dividing (1 per new cell, which dissolves in the water).
+1. **Division.** A creature builds a second body next to itself, from a mutated copy of its DNA.
+   - The mutations of the next child are decided right after the last one. The child then stays the same until it
+     is born, so a parent can save up for an expensive one.
+   - It costs the building of its cells and 1 per cell for dividing, which dissolves in the water.
+   - The parent divides when its reserve reaches a level between that cost and full. *Divide at* says where.
    - The two then share what is left equally, as far as the new one can store its half.
-   - If there is not enough energy or no free space, it tries again a third of a second later, with other
-     mutations. The same happens if the new DNA describes no cells at all.
+   - If there is no free space, the parent tries another place a third of a second later.
+   - A child is given up, and another one decided on, if it costs more than the parent can ever store or has no cells at all.
 2. **Death.** It comes from running out of energy, from old age (about 60 s + 8 s per cell, ±20 %), or from
    losing the last cell. Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
 
@@ -195,6 +204,8 @@ Consequences nobody programmed:
 
 - Dividing early gives many offspring with little reserve, dividing late gives few that are well supplied.
 - When energy is short, smaller offspring succeed more often, because they cost less.
+- A parent can only have children that cost less than it can store. A single leaf stores 15, so it can have children
+  of two normal cells (10) but not of three (15). Growing larger goes step by step, or with fat, which stores more.
 
 ## Physics
 

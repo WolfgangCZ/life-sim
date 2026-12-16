@@ -1,0 +1,423 @@
+#include "grounds.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// --- Building -------------------------------------------------------------
+// A creature drawn with letters, rows separated by '/', '.' is a gap:
+//   L leaf  M mouth  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
+// Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
+typedef struct {
+    const char *shape;
+    float x, y, energy;
+    float divide_at, push;  // 0 means the default here: 1
+    struct { int from, to; float weight; } wires[4];  // ends at the first one without a weight
+} Spec;
+
+// Creatures are numbered 1, 2, 3... in the order in which they are placed
+static void put(Sim *s, Spec spec) {
+    static const char LETTERS[] = "LM#FS>v<^arctd";
+    static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
+                                    CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON};
+    static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE};
+    BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1}};
+    int x = 0, y = 0;
+    for (const char *c = spec.shape; *c; c++, x++) {
+        if (*c == '/') {
+            x = -1;
+            y++;
+        } else if (*c != '.') {
+            int letter = (int)(strchr(LETTERS, *c) - LETTERS);
+            plan.cells[plan.count++] = (BodyCell){(int8_t)x, (int8_t)y, TYPES[letter], SETTINGS[letter]};
+        }
+    }
+    Wiring wiring = {0};
+    for (int i = 0; i < 4 && spec.wires[i].weight != 0; i++)
+        wiring.wires[wiring.count++] = (Wire){(uint8_t)spec.wires[i].from, (uint8_t)spec.wires[i].to,
+                                             (int16_t)(spec.wires[i].weight * WEIGHT_ONE)};
+    Dna dna = dna_write(&plan, &wiring);
+    sim_place(s, &dna, spec.x, spec.y, ENERGY(spec.energy));
+}
+
+#define PUT(SHAPE, X, Y, ENERGY, ...) put(s, (Spec){.shape = SHAPE, .x = X, .y = Y, .energy = ENERGY, __VA_ARGS__})
+
+static void feed(Sim *s, float x, float y, float energy) { sim_drop_food(s, x, y, ENERGY(energy)); }
+
+// --- Looking --------------------------------------------------------------
+static int find(const Sim *s, uint32_t id) {
+    for (int i = 0; i < s->creature_count; i++)
+        if (s->bodies[i].id == id) return i;
+    return -1;
+}
+static bool alive(const Sim *s, uint32_t id) { return find(s, id) >= 0; }
+
+// These return 0 for dead creatures
+static const Body *body(const Sim *s, uint32_t id) {
+    static const Body NOBODY = {0};
+    int i = find(s, id);
+    return i < 0 ? &NOBODY : &s->bodies[i];
+}
+static float reserve(const Sim *s, uint32_t id) { return energy_value(body(s, id)->energy); }
+static float signal_of(const Sim *s, uint32_t id, int cell) {
+    int i = find(s, id);
+    return i < 0 ? 0 : s->signals[i].of[cell];
+}
+static float in_mouth(const Sim *s, uint32_t id, int cell) {
+    int i = find(s, id);
+    return i < 0 ? 0 : energy_value(s->contents[i].of[cell]);
+}
+static float damage_of(const Sim *s, uint32_t id, int cell) {
+    int i = find(s, id);
+    return i < 0 ? 0 : s->damage[i].of[cell];
+}
+static float food_energy(const Sim *s) {
+    float sum = 0;
+    for (int i = 0; i < s->food_count; i++) sum += energy_value(s->food[i].energy);
+    return sum;
+}
+static bool near_to(float value, float expected, float tolerance) { return fabsf(value - expected) <= tolerance; }
+
+// --- Energy ---------------------------------------------------------------
+static void setup_light(Sim *s) {
+    s->params.light = 2;
+    s->params.light_depth = 30;
+    s->params.upkeep = 1;
+    PUT("L", 32, 6, 2);
+    PUT("L", 32, 50, 2);
+}
+static bool check_light(const Sim *s, char *says, int size) {
+    snprintf(says, size, "in the light: %s, in the dark: %s", alive(s, 1) ? "alive" : "dead", alive(s, 2) ? "alive" : "dead");
+    return alive(s, 1) && !alive(s, 2);
+}
+
+static void setup_crowd(Sim *s) {
+    s->params.light = 1;
+    PUT("L", 13, 21, 1);
+    PUT("LLL/LLL/LLL", 41, 21, 1);
+}
+static bool check_crowd(const Sim *s, char *says, int size) {
+    float alone = reserve(s, 1) - 1, crowded = (reserve(s, 2) - 1) / 9;
+    snprintf(says, size, "a leaf alone gained %.2f, each of nine together %.2f", alone, crowded);
+    return alone > 1 && crowded > 0 && crowded < 0.9f * alone;
+}
+
+static void setup_mouth(Sim *s) {
+    // On the floor, so that the food does not sink out of the way
+    PUT("M<", 40, 63.5f, 5);
+    PUT("<M", 88, 63.5f, 5);
+    feed(s, 30, 63.7f, 4);
+    feed(s, 78, 63.7f, 4);
+}
+static bool check_mouth(const Sim *s, char *says, int size) {
+    float front = reserve(s, 1) + in_mouth(s, 1, 0) - 5, back = reserve(s, 2) + in_mouth(s, 2, 1) - 5;
+    snprintf(says, size, "mouth in front got %.1f of 4, mouth behind %.1f", front, back);
+    return front > 3.5f && back == 0 && s->food_count == 1 && s->food[0].x < 76;
+}
+
+static void setup_rivals(Sim *s) {
+    PUT("M", 30, 32, 5);
+    PUT("M", 31.56f, 32, 5);
+    feed(s, 30.77f, 32, 4);
+}
+static bool check_rivals(const Sim *s, char *says, int size) {
+    float closer = reserve(s, 1) + in_mouth(s, 1, 0) - 5, farther = reserve(s, 2) + in_mouth(s, 2, 0) - 5;
+    snprintf(says, size, "closer mouth got %.1f of 4, the other %.1f", closer, farther);
+    return closer > 3.5f && farther == 0;
+}
+
+static void setup_digestion(Sim *s) {
+    PUT("M", 32, 16, 1);
+    feed(s, 32.7f, 16, 4);
+    PUT("M", 32, 44, 1);
+    feed(s, 32.7f, 44, 8);
+    feed(s, 31.3f, 44, 8);
+}
+static bool check_digestion(const Sim *s, char *says, int size) {
+    float gained = reserve(s, 1) - 1, left = in_mouth(s, 1, 0);
+    snprintf(says, size, "after 2 s: %.2f digested, %.2f still in the mouth, %.1f of 16 did not fit", gained, left, food_energy(s));
+    return near_to(gained, 1.8f, 0.1f) && near_to(left, 2, 0.1f) && food_energy(s) > 4 && in_mouth(s, 2, 0) <= s->params.mouth_size;
+}
+
+static void setup_rotting(Sim *s) {
+    s->params.food_half_life = 20;
+    feed(s, 32, 60, 8);
+}
+static bool check_rotting(const Sim *s, char *says, int size) {
+    snprintf(says, size, "%.2f of 8 left after one half-life", food_energy(s));
+    return near_to(food_energy(s), 4, 0.05f);
+}
+
+static void setup_death(Sim *s) {
+    s->params.upkeep = 1;
+    PUT("La", 20, 60, 1);
+    PUT("F", 44, 60, 39);
+}
+static bool check_death(const Sim *s, char *says, int size) {
+    snprintf(says, size, "starved: %s, old: %s, left behind: %d pieces with %.0f energy", alive(s, 1) ? "no" : "yes",
+             alive(s, 2) ? "no" : "yes", s->food_count, food_energy(s));
+    return s->creature_count == 0 && s->deaths == 2 && s->food_count == 3 && food_energy(s) > 48 && food_energy(s) < 51;
+}
+
+static void setup_division(Sim *s) {
+    // Holds 30. The new cells cost 10 and dividing 3, so it can pay from 13 on.
+    PUT("LM#", 32, 12, 30);
+    PUT("LM#", 32, 32, 22);
+    PUT("LM#", 32, 52, 22, .divide_at = 0.5f);
+}
+static bool check_division(const Sim *s, char *says, int size) {
+    snprintf(says, size, "full: %.1f left of 30, not full yet: %.1f of 22, half is enough: %.1f of 22; %ld born", reserve(s, 1),
+             reserve(s, 2), reserve(s, 3), s->births);
+    bool copies = true;
+    for (int i = 0; i < s->creature_count; i++)
+        if (s->bodies[i].generation == 1) copies &= !memcmp(&s->plans[i], &s->plans[find(s, 1)], sizeof(int) + sizeof s->plans[i].cells);
+    return s->births == 2 && copies && near_to(reserve(s, 1), 8.5f, 0.01f) && reserve(s, 2) == 22 && near_to(reserve(s, 3), 4.5f, 0.01f);
+}
+
+// A single cell must be able to have larger children, or evolution gets stuck at one cell
+static void setup_growing(Sim *s) {
+    s->params.mutation_rate = 2;
+    for (int i = 0; i < 36; i++) PUT("L", 6 + (i % 6) * 10.0f, 6 + (i / 6) * 10.0f, 15);
+}
+static bool check_growing(const Sim *s, char *says, int size) {
+    int one = 0, more = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        int normal = 0;
+        for (int k = 0; k < s->plans[i].count; k++) normal += s->plans[i].cells[k].type != CELL_SHELL;
+        if (s->bodies[i].generation == 1) *(normal > 1 ? &more : &one) += 1;
+    }
+    snprintf(says, size, "36 single leaves had %d children with one normal cell and %d with more", one, more);
+    return one > 0 && more >= 3;
+}
+
+// --- Movement -------------------------------------------------------------
+static void setup_weight(Sim *s) {
+    PUT("a>", 8, 12, 5);
+    PUT("F>", 8, 32, 5);
+    PUT("#>", 8, 52, 5);
+}
+static bool check_weight(const Sim *s, char *says, int size) {
+    float normal = body(s, 1)->x - 8, fat = body(s, 2)->x - 8, shell = body(s, 3)->x - 8;
+    snprintf(says, size, "with a neuron %.0f far, with fat %.0f, with a shell %.0f", normal, fat, shell);
+    return normal > fat + 2 && fat > shell + 2 && shell > 2;
+}
+
+static void setup_push(Sim *s) {
+    s->params.upkeep = 1;
+    PUT("a>", 8, 16, 5);
+    PUT("a>", 8, 48, 5, .push = 0.5f);
+}
+static bool check_push(const Sim *s, char *says, int size) {
+    float far = body(s, 1)->x - 8, half = body(s, 2)->x - 8, far_cost = 5 - reserve(s, 1), half_cost = 5 - reserve(s, 2);
+    snprintf(says, size, "full push: %.0f far for %.2f energy, half push: %.0f far for %.2f", far, far_cost, half, half_cost);
+    return near_to(half * 2, far, 2) && near_to(far_cost, 2.1f, 0.03f) && near_to(half_cost, 1.65f, 0.03f);
+}
+
+static void setup_spin(Sim *s) {
+    PUT("a>", 8, 14, 5);
+    PUT("a/>", 32, 42, 5);
+}
+static bool check_spin(const Sim *s, char *says, int size) {
+    snprintf(says, size, "thruster in line: spin %.2f, beside: %.2f", body(s, 1)->spin, body(s, 2)->spin);
+    return fabsf(body(s, 1)->spin) < 0.001f && fabsf(body(s, 2)->spin) > 0.5f;
+}
+
+static void setup_collision(Sim *s) {
+    PUT("a>", 20, 32, 5);
+    PUT("<a", 44, 32, 5);
+}
+static bool check_collision(const Sim *s, char *says, int size) {
+    float gap = body(s, 2)->x - body(s, 1)->x - 1, middle = (body(s, 1)->x + body(s, 2)->x) / 2;
+    snprintf(says, size, "the cells that meet are %.2f apart, the middle moved by %.3f", gap, middle - 32.5f);
+    return gap > 0.85f && gap < 1.01f && near_to(middle, 32.5f, 0.01f);
+}
+
+static void setup_edges(Sim *s) {
+    PUT("M<", 10, 63.5f, 5);
+    feed(s, 60, 63.7f, 4);
+    PUT("^", 32, 10, 5);
+    PUT("v", 32, 54, 5);
+}
+static bool check_edges(const Sim *s, char *says, int size) {
+    float eaten = reserve(s, 1) + in_mouth(s, 1, 0) - 5, up = body(s, 2)->y, down = s->height - body(s, 3)->y;
+    snprintf(says, size, "eaten across the side: %.1f of 4; %.2f from the surface, %.2f from the floor", eaten, up, down);
+    return eaten > 3.5f && up > 0.35f && up < 1 && down > 0.35f && down < 1;
+}
+
+static void setup_flow(Sim *s) {
+    s->params.flow = 2;
+    for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = 48;
+    feed(s, 48, 85, 4);
+    PUT("aa", 49, 78, 5);
+    feed(s, 4, 40, 4);
+}
+static bool check_flow(const Sim *s, char *says, int size) {
+    float above = s->food[0].y, creature = body(s, 1)->y, aside = s->food[1].y;
+    snprintf(says, size, "food above the vent: from 85 to %.0f, creature: from 78 to %.0f, food aside: from 40 to %.0f", above, creature, aside);
+    return above < 75 && creature < 68 && aside > 45;
+}
+
+static void setup_sinking(Sim *s) {
+    feed(s, 44, 10, 4);
+    PUT("aa", 20, 10, 5);
+}
+static bool check_sinking(const Sim *s, char *says, int size) {
+    snprintf(says, size, "food is %.1f above the floor, the creature sank by %.1f", s->height - s->food[0].y, body(s, 1)->y - 10);
+    return s->height - s->food[0].y < 0.31f && body(s, 1)->y == 10;
+}
+
+static void setup_pile(Sim *s) {
+    for (int i = 0; i < 240; i++) feed(s, 29 + (i % 8) * 0.75f + (i / 8 % 3) * 0.1f, 10 + (i / 8) * 0.9f, 4);
+}
+static bool check_pile(const Sim *s, char *says, int size) {
+    float closest = 9, top = 99, fastest = 0;
+    for (int i = 0; i < s->food_count; i++) {
+        const Food *a = &s->food[i];
+        top = fminf(top, a->y);
+        fastest = fmaxf(fastest, hypotf(a->vx, a->vy));
+        for (int k = 0; k < i; k++) closest = fminf(closest, hypotf(a->x - s->food[k].x, a->y - s->food[k].y));
+    }
+    snprintf(says, size, "pile %.1f high, closest pieces %.2f apart (0.6 wide), fastest %.2f", s->height - top, closest, fastest);
+    return s->food_count == 240 && s->height - top > 1 && closest > 0.35f && fastest < 0.2f;
+}
+
+// --- Signals --------------------------------------------------------------
+static void setup_wires(Sim *s) {
+    s->params.light = 2;
+    s->params.light_depth = 30;
+    PUT("L>", 10, 6, 5, .wires = {{0, 1, 1}});
+    PUT("L>", 50, 6, 5, .wires = {{0, 1, -1}});
+    PUT("L>", 32, 50, 5, .wires = {{0, 1, 1}});
+}
+static bool check_wires(const Sim *s, char *says, int size) {
+    float plus = body(s, 1)->x - 10.5f, minus = body(s, 2)->x - 50.5f, dark = body(s, 3)->x - 32.5f;
+    snprintf(says, size, "weight +1: moved %+.1f, weight -1: %+.1f, in the dark: %+.1f", plus, minus, dark);
+    return plus > 3 && minus < -3 && dark == 0;
+}
+
+static void setup_senses(Sim *s) {
+    s->params.light = 1;
+    s->params.light_depth = 32;
+    PUT("La", 10, 16, 5, .wires = {{0, 1, 1}});                // light 0.5 here
+    PUT("Ma", 40, 44, 5, .wires = {{0, 1, 1}});
+    feed(s, 39.3f, 44, 6);
+    PUT("Fa", 10, 44, 45, .wires = {{0, 1, 1}});               // holds 75
+    PUT("S>a", 40, 22, 5, .push = 0.5f, .wires = {{1, 2, 1}});  // moves away from everything
+}
+static bool check_senses(const Sim *s, char *says, int size) {
+    float leaf = signal_of(s, 1, 0), mouth = signal_of(s, 2, 0), fat = signal_of(s, 3, 0), thruster = signal_of(s, 4, 1);
+    snprintf(says, size, "leaf at light 0.5: %.2f, mouth with 5 of 10: %.2f, fat with 45 of 75: %.2f, thruster at half: %.2f", leaf, mouth, fat, thruster);
+    return near_to(leaf, 0.333f, 0.01f) && near_to(mouth, 0.5f, 0.02f) && near_to(fat, 0.6f, 0.01f) && near_to(thruster, 0.5f, 0.01f);
+}
+
+// Fat that is half full gives each neuron the input 0.5
+static void setup_neurons(Sim *s) {
+    PUT("Fa", 8, 12, 37.5f, .wires = {{0, 1, 1}});
+    PUT("Fr", 24, 12, 37.5f, .wires = {{0, 1, 1}});
+    PUT("Fr", 40, 12, 37.5f, .wires = {{0, 1, -1}});
+    PUT("Fc", 8, 36, 37.5f, .wires = {{0, 1, 1}});
+    PUT("Ft", 24, 36, 37.5f, .wires = {{0, 1, 1}});
+    PUT("FdF", 40, 36, 67.5f, .wires = {{0, 1, 0.5f}, {2, 1, -0.5f}});
+}
+static bool check_neurons(const Sim *s, char *says, int size) {
+    static const float EXPECTED[6] = {0.5f, 0.5f, 0, 0, 1, -1};
+    float v[6];
+    bool ok = true;
+    for (int i = 0; i < 6; i++) ok &= near_to(v[i] = signal_of(s, i + 1, 1), EXPECTED[i], 0.01f);
+    snprintf(says, size, "add %.2f, ReLU %.2f, ReLU of -0.5: %.2f, cos %.2f, tan %.2f, 0.25 divided by -0.25: %.2f", v[0], v[1], v[2], v[3], v[4], v[5]);
+    return ok;
+}
+
+// --- Damage ---------------------------------------------------------------
+static void setup_spike(Sim *s) {
+    PUT(">S", 10, 12, 5);
+    PUT("La", 20, 12, 5);
+    PUT(">S", 10, 32, 5);
+    PUT("#a", 20, 32, 5);
+    PUT(">a", 10, 52, 5);
+    PUT("La", 20, 52, 5);
+}
+static bool check_spike(const Sim *s, char *says, int size) {
+    snprintf(says, size, "leaf against spike: %d of 2 cells left, shell: %d (damage %.1f of 5), without a spike: damage %.1f",
+             body(s, 2)->cell_count, body(s, 4)->cell_count, damage_of(s, 4, 0), damage_of(s, 6, 0));
+    return body(s, 2)->cell_count < 2 && body(s, 4)->cell_count == 2 && damage_of(s, 4, 0) > 0.5f && body(s, 6)->cell_count == 2 &&
+           damage_of(s, 6, 0) == 0;
+}
+
+static void setup_split(Sim *s) {
+    PUT(">S", 10, 32, 5);
+    PUT("L/L/L/L/L", 18, 30, 20);
+}
+static bool check_split(const Sim *s, char *says, int size) {
+    snprintf(says, size, "%d of 5 cells live on, %d became food with %.0f energy", body(s, 2)->cell_count, s->food_count, food_energy(s));
+    return body(s, 2)->cell_count == 2 && s->food_count == 3 && near_to(food_energy(s), 24, 0.1f) && near_to(reserve(s, 2), 8, 0.1f);
+}
+
+// The costs are changed while a creature lives
+static void setup_costs(Sim *s) {
+    put(s, (Spec){.shape = "LF#", .x = 32, .y = 60, .energy = 50});
+    sim_step(s);
+    s->params.cells[CELL_LEAF].build_cost = 20;
+    s->params.cells[CELL_FAT].storage = 20;
+    s->params.cells[CELL_SHELL].mass = 9;
+    s->params.upkeep = 1;
+    s->params.cells[CELL_FAT].upkeep = 2;
+}
+static bool check_costs(const Sim *s, char *says, int size) {
+    snprintf(says, size, "built for 10, now %d pieces of food hold %.1f, the water gained the rest", s->food_count, food_energy(s));
+    return s->creature_count == 0 && s->food_count == 3 && near_to(food_energy(s), 10, 0.3f);
+}
+
+// --- List -----------------------------------------------------------------
+const Ground GROUNDS[] = {
+    {"Light", "The leaf in the light lives, the one in the dark starves.", 64, 64, 40, setup_light, check_light},
+    {"Crowded leaves", "Leaves that share a spot get less each than a leaf alone.", 64, 64, 30, setup_crowd, check_crowd},
+    {"Mouth side", "A mouth in front eats the food. A mouth behind only pushes it ahead.", 96, 64, 5, setup_mouth, check_mouth},
+    {"Rival mouths", "Two mouths reach the same food: the closer one gets it.", 64, 64, 1, setup_rivals, check_rivals},
+    {"Digestion", "Energy arrives bit by bit, minus 10 %. A full mouth leaves the rest.", 64, 64, 2, setup_digestion, check_digestion},
+    {"Rotting", "Food loses half its energy to the water in its half-life.", 64, 64, 20, setup_rotting, check_rotting},
+    {"Death", "One starves, one dies of old age. Both leave all their energy as food.", 64, 64, 90, setup_death, check_death},
+    {"Division", "The full one and the one that needs less divide and share what is left.", 64, 64, 2, setup_division, check_division},
+    {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
+    {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
+    {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},
+    {"Push", "Half the push moves half as far and costs less.", 64, 64, 10, setup_push, check_push},
+    {"Spin", "A thruster beside the centre of mass makes the body spin.", 64, 64, 4, setup_spin, check_spin},
+    {"Collision", "Two equal creatures run into each other and hold each other in place.", 64, 64, 8, setup_collision, check_collision},
+    {"Edges", "The sides are connected. The surface and the floor are solid.", 64, 64, 6, setup_edges, check_edges},
+    {"Water flow", "Water above a vent lifts food and creatures. Elsewhere food sinks.", 96, 96, 15, setup_flow, check_flow},
+    {"Sinking", "Food sinks to the floor, creatures do not.", 64, 64, 60, setup_sinking, check_sinking},
+    {"Piles", "Pieces of food rest on each other instead of merging.", 64, 64, 90, setup_pile, check_pile},
+    {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
+    {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
+    {"Neurons", "Each function turns the input 0.5 into the right output.", 64, 64, 1, setup_neurons, check_neurons},
+    {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
+    {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
+};
+const int GROUND_COUNT = sizeof GROUNDS / sizeof GROUNDS[0];
+
+static double total_energy(const Sim *s) {
+    SimStats st = sim_stats(s);
+    return st.energy_living + st.energy_food + st.energy_water;
+}
+
+double ground_start(Sim *s, const Ground *g) {
+    sim_reset(s, 1, g->width, g->height, 0);
+    // Everything is off until the setup switches it on
+    s->params = sim_normal_params();
+    s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
+    s->params.light_depth = s->height;
+    s->params.food_half_life = 1e6f;
+    for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;
+    g->setup(s);
+    return total_energy(s);
+}
+
+bool ground_check(const Sim *s, const Ground *g, double start_energy, char *says, int size) {
+    if (total_energy(s) != start_energy) {
+        snprintf(says, size, "the total energy changed by %g", total_energy(s) - start_energy);
+        return false;
+    }
+    return g->check(s, says, size);
+}

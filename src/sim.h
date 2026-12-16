@@ -43,12 +43,16 @@ typedef int32_t Energy;
 static inline float energy_value(Energy e) { return (float)e / ENERGY_ONE; }
 
 typedef struct {
-    const char *name;
-    float mass;
-    float build_cost;  // energy locked in the cell, becomes food on death
     float upkeep;      // energy per second
+    float build_cost;  // energy locked in the cell, becomes food on death
     float storage;     // what it adds to the reserve the creature can hold
+    float mass;
     float toughness;   // damage it withstands
+} CellStats;
+
+typedef struct {
+    const char *name;
+    CellStats normal;  // the numbers in use are in Params and can be changed at any time
     uint8_t r, g, b;
     const char *description;  // shown in the inspector
 } CellDef;
@@ -67,7 +71,8 @@ typedef struct {
     float radius;
 
     Energy energy, max_energy;
-    Energy divide_at;  // divides when it has this much
+    Energy divide_at;  // divides when it has this much; depends on what the next child costs
+    uint32_t conceived;  // number of children decided on so far, born or given up
     float push;        // how hard thrusters push that nothing is connected to, 0 to 1
     float upkeep;
     float effort;      // cost of pushing per second in the last step, paid in the next one
@@ -82,12 +87,17 @@ typedef struct {
     bool wired;  // has connections, so its signals matter
 } Body;
 
+// What each type of cell cost when the creature was built. It is released again when a cell is lost,
+// so changing the costs later creates no energy.
+typedef struct { Energy of[CELL_TYPE_COUNT]; } Prices;
+
 // All parts of one creature. The simulation keeps them in separate arrays.
 typedef struct {
     Body body;
     BodyPlan plan;
     Wiring wiring;
     Dna dna;
+    Prices prices;
 } Creature;
 
 // The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
@@ -95,13 +105,12 @@ typedef struct { float of[MAX_BODY_CELLS]; } Signals;
 
 // Food being digested in each mouth
 typedef struct { Energy of[MAX_BODY_CELLS]; } Contents;
-#define MOUTH_SIZE 10.0f  // energy that fits in a mouth
 
 typedef struct { float of[MAX_BODY_CELLS]; } Damage;  // a cell breaks when it reaches its toughness
 
 // Everything stored per creature, each kind in its own array: X(type, name)
 #define CREATURE_ARRAYS(X) X(Body, bodies) X(BodyPlan, plans) X(Dna, dna) X(Wiring, wirings) \
-    X(Signals, signals) X(Contents, contents) X(Damage, damage)
+    X(Signals, signals) X(Contents, contents) X(Damage, damage) X(Prices, prices)
 
 typedef struct {
     float x, y, vx, vy;
@@ -117,10 +126,29 @@ typedef struct {
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
     float mutation_rate;  // random changes to the DNA per division, on average
+    float nudges;         // strength of small random pushes, like Brownian motion
+
+    CellStats cells[CELL_TYPE_COUNT];
+    float push_upkeep;    // energy per second of a thruster at full power, on top of the cell's own
+    float wire_upkeep;    // energy per second and wire
+    float divide_cost;    // energy per cell of the new body that dividing uses up
+    float digest_cost;    // share of the food that digesting uses up
+    float digest_rate;    // energy a mouth digests per second
+    float mouth_size;     // energy that fits in a mouth
+    float leaf_rate;      // share of the tile's energy a leaf takes per second in light 1
+    float water_spread;   // share of a difference between tiles levelled out per second
+    float lifespan;       // seconds, for a creature without cells
+    float lifespan_cell;  // seconds more per cell
+    float thrust;         // force of a thruster at full power
+    float drag;           // how quickly things take on the speed of the water
+    float spin_drag;
+    float food_sink;      // speed at which food falls through still water
+    float spike_damage;   // per second and unit of force
 } Params;
 
 typedef struct {
-    Params params;
+    Params params;        // may be changed between steps
+    Params measured;      // those the bodies were last measured with
     float width, height;     // world size
     int grid_w, grid_h;      // the same in TILEs
     int water_w, water_h;  // the same in WATER_TILEs
@@ -132,6 +160,7 @@ typedef struct {
     uint64_t step;
     uint32_t next_id;
     long births, deaths, cells_lost;
+    long starved, aged, killed;  // the deaths by cause
 
     int creature_count;
     // plans holds the living body, which can lose cells. The DNA still describes all of it.
@@ -179,15 +208,19 @@ typedef struct {
     int movers;
     int wired;  // with at least one connection
     int max_generation;
-    float avg_cells, avg_dna;  // cells and bits per creature
+    float avg_cells;
     double energy_living, energy_food, energy_water;  // the sum never changes
 } SimStats;
 
 Sim *sim_create(uint64_t seed, int threads);  // threads: 0 = all cores
+Params sim_normal_params(void);  // the numbers a new simulation starts with
 void sim_destroy(Sim *s);
 // Keeps params; the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
 void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
+// For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
+bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
+void sim_drop_food(Sim *s, float x, float y, Energy energy);
 void sim_step(Sim *s);
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
