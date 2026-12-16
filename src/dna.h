@@ -18,6 +18,9 @@ typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, N
 typedef enum {
     TRAIT_DIVIDE_AT,  // when to divide: 0 = as soon as it can pay for it, 1 = only when the reserve is full
     TRAIT_PUSH,       // how hard thrusters push that nothing is connected to
+    TRAIT_HEAL,       // how quickly damaged cells heal
+    TRAIT_DNA_REPAIR,  // how much of its ageing it prevents
+    TRAIT_REGROW,     // share of the reserve it spends on growing back a lost cell
     TRAIT_COUNT
 } Trait;
 

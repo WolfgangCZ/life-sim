@@ -76,9 +76,11 @@ typedef struct {
     float push;        // how hard thrusters push that nothing is connected to, 0 to 1
     float upkeep;
     float effort;      // cost of pushing per second in the last step, paid in the next one
-    float age, max_age;
+    float age;
+    float dna_damage;  // grows with age and makes cells wear out faster, see Params.ageing
 
     int cell_count;
+    int missing;     // cells lost and not grown back
     int first_cell;  // index into Sim.item_x / item_y
     int generation;
     uint32_t id;
@@ -131,14 +133,18 @@ typedef struct {
     CellStats cells[CELL_TYPE_COUNT];
     float push_upkeep;    // energy per second of a thruster at full power, on top of the cell's own
     float wire_upkeep;    // energy per second and wire
-    float divide_cost;    // energy per cell of the new body that dividing uses up
+    float divide_cost;    // energy used up per new cell, when dividing or growing back
     float digest_cost;    // share of the food that digesting uses up
     float digest_rate;    // energy a mouth digests per second
     float mouth_size;     // energy that fits in a mouth
     float leaf_rate;      // share of the tile's energy a leaf takes per second in light 1
     float water_spread;   // share of a difference between tiles levelled out per second
-    float lifespan;       // seconds, for a creature without cells
-    float lifespan_cell;  // seconds more per cell
+    float wear;           // damage per second to every cell
+    float ageing;         // how much that grows per second of age
+    float heal_rate;      // damage healed per second and cell at full healing
+    float heal_cost;      // energy for healing a cell completely, as a share of what building it costs
+    float dna_repair;     // share of the ageing that full DNA repair prevents
+    float dna_repair_cost;  // energy per second and cell at full DNA repair
     float thrust;         // force of a thruster at full power
     float drag;           // how quickly things take on the speed of the water
     float spin_drag;

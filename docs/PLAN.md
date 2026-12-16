@@ -16,12 +16,12 @@ emerges instead of being scripted, and energy never appears from nowhere.
 | 2 | Reproduction by division | **built** |
 | 3 | Shell and fat cells | **built** |
 | 4 | Damage per cell, spikes | **built** |
-| 5 | Wear instead of an age timer, repair and regrowth | nothing |
+| 5 | Wear instead of an age timer, repair and regrowth | **built** |
 | 6 | Connections between cells, neurons | **built** |
 | 7 | Vision | 6, otherwise nothing can react to it |
 | 8 | Grab cells | 6 to let go again |
 
-The order is a suggestion. Steps 3 to 5 and steps 6 to 7 are independent, so they can be swapped.
+Steps 7 and 8 do not depend on each other, so they can be swapped.
 
 ## 1 and 2. DNA and division
 
@@ -33,24 +33,7 @@ Built, see *Cells* and *Damage* in [MECHANICS.md](MECHANICS.md).
 
 ## 5. Wear and repair
 
-**Wear replaces the age timer.**
-- Cells slowly take damage from the environment, on top of damage from attacks.
-- DNA damage also builds up over time and makes cells work worse and worse, as in real ageing.
-- A creature dies because its body stops working, not because a timer runs out.
-
-**Repair is a trade-off set in the DNA.**
-
-| | Costs | Gives |
-|---|---|---|
-| Self-repair | energy | damaged cells heal |
-| DNA repair | energy | slower ageing, longer life |
-| Regrowth | a lot of energy | destroyed cells grow back |
-| None of them | nothing | more energy for offspring, but a short life |
-
-Both ways of living should be possible: live long and spend on upkeep, or live fast and have many children.
-
-**Suggestion:** start with three DNA values, one for each kind of repair, each from 0 (off) to 1. All energy
-spent on repair dissolves in the water, like upkeep does.
+Built, see *Wear and repair* in [MECHANICS.md](MECHANICS.md).
 
 ## 6. Connections between cells
 
@@ -92,6 +75,6 @@ Possible uses nobody has to program: holding prey, riding along, anchoring in th
 ## Decided
 
 - Default behaviour is set in the DNA, once per type of cell.
-- Dividing makes a complete second body, and both share the energy. Really splitting the body needs regrowth
-  (step 5) and can be looked at again then.
+- Dividing makes a complete second body, and both share the energy. Really splitting the body
+  is possible now that lost cells can grow back, and can be looked at again.
 - The whole creature shares one reserve.

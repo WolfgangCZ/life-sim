@@ -37,7 +37,8 @@ Params sim_normal_params(void) {
         .upkeep = 1.0f, .food_half_life = 300, .mutation_rate = 0.5f, .nudges = 3.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
-        .lifespan = 60.0f, .lifespan_cell = 8.0f,
+        .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
+        .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .spike_damage = 0.1f,
     };
     for (int t = 0; t < CELL_TYPE_COUNT; t++) p.cells[t] = CELL_DEFS[t].normal;
@@ -49,6 +50,7 @@ static const float WATER_START = 32.0f;     // energy per water tile at the begi
 static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 #define SLOW_UPDATE_STEPS 15                 // interval of food decay and water spreading
 #define WATER_STEPS 5                        // interval of moving the dissolved energy
+#define WEAR_STEPS 30                        // interval of wear, healing and growing back
 #define DIVIDE_STEPS 10                      // interval at which a creature that is ready tries to divide
 
 #define RANDOM_DNA_MIN 128    // length of the DNA of random creatures, in bits
@@ -57,7 +59,7 @@ static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 #define REORDER_BLOCK 16      // world units; creatures in the same block count as equally close
 #define REORDER_KEYS (128 * 128)  // blocks in the largest world, rounded up to powers of two
 #define NO_CLAIM UINT64_MAX
-enum { EVENT_NONE, EVENT_BIRTH, EVENT_INJURY, EVENT_STARVED, EVENT_AGED, EVENT_KILLED };
+enum { EVENT_NONE, EVENT_BIRTH, EVENT_INJURY, EVENT_WORN, EVENT_REGROW, EVENT_STARVED, EVENT_AGED, EVENT_KILLED };
 
 // --- Fixed numbers: physics ------------------------------------------------------
 static const float STIFFNESS = 120.0f; // contact spring
@@ -141,7 +143,7 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
     b->max_energy = storage(p, g);
     b->push = g->traits[TRAIT_PUSH];
     b->wired = wires > 0;
-    b->upkeep = p->wire_upkeep * wires;
+    b->upkeep = p->wire_upkeep * wires + p->dna_repair_cost * g->traits[TRAIT_DNA_REPAIR] * g->count;
 
     float mass = 0, inertia = 0;
     b->com_x = b->com_y = b->radius = 0;
@@ -168,7 +170,6 @@ static Body body_make(const Params *p, uint64_t *rng, const BodyPlan *g, int wir
     Body b = {.x = x, .y = y, .angle = rnd(rng) * TAU, .energy = energy, .generation = generation};
     b.co = cosf(b.angle);
     b.si = sinf(b.angle);
-    b.max_age = (p->lifespan + p->lifespan_cell * g->count) * rnd_range(rng, 0.8f, 1.2f);
     body_measure(p, &b, g, wires);
     return b;
 }
@@ -293,6 +294,21 @@ static uint32_t largest_piece(const BodyPlan *g, uint32_t cells) {
     return best;
 }
 
+// Those of the given wires whose ends are both kept; moved_to says where each cell is now
+static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to) {
+    Wiring result = {0};
+    for (int w = 0; w < from->count; w++) {
+        Wire wire = from->wires[w];
+        if (!(keep >> wire.from & keep >> wire.to & 1)) continue;
+        wire.from = (uint8_t)moved_to[wire.from];
+        wire.to = (uint8_t)moved_to[wire.to];
+        result.wires[result.count++] = wire;
+        result.connected |= 1u << wire.to;
+    }
+    balance_weights(&result);
+    return result;
+}
+
 // Removes broken cells and whatever is no longer attached to the largest remaining piece. They turn
 // into food and take their share of the reserve along. Returns false if nothing is left.
 static bool lose_cells(Sim *s, int i) {
@@ -328,22 +344,26 @@ static bool lose_cells(Sim *s, int i) {
         s->signals[i].of[k] = s->damage[i].of[k] = 0;
         s->contents[i].of[k] = 0;
     }
+    b->missing += plan->count - kept;
     plan->count = kept;
-
-    Wiring *wiring = &s->wirings[i], old = *wiring;
-    *wiring = (Wiring){0};
-    for (int w = 0; w < old.count; w++) {
-        Wire wire = old.wires[w];
-        if (!(keep >> wire.from & keep >> wire.to & 1)) continue;
-        wire.from = (uint8_t)moved_to[wire.from];
-        wire.to = (uint8_t)moved_to[wire.to];
-        wiring->wires[wiring->count++] = wire;
-        wiring->connected |= 1u << wire.to;
-    }
-    balance_weights(wiring);
-
+    s->wirings[i] = keep_wires(&s->wirings[i], keep, moved_to);
     remeasure(s, i);
     plan_division(s, i);
+    return true;
+}
+
+// Whether a new cell fits at this place. Cells of the given creature do not count; EATEN means none.
+static bool spot_is_free(const Sim *s, float x, float y, int creature) {
+    if (y < 0.5f || y > s->height - 0.5f) return false;
+    x = wrap_position(x, s->width);
+    Range ranges[9];
+    int n = nearby(s, x, y, ranges);
+    for (int r = 0; r < n; r++)
+        for (int j = ranges[r].from; j < ranges[r].to; j++) {
+            float dx = s->sorted_x[j] - x + ranges[r].shift_x, dy = s->sorted_y[j] - y;
+            int owner = s->sorted_owner[j];
+            if (dx * dx + dy * dy < 1.0f && owner != EATEN && owner != creature) return false;
+        }
     return true;
 }
 
@@ -351,17 +371,69 @@ static bool space_is_free(const Sim *s, const Body *b, const BodyPlan *g) {
     for (int i = 0; i < g->count; i++) {
         float x, y;
         body_cell_position(b, &g->cells[i], &x, &y);
-        if (y < 0.5f || y > s->height - 0.5f) return false;
-        x = wrap_position(x, s->width);
-        Range ranges[9];
-        int n = nearby(s, x, y, ranges);
-        for (int r = 0; r < n; r++)
-            for (int j = ranges[r].from; j < ranges[r].to; j++) {
-                float dx = s->sorted_x[j] - x + ranges[r].shift_x, dy = s->sorted_y[j] - y;
-                if (dx * dx + dy * dy < 1.0f && s->sorted_owner[j] != EATEN) return false;
-            }
+        if (!spot_is_free(s, x, y, EATEN)) return false;
     }
     return true;
+}
+
+// Grows back one lost cell where the DNA wants it, if the creature spends enough and there is space.
+// Its connections return with it.
+static void regrow(Sim *s, int i) {
+    Body *b = &s->bodies[i];
+    BodyPlan *plan = &s->plans[i], whole;
+    Wiring wiring;
+    dna_read(&s->dna[i], &whole, &wiring);
+
+    int now_at[MAX_BODY_CELLS];  // where each cell of the whole body is in the living one, or -1
+    for (int k = 0; k < whole.count; k++) {
+        now_at[k] = -1;
+        for (int j = 0; j < plan->count; j++)
+            if (plan->cells[j].x == whole.cells[k].x && plan->cells[j].y == whole.cells[k].y) now_at[k] = j;
+    }
+    int grown = -1;
+    Energy used = ENERGY(s->params.divide_cost), cost = 0;
+    for (int k = 0; k < whole.count && grown < 0; k++) {
+        const BodyCell *cell = &whole.cells[k];
+        if (now_at[k] >= 0) continue;
+        bool attached = false;
+        for (int j = 0; j < plan->count; j++) attached |= abs(plan->cells[j].x - cell->x) + abs(plan->cells[j].y - cell->y) == 1;
+        cost = s->prices[i].of[cell->type] + used;  // it will give back the same price when it is lost again
+        float x, y;
+        body_cell_position(b, cell, &x, &y);
+        if (attached && (float)cost < plan->traits[TRAIT_REGROW] * (float)b->energy && spot_is_free(s, x, y, i)) grown = k;
+    }
+    if (grown < 0) return;
+    b->energy -= cost;
+    s->water[water_at(s, b->x, b->y)] += used;
+
+    // Put everything in the order of the DNA again
+    Signals signals = {0};
+    Contents contents = {0};
+    Damage damage = {0};
+    uint32_t keep = 0;
+    int moved_to[MAX_BODY_CELLS] = {0}, count = 0;
+    for (int k = 0; k < whole.count; k++) {
+        int from = now_at[k];
+        if (from < 0 && k != grown) continue;
+        if (from >= 0) {
+            signals.of[count] = s->signals[i].of[from];
+            contents.of[count] = s->contents[i].of[from];
+            damage.of[count] = s->damage[i].of[from];
+        }
+        keep |= 1u << k;
+        moved_to[k] = count;
+        whole.cells[count++] = whole.cells[k];
+    }
+    for (int k = count; k < whole.count; k++) whole.cells[k] = (BodyCell){0};
+    whole.count = count;
+    *plan = whole;
+    s->signals[i] = signals;
+    s->contents[i] = contents;
+    s->damage[i] = damage;
+    s->wirings[i] = keep_wires(&wiring, keep, moved_to);
+    b->missing--;
+    remeasure(s, i);
+    plan_division(s, i);
 }
 
 // Builds the next child beside its parent. Returns false if there is no space or it costs too much; then
@@ -797,6 +869,8 @@ static void change_water(Sim *s, float x, float y, Energy change) {
 // First half of a step: reads other creatures and food, changes only its own creature
 static void act_chunk(void *context, int begin, int end) {
     Sim *s = context;
+    float per_damage[CELL_TYPE_COUNT];
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) per_damage[t] = 1 / s->params.cells[t].toughness;
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         const BodyCell *cells = s->plans[i].cells;
@@ -821,49 +895,80 @@ static void act_chunk(void *context, int begin, int end) {
             Toucher touch = {.creature = i, .cell = k, .x = x, .y = y};
             touch.bites = cells[k].type == CELL_MOUTH && s->contents[i].of[k] < ENERGY(s->params.mouth_size);
             touch_neighbours(s, &touch);
+            // A damaged cell does less, and its signal is weaker
+            float health = fmaxf(0, 1 - s->damage[i].of[k] * per_damage[cells[k].type]);
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
                     float light = sim_light(s, y);
-                    float share = s->params.leaf_rate * SIM_DT * light;
+                    float share = s->params.leaf_rate * SIM_DT * light * health;
                     Energy offered = (Energy)((float)s->water[water_at(s, x, y)] * share);
                     Energy taken = mini(offered, b->max_energy - b->energy);
                     b->energy += taken;
                     change_water(s, x, y, -taken);
-                    if (wired) signal[k] = light / (1.0f + light);
+                    if (wired) signal[k] = health * light / (1.0f + light);
                     break;
                 }
                 case CELL_MOUTH: {  // what it touches is taken in later, see touch_item and finish_chunk
                     Energy *content = &s->contents[i].of[k];
-                    Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * SIM_DT)), b->max_energy - b->energy);
+                    Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * health * SIM_DT)), b->max_energy - b->energy);
                     Energy cost = (Energy)((float)digested * s->params.digest_cost);
                     *content -= digested;
                     b->energy += digested - cost;
                     if (cost > 0) change_water(s, x, y, cost);
-                    if (wired) signal[k] = fminf(1, energy_value(*content) / s->params.mouth_size);
+                    if (wired) signal[k] = health * fminf(1, energy_value(*content) / s->params.mouth_size);
                     break;
                 }
                 case CELL_THRUSTER: {
                     float push = connected >> k & 1 ? clampf(in.sum[k], -1, 1) : b->push;
-                    float dx = DX[cells[k].setting] * s->params.thrust * push, dy = DY[cells[k].setting] * s->params.thrust * push;
+                    float force = s->params.thrust * push * health;
+                    float dx = DX[cells[k].setting] * force, dy = DY[cells[k].setting] * force;
                     apply_force(b, wrap_delta(x - b->x, s->width), y - b->y, dx * b->co - dy * b->si, dx * b->si + dy * b->co);
                     b->effort += s->params.push_upkeep * fabsf(push);
-                    if (wired) signal[k] = push;
+                    if (wired) signal[k] = health * push;
                     break;
                 }
                 case CELL_NEURON:
-                    if (wired) signal[k] = neuron_output(cells[k].setting, in.sum[k], in.first[k]);
+                    if (wired) signal[k] = health * neuron_output(cells[k].setting, in.sum[k], in.first[k]);
                     break;
                 case CELL_SHELL: break;
                 case CELL_SPIKE:  // does its damage in touch_item
-                    if (wired) signal[k] = fminf(1, touch.pressure / (s->params.thrust + 1e-6f));
+                    if (wired) signal[k] = health * fminf(1, touch.pressure / (s->params.thrust + 1e-6f));
                     break;
                 case CELL_FAT:
-                    if (wired) signal[k] = (float)b->energy / (float)b->max_energy;
+                    if (wired) signal[k] = health * (float)b->energy / (float)b->max_energy;
                     break;
             }
         }
     }
+}
+
+// Cells take damage, faster with age, and heal if the DNA says so. Returns whether one broke.
+static bool wear_and_heal(Sim *s, int i) {
+    const Params *p = &s->params;
+    const BodyPlan *plan = &s->plans[i];
+    Body *b = &s->bodies[i];
+    float seconds = WEAR_STEPS * SIM_DT;
+    b->dna_damage += p->ageing * (1 - p->dna_repair * plan->traits[TRAIT_DNA_REPAIR]) * seconds;
+    float wear = (p->wear + b->dna_damage) * seconds, heal = p->heal_rate * plan->traits[TRAIT_HEAL] * seconds;
+    uint64_t rng = mix(creature_rng(s, b));
+    Energy used = 0;
+    bool broken = false;
+    for (int k = 0; k < plan->count; k++) {
+        const CellStats *cell = &p->cells[plan->cells[k].type];
+        float *damage = &s->damage[i].of[k];
+        *damage += wear * 2 * rnd(&rng);  // by chance, so that cells do not all break at once
+        float healed = fminf(heal, *damage);
+        Energy cost = ENERGY(healed / cell->toughness * cell->build_cost * p->heal_cost);
+        if (healed > 0 && cost < b->energy) {
+            *damage -= healed;
+            b->energy -= cost;
+            used += cost;
+        }
+        broken |= *damage >= cell->toughness;
+    }
+    if (used > 0) change_water(s, b->x, b->y, used);
+    return broken;
 }
 
 // Second half: eats, ages and moves. Births, deaths and lost cells are only noted.
@@ -878,13 +983,19 @@ static void finish_chunk(void *context, int begin, int end) {
                     eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k]);
         }
         b->age += SIM_DT;
-        if (b->energy <= 0 || b->age > b->max_age) {
-            s->event[i] = b->energy <= 0 ? EVENT_STARVED : EVENT_AGED;
+        if (b->energy <= 0) {
+            s->event[i] = EVENT_STARVED;
             continue;
         }
+        bool time_to_wear = (s->step + b->id) % WEAR_STEPS == 0;
+        bool worn = time_to_wear && wear_and_heal(s, i);
         integrate(s, b);
-        if (b->injured) {
-            s->event[i] = EVENT_INJURY;
+        if (b->injured || worn) {
+            s->event[i] = b->injured ? EVENT_INJURY : EVENT_WORN;
+            continue;
+        }
+        if (time_to_wear && b->missing > 0 && s->plans[i].traits[TRAIT_REGROW] > 0) {
+            s->event[i] = EVENT_REGROW;
             continue;
         }
         if (b->energy >= b->divide_at && (s->step + b->id) % DIVIDE_STEPS == 0) {
@@ -998,7 +1109,9 @@ void sim_step(Sim *s) {
     // Births and deaths change the list of creatures, so they happen one after another
     for (int i = 0; i < count; i++)
         if (s->event[i] == EVENT_BIRTH) carry_out_division(s, i);
+        else if (s->event[i] == EVENT_REGROW) regrow(s, i);
         else if (s->event[i] == EVENT_INJURY && !lose_cells(s, i)) s->event[i] = EVENT_KILLED;
+        else if (s->event[i] == EVENT_WORN && !lose_cells(s, i)) s->event[i] = EVENT_AGED;
     for (int i = count - 1; i >= 0; i--)  // backwards: the creature moved into the gap is already done
         if (s->event[i] >= EVENT_STARVED) {
             if (s->event[i] == EVENT_STARVED) s->starved++;

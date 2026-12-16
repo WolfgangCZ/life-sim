@@ -139,17 +139,40 @@ Results are limited to -1 to 1.
 - A spike damages the cell it presses against, by 0.1 per second for each unit of force. A thruster at full
   power pushes with 12, so it needs a bit under a second to break a normal cell. Ramming at speed does the
   same in an instant, and more weight behind it helps.
-- A cell breaks after taking 1 damage, a shell after 5. Damage does not heal yet.
+- A cell breaks after taking 1 damage, a shell after 5. Damage heals only if the DNA says so, see *Wear and repair*.
+- A damaged cell works worse: at half health, a leaf takes half as much, a mouth digests half as fast, a thruster
+  pushes half as hard, and any signal it sends is half as strong. Its upkeep stays the same.
 - Spikes hurt any other creature, including relatives, but never their own body. Two spikes that meet damage
   each other.
 - A broken cell leaves the body and becomes food. The food holds what the cell cost to build, its share of the
   creature's reserve, and, for a mouth, what was in it.
 - If the body falls apart, the largest piece lives on, and the cells of the others become food too.
 - Connections of lost cells are gone. A thruster that loses all its inputs goes back to its default push.
-- The DNA is not affected: offspring are complete again.
+- The DNA is not affected: offspring are complete.
 
 Hurting others costs no energy in itself. What costs is the spike and the pushing. It also brings nothing in
 itself: someone still has to eat the pieces.
+
+## Wear and repair
+
+**Wear.** Every cell takes 0.004 damage per second, at random moments more or less. This grows by 0.00012 for
+each second of the creature's age, because its DNA gets damaged. Without repair, normal cells last about 100 s and break
+one after another. A shell lasts about two and a half times as long. A creature has no fixed lifespan: it dies when its last cell
+breaks, or when the worn ones no longer gain enough energy.
+
+**Repair.** Three traits in the DNA, each from 0 to 1 and 0 if missing:
+
+| Trait | At 1 | Costs |
+|---|---|---|
+| **Heal** | each cell heals 0.02 damage per second, if it has any | half of what building the cell costs, for healing it completely |
+| **DNA repair** | ageing is 90 % slower | 0.02 energy per second and cell, all the time |
+| **Regrow** | spends up to its whole reserve on growing back a lost cell; at 0.5, up to half of it | building the cell, and 1 for growing it |
+
+- Energy for healing, DNA repair and growing dissolves in the water. The cost of building goes into the new cell.
+- One cell can grow back per second, where the DNA wants it, if that spot touches the body and is free.
+  Its connections return with it.
+- Healing cannot keep up forever: once a creature wears faster than 0.02 per second, at an age of about 130 s
+  without DNA repair, damage builds up anyway.
 
 ## DNA
 
@@ -162,7 +185,7 @@ be read, and unused stretches are raw material for later changes.
 | Gene | Contains | Bits, with marker |
 |---|---|---|
 | **Cell** | type, direction it faces or neuron function, and where it is attached: to which of the last 8 cells, and on which side | 18 |
-| **Trait** | which trait, and its value from 0 to 1 | 14 |
+| **Trait** | which trait, and its value from 0 to 1 | 15 |
 | **Connection** | from which cell, to which cell, and its weight | 21 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
@@ -175,6 +198,7 @@ be read, and unused stretches are raw material for later changes.
 |---|---|---|
 | **Divide at** | when to divide: 0 as soon as the reserve can pay for the child, 1 only when it is full | 0.75 |
 | **Push** | how hard thrusters push that nothing is connected to | 1 |
+| **Heal**, **DNA repair**, **Regrow** | see *Wear and repair* | 0 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
@@ -197,8 +221,7 @@ have at least one connection.
    - The two then share what is left equally, as far as the new one can store its half.
    - If there is no free space, the parent tries another place a third of a second later.
    - A child is given up, and another one decided on, if it costs more than the parent can ever store or has no cells at all.
-2. **Death.** It comes from running out of energy, from old age (about 60 s + 8 s per cell, ±20 %), or from
-   losing the last cell. Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
+2. **Death.** It comes from running out of energy or from losing the last cell, by wear or by damage. Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
 
 Consequences nobody programmed:
 
@@ -226,7 +249,7 @@ Places where one simple rule stands in for something more complex in nature:
 - Only food sinks. Living creatures have no weight in the water.
 - Creatures do not disturb the flow.
 - A mouth is also the stomach, and swallows instantly.
-- Old age is a fixed timer, not accumulated damage.
+- Damage to the DNA only makes cells wear faster. It is not passed on and causes no mutations.
 - Dividing does not split the body: a complete second one appears. The first keeps its age and its DNA.
 - A creature has one reserve for its whole body, not one per cell.
 - Creatures sense only light at their leaves and food at their mouths.
@@ -235,4 +258,4 @@ Places where one simple rule stands in for something more complex in nature:
 
 ## Not there yet
 
-Lost cells do not grow back and damage does not heal. Creatures cannot see.
+Creatures cannot see or hold on to anything.

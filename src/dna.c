@@ -19,7 +19,7 @@
 #define TYPE_BITS 4   // CellType
 #define SETTING_BITS 3
 // A trait gene. If a trait is set several times, the last one counts.
-#define TRAIT_BITS 2
+#define TRAIT_BITS 3
 #define VALUE_BITS 6
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
@@ -28,6 +28,7 @@
 // The remaining value of KIND_BITS also means a cell
 typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
 
+// What is not listed is 0
 static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f};
 
 #define MAX_OFFSET 7   // body extent on the lattice

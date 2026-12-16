@@ -13,6 +13,7 @@ typedef struct {
     const char *shape;
     float x, y, energy;
     float divide_at, push;  // 0 means the default here: 1
+    float heal, dna_repair, regrow;
     struct { int from, to; float weight; } wires[4];  // ends at the first one without a weight
 } Spec;
 
@@ -22,7 +23,8 @@ static void put(Sim *s, Spec spec) {
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
                                     CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON};
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE};
-    BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1}};
+    BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
+                                [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -151,13 +153,14 @@ static bool check_rotting(const Sim *s, char *says, int size) {
 
 static void setup_death(Sim *s) {
     s->params.upkeep = 1;
+    s->params.wear = 0.05f;
     PUT("La", 20, 60, 1);
     PUT("F", 44, 60, 39);
 }
 static bool check_death(const Sim *s, char *says, int size) {
-    snprintf(says, size, "starved: %s, old: %s, left behind: %d pieces with %.0f energy", alive(s, 1) ? "no" : "yes",
+    snprintf(says, size, "starved: %s, worn out: %s, left behind: %d pieces with %.0f energy", alive(s, 1) ? "no" : "yes",
              alive(s, 2) ? "no" : "yes", s->food_count, food_energy(s));
-    return s->creature_count == 0 && s->deaths == 2 && s->food_count == 3 && food_energy(s) > 48 && food_energy(s) < 51;
+    return s->creature_count == 0 && s->starved == 1 && s->aged == 1 && s->food_count == 3 && food_energy(s) > 48 && food_energy(s) < 51;
 }
 
 static void setup_division(Sim *s) {
@@ -354,6 +357,55 @@ static bool check_split(const Sim *s, char *says, int size) {
     return body(s, 2)->cell_count == 2 && s->food_count == 3 && near_to(food_energy(s), 24, 0.1f) && near_to(reserve(s, 2), 8, 0.1f);
 }
 
+// --- Wear and repair ------------------------------------------------------
+static void setup_ageing(Sim *s) {
+    Params normal = sim_normal_params();
+    s->params.upkeep = 1;
+    s->params.wear = normal.wear;
+    s->params.ageing = normal.ageing;
+    PUT("F", 12, 32, 45);
+    PUT("F", 32, 32, 45, .heal = 1);
+    PUT("F", 52, 32, 45, .dna_repair = 1);
+}
+static bool check_ageing(const Sim *s, char *says, int size) {
+    snprintf(says, size, "nothing: %s, healing: %.0f %% damaged, %.1f energy left, DNA repair: %.0f %%, %.1f left", alive(s, 1) ? "alive" : "dead",
+             100 * damage_of(s, 2, 0), reserve(s, 2), 100 * damage_of(s, 3, 0), reserve(s, 3));
+    float without = 45 - 150 * 0.03f;  // what only living costs
+    return !alive(s, 1) && alive(s, 2) && alive(s, 3) && damage_of(s, 3, 0) > damage_of(s, 2, 0) &&
+           reserve(s, 2) < without - 1 && reserve(s, 3) < without - 1;
+}
+
+static void setup_worn(Sim *s) {
+    s->params.light = 1;
+    PUT("L", 10, 10, 1);
+    PUT("L", 50, 10, 1);
+    PUT("a>", 8, 30, 5);
+    PUT("a>", 8, 50, 5);
+    s->damage[1].of[0] = 0.5f;
+    s->damage[3].of[1] = 0.5f;
+}
+static bool check_worn(const Sim *s, char *says, int size) {
+    float leaf = reserve(s, 1) - 1, worn_leaf = reserve(s, 2) - 1, far = body(s, 3)->x - 8.5f, worn_far = body(s, 4)->x - 8.5f;
+    snprintf(says, size, "leaf gained %.2f, half broken %.2f; thruster moved %.1f, half broken %.1f", leaf, worn_leaf, far, worn_far);
+    return leaf > 0.5f && near_to(worn_leaf / leaf, 0.5f, 0.05f) && near_to(worn_far / far, 0.5f, 0.02f);
+}
+
+// Each loses its neuron at the start, and the thruster behind it with it
+static void setup_regrowth(Sim *s) {
+    PUT("LFa/..v", 10, 20, 70, .regrow = 1, .wires = {{0, 2, 1}, {2, 3, 1}});
+    PUT("LFa/..v", 30, 20, 70, .wires = {{0, 2, 1}, {2, 3, 1}});
+    PUT("LFa/..v", 50, 20, 70, .regrow = 0.05f, .wires = {{0, 2, 1}, {2, 3, 1}});
+    for (int i = 0; i < 3; i++) s->damage[i].of[2] = 1;
+}
+static bool check_regrowth(const Sim *s, char *says, int size) {
+    int i = find(s, 1);
+    snprintf(says, size, "of 4 cells: %d with regrowth (%d of 2 connections, paid %.1f), %d without, %d when it spends too little", body(s, 1)->cell_count,
+             i < 0 ? 0 : s->wirings[i].count, 50 - reserve(s, 1), body(s, 2)->cell_count, body(s, 3)->cell_count);
+    // Two lost cells take 20 of the 70 along. Each new one costs 4 and 1 for growing.
+    return body(s, 1)->cell_count == 4 && s->wirings[i].count == 2 && body(s, 1)->missing == 0 && near_to(reserve(s, 1), 40, 0.1f) &&
+           s->plans[i].cells[3].type == CELL_THRUSTER && body(s, 2)->cell_count == 2 && body(s, 3)->cell_count == 2;
+}
+
 // The costs are changed while a creature lives
 static void setup_costs(Sim *s) {
     put(s, (Spec){.shape = "LF#", .x = 32, .y = 60, .energy = 50});
@@ -377,7 +429,7 @@ const Ground GROUNDS[] = {
     {"Rival mouths", "Two mouths reach the same food: the closer one gets it.", 64, 64, 1, setup_rivals, check_rivals},
     {"Digestion", "Energy arrives bit by bit, minus 10 %. A full mouth leaves the rest.", 64, 64, 2, setup_digestion, check_digestion},
     {"Rotting", "Food loses half its energy to the water in its half-life.", 64, 64, 20, setup_rotting, check_rotting},
-    {"Death", "One starves, one dies of old age. Both leave all their energy as food.", 64, 64, 90, setup_death, check_death},
+    {"Death", "One starves, one wears out. Both leave all their energy as food.", 64, 64, 40, setup_death, check_death},
     {"Division", "The full one and the one that needs less divide and share what is left.", 64, 64, 2, setup_division, check_division},
     {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
@@ -394,6 +446,9 @@ const Ground GROUNDS[] = {
     {"Neurons", "Each function turns the input 0.5 into the right output.", 64, 64, 1, setup_neurons, check_neurons},
     {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
     {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
+    {"Ageing", "Without repair the first dies. Healing and DNA repair cost energy and extend life.", 64, 64, 150, setup_ageing, check_ageing},
+    {"Worn cells", "Cells that are half broken do half as much.", 64, 64, 5, setup_worn, check_worn},
+    {"Regrowth", "Lost cells grow back with their connections, if the DNA says so.", 64, 64, 12, setup_regrowth, check_regrowth},
 };
 const int GROUND_COUNT = sizeof GROUNDS / sizeof GROUNDS[0];
 
@@ -407,6 +462,7 @@ double ground_start(Sim *s, const Ground *g) {
     // Everything is off until the setup switches it on
     s->params = sim_normal_params();
     s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
+    s->params.wear = s->params.ageing = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;

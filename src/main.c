@@ -16,8 +16,8 @@
 
 #define PANEL_W 270
 #define PAGE_W 792
-#define MECHANICS_H 528
-#define STATISTICS_H 544
+#define MECHANICS_H 602
+#define STATISTICS_H 660
 #define HISTORY 240
 #define SPECKS 700   // drifting particles that make the flow visible; decoration only
 #define BUBBLES 120
@@ -809,7 +809,10 @@ static void draw_inspector(App *app) {
     info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", (b->upkeep + b->effort) * s->params.upkeep));
     info_row(x, &y, "Weight", TextFormat("%.1f", 1 / b->inv_mass));
     info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
-    info_row(x, &y, "Age", TextFormat("%.0f of %.0f s", b->age, b->max_age));
+    info_row(x, &y, "Age", TextFormat("%.0f s", b->age));
+    info_row(x, &y, "Wears out by", TextFormat("%.1f damage per 100 s", 100 * (s->params.wear + b->dna_damage)));
+    info_row(x, &y, "Heals / DNA repair", TextFormat("%.0f %% / %.0f %%", 100 * g->traits[TRAIT_HEAL], 100 * g->traits[TRAIT_DNA_REPAIR]));
+    info_row(x, &y, "Lost cells", TextFormat("%d, regrows with %.0f %%", b->missing, 100 * g->traits[TRAIT_REGROW]));
     y += 6;
 
     draw_body(app, g, &s->wirings[sel], &s->signals[sel], (Rectangle){x, y, (float)width, 170});
@@ -883,13 +886,21 @@ static const Setting CELL_SETTINGS[] = {
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
 };
 
-typedef struct { const char *title; Setting settings[4]; } SettingGroup;
+typedef struct { const char *title; Setting settings[6]; } SettingGroup;  // ends at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs", {
         {"Pushing", offsetof(Params, push_upkeep), 0, 1, "%.3f", "Energy per second of a thruster at full power, on top of its upkeep."},
         {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, "%.3f", "Energy per second for each connection between cells."},
-        {"Dividing", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per cell of the new creature, on top of building it."},
-        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."}}},
+        {"New cell", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per new cell, when dividing or growing back, on top of building it."},
+        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
+        {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
+        {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."}}},
+    {"Wear and damage", {
+        {"Wear", offsetof(Params, wear), 0, 0.05f, "%.4f", "Damage every cell takes per second. A normal cell breaks at 1, see Toughness."},
+        {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
+        {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell in a creature that heals fully."},
+        {"DNA repair", offsetof(Params, dna_repair), 0, 1, "%.2f", "Share of the ageing that full DNA repair prevents. At 1, creatures can stay young forever."},
+        {"Spike damage", offsetof(Params, spike_damage), 0, 2, "%.2f", "Damage per second and unit of force. A thruster pushes with the force set below."}}},
     {"Gaining energy", {
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
         {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
@@ -899,11 +910,7 @@ static const SettingGroup GROUPS[] = {
         {"Thrust", offsetof(Params, thrust), 0, 40, "%.1f", "Force of a thruster at full power."},
         {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
         {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
-        {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."}}},
-    {"Life and death", {
-        {"Lifespan", offsetof(Params, lifespan), 5, 600, "%.0f", "Seconds until a creature dies of old age, before counting its cells. Applies to new creatures."},
-        {"... per cell", offsetof(Params, lifespan_cell), 0, 60, "%.0f", "Seconds each cell adds to the lifespan. Applies to new creatures."},
-        {"Spike damage", offsetof(Params, spike_damage), 0, 2, "%.2f", "Damage per second and unit of force. A thruster pushes with the force set above."},
+        {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."},
         {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."}}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])
@@ -953,10 +960,10 @@ static void draw_mechanics(App *app) {
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 390 * (i % 2);
-        y = top + 122 * (i / 2);
+        y = top + 170 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         y += 18;
-        for (int k = 0; k < COUNT(GROUPS[i].settings); k++) {
+        for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
             const Setting *g = &GROUPS[i].settings[k];
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 250, 22})) help = g->help;
             slider_row(app, left, &y, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
@@ -968,7 +975,7 @@ static void draw_mechanics(App *app) {
         Params usual = sim_normal_params();
         memcpy(p->cells, usual.cells, sizeof p->cells);
         for (int i = 0; i < COUNT(GROUPS); i++)
-            for (int k = 0; k < COUNT(GROUPS[i].settings); k++)
+            for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++)
                 *setting_value(p, &GROUPS[i].settings[k]) = *setting_value(&usual, &GROUPS[i].settings[k]);
         app->editing = NULL;
     }
@@ -1011,6 +1018,7 @@ static void draw_bars(Rectangle r, const char *title, const int *counts, int n, 
 }
 
 static void draw_statistics(App *app) {
+    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1028,7 +1036,7 @@ static void draw_statistics(App *app) {
     DrawText(TextFormat("%d creatures. On average: %.1f cells, %.0f bits of DNA, %.0f s old, generation %.1f, reserve %.0f %% full", c->creatures,
                         c->avg_cells, c->avg_dna, c->avg_age, c->avg_generation, 100 * c->avg_reserve), (int)x, (int)y, 10, DIM_TEXT);
     y += 16;
-    DrawText(TextFormat("Since the start: %ld born, %ld starved, %ld died of old age, %ld were killed, %ld cells broken", s->births,
+    DrawText(TextFormat("Since the start: %ld born, %ld starved, %ld wore out, %ld were killed, %ld cells broken", s->births,
                         s->starved, s->aged, s->killed, s->cells_lost), (int)x, (int)y, 10, DIM_TEXT);
     y += 30;
 
@@ -1053,12 +1061,14 @@ static void draw_statistics(App *app) {
     draw_bars((Rectangle){x + 390, y, 370, 160}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false, " cells", tip);
     y += 182;
 
-    const float w = 176, gap = 18, h = 110;
-    draw_bars((Rectangle){x, y, w, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", tip);
-    draw_bars((Rectangle){x + w + gap, y, w, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", tip);
-    draw_bars((Rectangle){x + 2 * (w + gap), y, w, h}, "Creatures by \"Divide at\" in %", c->by_trait[TRAIT_DIVIDE_AT], CENSUS_BINS, TENTHS, 0, false, " %", tip);
-    draw_bars((Rectangle){x + 3 * (w + gap), y, w, h}, "Creatures by \"Push\" in %", c->by_trait[TRAIT_PUSH], CENSUS_BINS, TENTHS, 0, false, " %", tip);
-    y += h + 20;
+    const float h = 106;
+    draw_bars((Rectangle){x, y, 366, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", tip);
+    draw_bars((Rectangle){x + 390, y, 370, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", tip);
+    y += h + 18;
+    const float w = 136, gap = 20;
+    for (int t = 0; t < TRAIT_COUNT; t++)
+        draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("\"%s\" in %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %", tip);
+    y += h + 18;
 
     DrawText(TextFormat("Most common of %d different bodies", c->kinds), (int)x, (int)y, 10, RAYWHITE);
     y += 18;
