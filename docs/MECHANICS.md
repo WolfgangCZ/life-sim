@@ -1,6 +1,7 @@
 # Mechanics
 
-What the simulation does right now. The numbers are constants at the top of `src/sim.c`;
+What the simulation does right now. The numbers are constants at the top of `src/sim.c`
+and `src/dna.c`;
 those marked *slider* can be changed while it runs.
 
 We only write rules. Plants, scavengers and hunters are not defined anywhere: if they
@@ -10,7 +11,7 @@ appear, it is because the rules made that way of living work.
 
 The world is a vertical slice of an ocean, with the surface at the top and the floor at the bottom.
 Both are solid. Left and right are connected: whatever leaves on one side enters on the other, and
-creatures touch, eat and give birth across that edge as anywhere else.
+creatures touch, eat and divide across that edge as anywhere else.
 
 Width (64 to 1920), height (64 to 1200) and the number of random creatures at the start are chosen
 in the *New world* window that Restart opens. Sizes are rounded down to a multiple of 4.
@@ -24,7 +25,7 @@ three places:
             leaf takes                    death
   WATER  ----------------> CREATURES ----------------> FOOD
     ^                       |     ^                     | |
-    |   upkeep              |     |     mouth eats      | |
+    |   upkeep, dividing    |     |     mouth eats      | |
     +-----------------------+     +---------------------+ |
     |                        rotting                      |
     +-----------------------------------------------------+
@@ -73,7 +74,7 @@ A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 t
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
 | **Mouth** (orange) | Eats food it touches. If several mouths touch the same piece, the closest gets it | 0.06 |
-| **Thruster** (blue) | Always pushes the body in the direction it faces | 0.15 |
+| **Thruster** (blue) | Pushes the body in the direction it faces. How hard is set in the DNA, for all thrusters of a creature together; the upkeep is the same either way | 0.15 |
 
 Upkeep is scaled by the *Upkeep slider*. Energy spent on it dissolves in the water around the creature.
 
@@ -83,15 +84,53 @@ Consequences nobody programmed:
 - A thruster away from the centre of mass makes the body spin.
 - A mouth behind other cells gets nothing: the body pushes the food away first.
 
+## DNA
+
+Everything a creature inherits is one string of up to 1024 bits. It is read once, at birth.
+
+**Reading.** Genes can start anywhere. Reading moves along the string until it finds the marker `1000`,
+takes the gene behind it, and goes on from there. Everything in between is ignored. So any string can
+be read, and unused stretches are raw material for later changes.
+
+| Gene | Contains | Bits, with marker |
+|---|---|---|
+| **Cell** | type, direction it faces, and where it is attached: to which of the last 8 cells, and on which side | 17 |
+| **Trait** | which trait, and its value from 0 to 1 | 14 |
+
+- If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
+  always in one piece.
+- Cells beyond the 32nd, or more than 7 places from the first cell, are skipped.
+- If a trait appears several times, the last one counts.
+
+| Trait | Meaning | If missing |
+|---|---|---|
+| **Divide at** | how full the reserve must be before the creature divides | 0.75 |
+| **Push** | how hard its thrusters push | 1 |
+
+**Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
+or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
+All three are equally likely. *Slider: Mutation* sets how many changes happen per division on average
+(0.5 at the start).
+
+Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body.
+
+Random creatures start with 128 to 384 random bits, which is about 2 to 7 cells.
+
 ## Life cycle
 
-1. **Egg.** Each creature carries one egg, a copy of its own body. With a 25 % chance
-   (*slider: Mutation*) the copy has one change: a cell added, removed or replaced.
-2. **Birth.** It happens when the parent can pay for the child's cells (4 each), the child's starting
-   reserve (2 per cell), and still keep 1 per own cell. The child needs free space next to the
-   parent; otherwise the parent waits.
-3. **Death.** It comes from running out of energy or from old age (about 60 s + 8 s per cell, ±20 %).
+1. **Division.** When its reserve reaches the level in its DNA, a creature builds a second body next to
+   itself, from a mutated copy of its DNA.
+   - It pays for the new cells (4 each) and for dividing (1 per new cell, which dissolves in the water).
+   - The two then share what is left equally, as far as the new one can store its half.
+   - If there is not enough energy or no free space, it tries again a third of a second later, with other
+     mutations. The same happens if the new DNA describes no cells at all.
+2. **Death.** It comes from running out of energy or from old age (about 60 s + 8 s per cell, ±20 %).
    Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
+
+Consequences nobody programmed:
+
+- Dividing early gives many offspring with little reserve, dividing late gives few that are well supplied.
+- When energy is short, smaller offspring succeed more often, because they cost less.
 
 ## Physics
 
@@ -114,8 +153,9 @@ Places where one simple rule stands in for something more complex in nature:
 - Eating is instant and has no losses.
 - Pieces of food do not collide with each other.
 - Old age is a fixed timer, not accumulated damage.
-- Offspring appear fully grown.
-- Thrusters cannot be switched off, and creatures sense nothing.
+- Dividing does not split the body: a complete second one appears. The first keeps its age and its DNA.
+- A creature has one reserve for its whole body, not one per cell.
+- Thrusters push all the time at the same strength, and creatures sense nothing.
 - Energy returns from use instead of being lost as heat.
 
 ## Not there yet

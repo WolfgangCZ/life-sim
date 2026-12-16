@@ -28,6 +28,7 @@ Then run `bin\life_sim.exe`.
 | | |
 |---|---|
 | Space | Pause |
+| T | Turbo: run as fast as possible |
 | R | New world |
 | F | Fit the world to the window |
 | Wheel, right-drag | Zoom, pan |

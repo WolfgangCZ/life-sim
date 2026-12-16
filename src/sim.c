@@ -1,5 +1,6 @@
 #include "sim.h"
 #include "jobs.h"
+#include "random.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -19,7 +20,7 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 235, 160,  60,
         "Eats food it touches. Useless if other cells are in the way."},
     [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.15f,  90, 190, 250,
-        "Always pushes the body, away from its dark nozzle. Off-centre, it makes the body spin."},
+        "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin."},
 };
 
 // --- Tuning: life ---------------------------------------------------------
@@ -27,14 +28,15 @@ static const float WATER_START = 32.0f;     // energy per water tile at the begi
 static const float WATER_SPREAD = 0.1f;      // share of a difference between tiles levelled out per second
 static const float LEAF_RATE = 0.012f;       // share of the tile's energy a leaf takes per second in light 1
 static const float ENERGY_PER_CELL = 10.0f;  // storage capacity
-static const float CHILD_ENERGY = 2.0f;      // starting energy per child cell
-static const float PARENT_RESERVE = 1.0f;    // parent keeps this much per cell
+static const float DIVIDE_COST = 1.0f;       // energy per cell of the new body that dividing uses up
 static const float FOOD_HALF_LIFE = 120.0f;  // seconds
 static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 #define SLOW_UPDATE_STEPS 15                 // interval of food decay and water spreading
 #define WATER_STEPS 5                        // interval of moving the dissolved energy
-#define MAX_OFFSET 7                         // body extent on the lattice
+#define DIVIDE_STEPS 10                      // interval at which a creature that is ready tries to divide
 
+#define RANDOM_DNA_MIN 128    // length of the DNA of random creatures, in bits
+#define RANDOM_DNA_MAX 384
 #define REORDER_STEPS 30      // how often creatures are sorted in memory by position
 #define REORDER_BLOCK 16      // world units; creatures in the same block count as equally close
 #define REORDER_KEYS (128 * 128)  // blocks in the largest world, rounded up to powers of two
@@ -60,16 +62,6 @@ static const float SWAY_SPEED = 0.25f;
 static const float VENT_STRENGTH[VENTS] = {1.0f, 0.7f, 0.85f};
 
 // --- Random ---------------------------------------------------------------
-static uint64_t mix(uint64_t z) {
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
-}
-static uint32_t rnd_u32(uint64_t *rng) { return (uint32_t)(mix(*rng += 0x9E3779B97F4A7C15ull) >> 32); }  // splitmix64
-static float rnd(uint64_t *rng) { return (float)(rnd_u32(rng) >> 8) / 16777216.0f; }
-static float rnd_range(uint64_t *rng, float a, float b) { return a + (b - a) * rnd(rng); }
-static int rnd_int(uint64_t *rng, int n) { return (int)(rnd_u32(rng) % (uint32_t)n); }
-
 // A separate random sequence for each creature and step, so threads never share one
 static uint64_t creature_rng(const Sim *s, const Body *b) {
     return mix(s->seed ^ mix(((uint64_t)b->id << 32) + s->step));
@@ -111,93 +103,14 @@ static int nearby(const Sim *s, float x, float y, Range out[9]) {
     return n;
 }
 
-// --- Genome ---------------------------------------------------------------
-static const int DX[4] = {1, 0, -1, 0};
-static const int DY[4] = {0, 1, 0, -1};
-
-static bool genome_occupied(const Genome *g, int x, int y) {
-    for (int i = 0; i < g->count; i++)
-        if (g->cells[i].x == x && g->cells[i].y == y) return true;
-    return false;
-}
-
-static void gene_randomize(uint64_t *rng, Gene *gene) {
-    gene->type = (uint8_t)rnd_int(rng, CELL_TYPE_COUNT);
-    gene->dir = (uint8_t)rnd_int(rng, 4);
-}
-
-static void genome_add_cell(uint64_t *rng, Genome *g) {
-    if (g->count >= MAX_BODY_CELLS) return;
-    Gene gene = {0};
-    if (g->count > 0) {
-        bool found = false;
-        for (int tries = 0; tries < 16 && !found; tries++) {
-            const Gene *base = &g->cells[rnd_int(rng, g->count)];
-            int d = rnd_int(rng, 4);
-            int x = base->x + DX[d], y = base->y + DY[d];
-            if (abs(x) > MAX_OFFSET || abs(y) > MAX_OFFSET || genome_occupied(g, x, y)) continue;
-            gene.x = (int8_t)x;
-            gene.y = (int8_t)y;
-            found = true;
-        }
-        if (!found) return;
-    }
-    gene_randomize(rng, &gene);
-    g->cells[g->count++] = gene;
-}
-
-static bool genome_connected(const Genome *g) {
-    bool seen[MAX_BODY_CELLS] = {false};
-    int stack[MAX_BODY_CELLS], top = 0, visited = 1;
-    stack[top++] = 0;
-    seen[0] = true;
-    while (top > 0) {
-        Gene a = g->cells[stack[--top]];
-        for (int i = 0; i < g->count; i++) {
-            if (seen[i] || abs(a.x - g->cells[i].x) + abs(a.y - g->cells[i].y) != 1) continue;
-            seen[i] = true;
-            visited++;
-            stack[top++] = i;
-        }
-    }
-    return visited == g->count;
-}
-
-static void genome_remove_cell(uint64_t *rng, Genome *g) {
-    if (g->count <= 1) return;
-    Genome copy = *g;
-    copy.cells[rnd_int(rng, copy.count)] = copy.cells[copy.count - 1];
-    copy.count--;
-    if (genome_connected(&copy)) *g = copy;
-}
-
-static Genome genome_random(uint64_t *rng) {
-    Genome g = {0};
-    int n = 2 + rnd_int(rng, 5);
-    for (int i = 0; i < n; i++) genome_add_cell(rng, &g);
-    return g;
-}
-
-static Genome genome_child(uint64_t *rng, float mutation_rate, const Genome *parent) {
-    Genome g = *parent;
-    if (rnd(rng) < mutation_rate) {
-        switch (rnd_int(rng, 3)) {
-            case 0: genome_add_cell(rng, &g); break;
-            case 1: gene_randomize(rng, &g.cells[rnd_int(rng, g.count)]); break;
-            default: genome_remove_cell(rng, &g); break;
-        }
-    }
-    return g;
-}
-
-static Energy genome_build_cost(const Genome *g) {
+// --- Creatures ------------------------------------------------------------
+static Energy build_cost(const BodyPlan *g) {
     Energy cost = 0;
     for (int i = 0; i < g->count; i++) cost += ENERGY(CELL_DEFS[g->cells[i].type].build_cost);
     return cost;
 }
 
-// --- Creatures ------------------------------------------------------------
-static Body body_make(uint64_t *rng, const Genome *g, float x, float y, Energy energy, int generation) {
+static Body body_make(uint64_t *rng, const BodyPlan *g, float x, float y, Energy energy, int generation) {
     Body b = {0};
     b.x = x;
     b.y = y;
@@ -207,6 +120,9 @@ static Body body_make(uint64_t *rng, const Genome *g, float x, float y, Energy e
     b.energy = energy;
     b.generation = generation;
     b.cell_count = g->count;
+    b.max_energy = ENERGY(ENERGY_PER_CELL) * g->count;
+    b.divide_at = (Energy)(g->traits[TRAIT_DIVIDE_AT] * (float)b.max_energy);
+    b.push = g->traits[TRAIT_PUSH];
     b.max_age = (60.0f + 8.0f * g->count) * rnd_range(rng, 0.8f, 1.2f);
 
     float mass = 0, inertia = 0;
@@ -230,30 +146,20 @@ static Body body_make(uint64_t *rng, const Genome *g, float x, float y, Energy e
     return b;
 }
 
-static void lay_egg(Sim *s, int i) {
-    Body *b = &s->bodies[i];
-    Genome *egg = &s->eggs[i];
-    *egg = genome_child(&s->rng, s->params.mutation_rate, &s->genomes[i]);
-    b->birth_energy = genome_build_cost(egg) + ENERGY(CHILD_ENERGY) * egg->count + ENERGY(PARENT_RESERVE) * b->cell_count;
-    // A tiny parent must still be able to save up for a bigger child
-    Energy storage = ENERGY(ENERGY_PER_CELL) * b->cell_count;
-    b->max_energy = storage > b->birth_energy ? storage : b->birth_energy;
-}
-
-static void creature_add(Sim *s, const Body *b, const Genome *g) {
+static void creature_add(Sim *s, const Body *b, const BodyPlan *g, const Dna *dna) {
     int i = s->creature_count++;
     s->bodies[i] = *b;
     s->bodies[i].id = ++s->next_id;
-    s->genomes[i] = *g;
-    lay_egg(s, i);
+    s->plans[i] = *g;
+    s->dna[i] = *dna;
 }
 
 static void creature_remove(Sim *s, int i) {
     int last = --s->creature_count;
     if (i == last) return;
     s->bodies[i] = s->bodies[last];
-    s->genomes[i] = s->genomes[last];
-    s->eggs[i] = s->eggs[last];
+    s->plans[i] = s->plans[last];
+    s->dna[i] = s->dna[last];
 }
 
 static void food_drop(Sim *s, float x, float y, Energy energy) {
@@ -271,7 +177,7 @@ static void creature_decompose(Sim *s, int i) {
     const Body *b = &s->bodies[i];
     Energy rest = b->energy;
     for (int k = 0; k < b->cell_count; k++) {
-        const Gene *g = &s->genomes[i].cells[k];
+        const BodyCell *g = &s->plans[i].cells[k];
         Energy share = rest / (b->cell_count - k);
         rest -= share;
         float x, y;
@@ -280,7 +186,7 @@ static void creature_decompose(Sim *s, int i) {
     }
 }
 
-static bool space_is_free(const Sim *s, const Body *b, const Genome *g) {
+static bool space_is_free(const Sim *s, const Body *b, const BodyPlan *g) {
     for (int i = 0; i < g->count; i++) {
         float x, y;
         body_cell_position(b, &g->cells[i], &x, &y);
@@ -297,26 +203,39 @@ static bool space_is_free(const Sim *s, const Body *b, const Genome *g) {
     return true;
 }
 
-// Picks a random place for the child next to its parent. Gives the same child when
-// called again in the same step: first to test in parallel, then to carry it out.
-static Body place_child(const Sim *s, int i) {
+// Works out what dividing would produce right now: a second body from changed DNA, next to the first.
+// Returns false if it would not work: no cells, too expensive, or no space. The next try makes
+// other changes. Gives the same result when called again in the same step: first to test in
+// parallel, then to carry it out.
+static bool divide(const Sim *s, int i, Body *child, BodyPlan *plan, Dna *dna) {
     const Body *p = &s->bodies[i];
-    const Genome *egg = &s->eggs[i];
     uint64_t rng = creature_rng(s, p) + 1;
-    Body child = body_make(&rng, egg, p->x, p->y, ENERGY(CHILD_ENERGY) * egg->count, p->generation + 1);
+    *dna = s->dna[i];
+    for (int changes = (int)(s->params.mutation_rate + rnd(&rng)); changes > 0; changes--) dna_mutate(&rng, dna);
+    *plan = dna_read(dna);
+    if (plan->count == 0) return false;
+    Energy left = p->energy - build_cost(plan) - ENERGY(DIVIDE_COST) * plan->count;
+    if (left <= 0) return false;
+
+    *child = body_make(&rng, plan, p->x, p->y, 0, p->generation + 1);
+    child->energy = mini(left / 2, child->max_energy);
     float a = rnd(&rng) * TAU;
-    float dist = p->radius + child.radius + rnd_range(&rng, 0.2f, 3.0f);
-    child.x = wrap_position(child.x + cosf(a) * dist, s->width);
-    child.y += sinf(a) * dist;
-    return child;
+    float dist = p->radius + child->radius + rnd_range(&rng, 0.2f, 3.0f);
+    child->x = wrap_position(child->x + cosf(a) * dist, s->width);
+    child->y += sinf(a) * dist;
+    return space_is_free(s, child, plan);
 }
 
-static void give_birth(Sim *s, int i) {
-    if (s->creature_count >= MAX_CREATURES) return;
-    Body child = place_child(s, i);
-    s->bodies[i].energy -= genome_build_cost(&s->eggs[i]) + child.energy;
-    creature_add(s, &child, &s->eggs[i]);
-    lay_egg(s, i);
+static void carry_out_division(Sim *s, int i) {
+    Body child;
+    BodyPlan plan;
+    Dna dna;
+    if (s->creature_count >= MAX_CREATURES || !divide(s, i, &child, &plan, &dna)) return;
+    Body *p = &s->bodies[i];
+    Energy used = ENERGY(DIVIDE_COST) * plan.count;
+    p->energy -= build_cost(&plan) + used + child.energy;
+    s->water[water_at(s, p->x, p->y)] += used;
+    creature_add(s, &child, &plan, &dna);
     s->births++;
 }
 
@@ -339,11 +258,11 @@ static void place_chunk_cells(void *context, int begin, int end) {
     memset(count, 0, sizeof s->stripe_fill[0]);
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
-        const Gene *genes = s->genomes[i].cells;
+        const BodyCell *cells = s->plans[i].cells;
         b->first_cell = n;
         for (int k = 0; k < b->cell_count; k++, n++) {
             float x, y;
-            body_cell_position(b, &genes[k], &x, &y);
+            body_cell_position(b, &cells[k], &x, &y);
             x = wrap_position(x, s->width);
             int ty = clampi((int)y / TILE, 0, s->grid_h - 1);
             s->item_x[n] = x;
@@ -450,8 +369,8 @@ static void copy_reordered(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) {
         int from = s->order[i];
         s->spare_bodies[i] = s->bodies[from];
-        s->spare_genomes[i] = s->genomes[from];
-        s->spare_eggs[i] = s->eggs[from];
+        s->spare_plans[i] = s->plans[from];
+        s->spare_dna[i] = s->dna[from];
     }
 }
 
@@ -465,13 +384,14 @@ static void reorder_creatures(Sim *s) {
     jobs_run(s->jobs, s->creature_count, CHUNK, copy_reordered, s);
 
     Body *bodies = s->bodies;
-    Genome *genomes = s->genomes, *eggs = s->eggs;
+    BodyPlan *plans = s->plans;
+    Dna *dna = s->dna;
     s->bodies = s->spare_bodies;
-    s->genomes = s->spare_genomes;
-    s->eggs = s->spare_eggs;
+    s->plans = s->spare_plans;
+    s->dna = s->spare_dna;
     s->spare_bodies = bodies;
-    s->spare_genomes = genomes;
-    s->spare_eggs = eggs;
+    s->spare_plans = plans;
+    s->spare_dna = dna;
 }
 
 // --- Physics --------------------------------------------------------------
@@ -654,7 +574,7 @@ static void act_chunk(void *context, int begin, int end) {
     Sim *s = context;
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
-        const Gene *genes = s->genomes[i].cells;
+        const BodyCell *cells = s->plans[i].cells;
         b->fx = b->fy = b->torque = 0;
         s->event[i] = EVENT_NONE;
 
@@ -668,8 +588,8 @@ static void act_chunk(void *context, int begin, int end) {
         for (int k = 0; k < b->cell_count; k++) {
             float x = s->item_x[b->first_cell + k], y = s->item_y[b->first_cell + k];
             touch_edges(s, b, x, y);
-            touch_neighbours(s, i, x, y, hungry && genes[k].type == CELL_MOUTH);
-            switch (genes[k].type) {
+            touch_neighbours(s, i, x, y, hungry && cells[k].type == CELL_MOUTH);
+            switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
                     float share = LEAF_RATE * SIM_DT * sim_light(s, y);
@@ -681,9 +601,9 @@ static void act_chunk(void *context, int begin, int end) {
                 }
                 case CELL_MOUTH: break;  // eats what it touches, see touch_item
                 case CELL_THRUSTER: {
-                    float dx = (float)DX[genes[k].dir], dy = (float)DY[genes[k].dir];
+                    float dx = (float)DX[cells[k].dir], dy = (float)DY[cells[k].dir];
                     apply_force(b, wrap_delta(x - b->x, s->width), y - b->y,
-                                (dx * b->co - dy * b->si) * THRUST, (dx * b->si + dy * b->co) * THRUST);
+                                (dx * b->co - dy * b->si) * THRUST * b->push, (dx * b->si + dy * b->co) * THRUST * b->push);
                     break;
                 }
             }
@@ -697,9 +617,9 @@ static void finish_chunk(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         if (b->reaches_food) {
-            const Gene *genes = s->genomes[i].cells;
+            const BodyCell *cells = s->plans[i].cells;
             for (int k = 0; k < b->cell_count; k++)
-                if (genes[k].type == CELL_MOUTH)
+                if (cells[k].type == CELL_MOUTH)
                     eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k]);
         }
         b->age += SIM_DT;
@@ -708,9 +628,11 @@ static void finish_chunk(void *context, int begin, int end) {
             continue;
         }
         integrate(s, b);
-        if (b->energy >= b->birth_energy) {
-            Body child = place_child(s, i);
-            if (space_is_free(s, &child, &s->eggs[i])) s->event[i] = EVENT_BIRTH;  // else tries again next step
+        if (b->energy >= b->divide_at && (s->step + b->id) % DIVIDE_STEPS == 0) {
+            Body child;
+            BodyPlan plan;
+            Dna dna;
+            if (divide(s, i, &child, &plan, &dna)) s->event[i] = EVENT_BIRTH;
         }
     }
 }
@@ -811,7 +733,7 @@ void sim_step(Sim *s) {
 
     // Births and deaths change the list of creatures, so they happen one after another
     for (int i = 0; i < count; i++)
-        if (s->event[i] == EVENT_BIRTH) give_birth(s, i);
+        if (s->event[i] == EVENT_BIRTH) carry_out_division(s, i);
     for (int i = count - 1; i >= 0; i--)  // backwards: the creature moved into the gap is already done
         if (s->event[i] == EVENT_DEATH) {
             creature_decompose(s, i);
@@ -846,13 +768,18 @@ static bool water_take(Sim *s, float x, float y, Energy amount) {
 
 void sim_spawn_random(Sim *s, int count) {
     for (int i = 0; i < count && s->creature_count < MAX_CREATURES; i++) {
-        Genome g = genome_random(&s->rng);
+        Dna dna;
+        BodyPlan g;
+        do {  // a few random strings describe no cells
+            dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
+            g = dna_read(&dna);
+        } while (g.count == 0);
         float x = wrap_position(rnd(&s->rng) * s->width, s->width);
         float y = rnd_range(&s->rng, 1, s->height - 1);
         Energy energy = ENERGY(0.5f * ENERGY_PER_CELL) * g.count;
-        if (!water_take(s, x, y, genome_build_cost(&g) + energy)) continue;
+        if (!water_take(s, x, y, build_cost(&g) + energy)) continue;
         Body b = body_make(&s->rng, &g, x, y, energy, 0);
-        creature_add(s, &b, &g);
+        creature_add(s, &b, &g, &dna);
     }
 }
 
@@ -883,18 +810,18 @@ Sim *sim_create(uint64_t seed, int threads) {
     if (!s) return NULL;
     s->jobs = jobs_create(threads);
     s->bodies = calloc(MAX_CREATURES, sizeof(Body));
-    s->genomes = calloc(MAX_CREATURES, sizeof(Genome));
-    s->eggs = calloc(MAX_CREATURES, sizeof(Genome));
+    s->plans = calloc(MAX_CREATURES, sizeof(BodyPlan));
+    s->dna = calloc(MAX_CREATURES, sizeof(Dna));
     s->spare_bodies = calloc(MAX_CREATURES, sizeof(Body));
-    s->spare_genomes = calloc(MAX_CREATURES, sizeof(Genome));
-    s->spare_eggs = calloc(MAX_CREATURES, sizeof(Genome));
-    if (!s->jobs || !s->bodies || !s->genomes || !s->eggs || !s->spare_bodies || !s->spare_genomes || !s->spare_eggs) {
+    s->spare_plans = calloc(MAX_CREATURES, sizeof(BodyPlan));
+    s->spare_dna = calloc(MAX_CREATURES, sizeof(Dna));
+    if (!s->jobs || !s->bodies || !s->plans || !s->dna || !s->spare_bodies || !s->spare_plans || !s->spare_dna) {
         sim_destroy(s);
         return NULL;
     }
     memset(s->food_claim, 0xFF, sizeof s->food_claim);  // NO_CLAIM
     s->params = (Params){.light = 1.5f, .light_depth = 220, .flow = 4.0f, .vent_x = {130, 310, 520},
-                         .upkeep = 1.0f, .mutation_rate = 0.25f};
+                         .upkeep = 1.0f, .mutation_rate = 0.5f};
     s->width = 640;
     s->height = 400;
     sim_reset(s, seed, 640, 400, 0);
@@ -905,11 +832,11 @@ void sim_destroy(Sim *s) {
     if (!s) return;
     jobs_destroy(s->jobs);
     free(s->bodies);
-    free(s->genomes);
-    free(s->eggs);
+    free(s->plans);
+    free(s->dna);
     free(s->spare_bodies);
-    free(s->spare_genomes);
-    free(s->spare_eggs);
+    free(s->spare_plans);
+    free(s->spare_dna);
     free(s);
 }
 
@@ -923,12 +850,13 @@ int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }
 SimStats sim_stats(const Sim *s) {
     SimStats st = {.creatures = s->creature_count, .food = s->food_count};
     for (int i = 0; i < s->creature_count; i++) {
-        const Genome *g = &s->genomes[i];
+        const BodyPlan *g = &s->plans[i];
         int n[CELL_TYPE_COUNT] = {0};
         for (int k = 0; k < g->count; k++) n[g->cells[k].type]++;
         for (int t = 0; t < CELL_TYPE_COUNT; t++) st.cells_by_type[t] += n[t];
         st.cells += g->count;
-        st.energy_living += (double)(s->bodies[i].energy + genome_build_cost(g)) / ENERGY_ONE;
+        st.avg_dna += (float)s->dna[i].length / s->creature_count;
+        st.energy_living += (double)(s->bodies[i].energy + build_cost(g)) / ENERGY_ONE;
         if (n[CELL_LEAF] && n[CELL_MOUTH]) st.mixed++;
         else if (n[CELL_LEAF]) st.leaf_only++;
         else if (n[CELL_MOUTH]) st.mouth_only++;

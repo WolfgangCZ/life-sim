@@ -15,7 +15,7 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
      atomics; births and deaths happen one after another at the end of the step.
    - No heap allocation during a step. All pools are allocated once in `sim_create`.
    - Keep per-step data (`Body`, cell arrays) small and packed. Rarely used data
-     (`Genome`) lives in separate arrays.
+     (`Dna`, `BodyPlan`) lives in separate arrays.
    - Compute sin/cos once per creature, never per cell.
    - Draw in batches and skip what is off screen.
    - Measure before and after changing `sim_step` with `life_headless`, and report ms/step.
@@ -32,10 +32,11 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 
 ## Technical rules
 
-- The simulation core (`src/sim.c`, `src/sim.h`) never includes raylib. It must run headless.
+- The simulation core (`src/sim.*`, `src/dna.*`) never includes raylib. It must run headless.
 - Same seed and same build give the same result, whatever the number of threads. Parallel code uses
   `creature_rng`, the rest `s->rng`; nothing may depend on the order in which threads finish.
-- Run `life_test` after changing `sim.c` or `jobs.c`.
+- DNA is read only at birth, and every string of bits must be readable. Mutation never looks at what the bits mean.
+- Run `life_test` after changing `sim.c`, `dna.c` or `jobs.c`.
 - The code must build with both MSVC and GCC.
 - Movement comes from physics: cells apply forces, nothing sets a position or velocity directly.
 
@@ -48,5 +49,7 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 
 ## Adding a cell type
 
-Extend `CellType`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
+Extend `CellType` in `dna.h`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
 and describe it in `docs/MECHANICS.md`.
+
+A new property of the whole creature is a `Trait` in `dna.h` with a default in `dna.c`.

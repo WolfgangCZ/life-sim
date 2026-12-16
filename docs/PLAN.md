@@ -12,39 +12,20 @@ emerges instead of being scripted, and energy never appears from nowhere.
 
 | Step | What | Needs |
 |---|---|---|
-| 1 | DNA as a code | nothing; everything later is stored in it |
-| 2 | Reproduction by division | 1 |
+| 1 | DNA as a code | **built** |
+| 2 | Reproduction by division | **built** |
 | 3 | Shell and fat cells | nothing |
 | 4 | Damage per cell, spikes | 3 to be interesting |
-| 5 | Wear instead of an age timer, repair and regrowth | 1, 4 |
-| 6 | Connections between cells, neurons | 1; the biggest step |
+| 5 | Wear instead of an age timer, repair and regrowth | 4 |
+| 6 | Connections between cells, neurons | nothing; the biggest step |
 | 7 | Vision | 6, otherwise nothing can react to it |
 | 8 | Grab cells | 6 to let go again |
 
 The order is a suggestion. Steps 3 to 5 and steps 6 to 7 are independent, so they can be swapped.
 
-## 1. DNA as a code
+## 1 and 2. DNA and division
 
-- Everything a creature inherits is one string of bits: its cells, their connections, and properties of
-  the whole creature.
-- Mutation makes random changes to this string. There are no rules about what may change, unlike today,
-  where a mutation adds, removes or replaces exactly one cell.
-
-**Suggestions**
-- Every possible string gives a valid creature. Whatever makes no sense is skipped when reading it, so no
-  mutation has to be checked or rejected.
-- Besides flipping bits, pieces can be copied, lost or inserted. Copied pieces give evolution spare
-  material to change without breaking what works.
-- The DNA is read only once, at birth. The length of the string then costs nothing while the creature lives.
-
-## 2. Reproduction by division
-
-- A creature divides when the reserves of its cells reach a threshold. The threshold is in its DNA, so
-  when to reproduce evolves too.
-- Dividing costs energy.
-- Dividing copies the DNA, and that is when mutations happen.
-
-**Suggestion:** the energy that dividing costs dissolves in the water, like upkeep does.
+Built, see *DNA* and *Life cycle* in [MECHANICS.md](MECHANICS.md).
 
 ## 3. Shell and fat cells
 
@@ -102,7 +83,8 @@ spread over the body.
 - Any two cells can be connected, not only neighbours.
 - What a cell takes as input, what it puts out, and what a negative value means to it is decided for each
   type of cell separately.
-- A cell that nothing is connected to follows a default behaviour.
+- A cell that nothing is connected to follows a default behaviour. The DNA sets it once per type of cell, as
+  a trait. The first one exists: how hard thrusters push.
 - Connections are part of the DNA: they are inherited and mutate.
 
 | Cell | Input | Output |
@@ -155,12 +137,12 @@ Possible uses nobody has to program: holding prey, riding along, anchoring in th
 
 ## Open questions
 
-1. **Where is the default behaviour set?** Either each cell has its own, or the DNA sets one for all cells
-   of a type. Suggestion: one per type. It is shorter, and a single cell can still differ by connecting it.
-2. **What exactly happens to the body when it divides?** Either the parent builds a complete copy and both
-   share the energy, or the body really splits in half and both halves grow back what is missing.
-   Suggestion: start with the copy. Splitting needs regrowth from step 5.
-3. **Does each cell have its own reserve?** Today the whole creature shares one. Separate reserves would
-   have to flow between cells, which costs speed. Suggestion: keep one shared reserve.
-4. **Can an eye tell its own kind from others?** Suggestion: not at first.
-5. **What can grab cells hold besides creatures?** Food exists already. Rocks or the sea floor would be new.
+1. **Can an eye tell its own kind from others?** Suggestion: not at first.
+2. **What can grab cells hold besides creatures?** Food exists already. Rocks or the sea floor would be new.
+
+## Decided
+
+- Default behaviour is set in the DNA, once per type of cell.
+- Dividing makes a complete second body, and both share the energy. Really splitting the body needs regrowth
+  (step 5) and can be looked at again then.
+- The whole creature shares one reserve.

@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "dna.h"
+
 // The world is a vertical slice of an ocean: y = 0 is the surface, y = height the floor. Left and
 // right are connected. The size is chosen at reset.
 #define WORLD_MIN 64
@@ -24,7 +26,6 @@
 #define MAX_CHUNKS ((MAX_CREATURES + CHUNK - 1) / CHUNK + (MAX_FOOD + CHUNK - 1) / CHUNK)
 #define MAX_STRIPES ((WORLD_MAX_H / TILE + STRIPE_ROWS - 1) / STRIPE_ROWS)
 
-#define MAX_BODY_CELLS 32
 #define MAX_CREATURES 100000
 #define MAX_FOOD 200000
 #define MAX_CELLS (MAX_CREATURES * MAX_BODY_CELLS)
@@ -41,8 +42,6 @@ typedef int32_t Energy;
 #define ENERGY(v) ((Energy)((v) * ENERGY_ONE))
 static inline float energy_value(Energy e) { return (float)e / ENERGY_ONE; }
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_TYPE_COUNT } CellType;
-
 typedef struct {
     const char *name;
     float mass;
@@ -54,18 +53,7 @@ typedef struct {
 
 extern const CellDef CELL_DEFS[CELL_TYPE_COUNT];
 
-typedef struct {
-    int8_t x, y;   // position on the body's own lattice
-    uint8_t type;  // CellType
-    uint8_t dir;   // 0..3 quarter turns, used by directional cells
-} Gene;
-
-typedef struct {
-    int count;
-    Gene cells[MAX_BODY_CELLS];
-} Genome;
-
-// Everything a step needs for each creature. Genomes are stored separately.
+// Everything a step needs for each creature. DNA and body plans are stored separately.
 typedef struct {
     float x, y, angle;
     float co, si;  // cos/sin of angle, kept in sync by the integrator
@@ -76,7 +64,9 @@ typedef struct {
     float com_x, com_y;  // centre of mass in lattice coordinates
     float radius;
 
-    Energy energy, max_energy, birth_energy;
+    Energy energy, max_energy;
+    Energy divide_at;  // divides when it has this much
+    float push;        // how hard its thrusters push, 0 to 1
     float upkeep;
     float age, max_age;
 
@@ -95,7 +85,7 @@ typedef struct {
     float flow;           // speed of the water above a vent
     float vent_x[VENTS];
     float upkeep;         // upkeep multiplier
-    float mutation_rate;  // chance that a child differs from its parent
+    float mutation_rate;  // random changes to the DNA per division, on average
 } Params;
 
 typedef struct {
@@ -114,10 +104,11 @@ typedef struct {
 
     int creature_count;
     Body *bodies;
-    Genome *genomes;
-    Genome *eggs;             // already mutated child, waiting for energy and space
+    BodyPlan *plans;
+    Dna *dna;
     Body *spare_bodies;       // targets when creatures are reordered
-    Genome *spare_genomes, *spare_eggs;
+    BodyPlan *spare_plans;
+    Dna *spare_dna;
     int order[MAX_CREATURES];
     uint8_t event[MAX_CREATURES];  // what happened to a creature in this step
 
@@ -156,7 +147,7 @@ typedef struct {
     int leaf_only, mouth_only, mixed, neither;  // by how they gain energy
     int movers;
     int max_generation;
-    float avg_cells;
+    float avg_cells, avg_dna;  // cells and bits per creature
     double energy_living, energy_food, energy_water;  // the sum never changes
 } SimStats;
 
@@ -200,7 +191,7 @@ static inline void water_velocity(const Sim *s, float x, float y, float *vx, flo
 }
 
 // Not wrapped: may lie slightly outside when the body is at the edge
-static inline void body_cell_position(const Body *b, const Gene *g, float *x, float *y) {
+static inline void body_cell_position(const Body *b, const BodyCell *g, float *x, float *y) {
     float lx = g->x - b->com_x, ly = g->y - b->com_y;
     *x = b->x + lx * b->co - ly * b->si;
     *y = b->y + lx * b->si + ly * b->co;

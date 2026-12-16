@@ -30,7 +30,9 @@ typedef struct {
     Sim *sim;
     Camera2D camera;
     bool paused;
-    float speed;  // 1 = real time
+    bool turbo;         // as fast as possible, ignores speed
+    float speed;        // 1 = real time
+    float real_speed;   // what it reaches, smoothed
     float pending_steps;
 
     WorldSetup setup;  // of the running world
@@ -43,7 +45,7 @@ typedef struct {
     bool edit_fresh;  // the first key replaces the old number
 
     uint32_t selected_id;
-    int selected_part;    // index into the genome of the selected creature
+    int selected_part;    // index into the body plan of the selected creature
     Rectangle inspector;  // area it covers, empty when closed
     SimStats stats;  // refreshed a few times per second, not every frame
     double next_stats;
@@ -111,7 +113,7 @@ static void pick_creature(App *app, Vector2 p) {
         if (fabsf(px) > b->radius + 2 || fabsf(py) > b->radius + 2) continue;
         for (int k = 0; k < b->cell_count; k++) {
             float x, y;
-            body_cell_position(b, &s->genomes[i].cells[k], &x, &y);
+            body_cell_position(b, &s->plans[i].cells[k], &x, &y);
             float dx = x - b->x - px, dy = y - b->y - py;
             float d = dx * dx + dy * dy;
             if (d < best) {
@@ -163,11 +165,17 @@ static bool mouse_over_ui(const App *app) {
     return mouse.x < PANEL_W || CheckCollisionPointRec(mouse, app->inspector);
 }
 
+static void toggle_turbo(App *app) {
+    app->turbo = !app->turbo;
+    if (app->turbo) app->paused = false;
+}
+
 static void handle_input(App *app) {
     if (IsWindowResized()) fit_camera(app);
     if (app->setup_open) return;
     if (!app->editing) {
         if (IsKeyPressed(KEY_SPACE)) app->paused = !app->paused;
+        if (IsKeyPressed(KEY_T)) toggle_turbo(app);
         if (IsKeyPressed(KEY_R)) open_setup(app);
         if (IsKeyPressed(KEY_F)) fit_camera(app);
     }
@@ -207,13 +215,15 @@ static void advance(App *app) {
     app->pending_steps += app->speed * fminf(GetFrameTime(), 0.05f) / SIM_DT;
     int steps = (int)app->pending_steps, done = 0;
     app->pending_steps -= steps;
-    // Stay responsive when the world is too busy for the chosen speed
+    // The time limit keeps the window responsive, in turbo or when the world is too busy for the chosen
+    // speed. With much longer frames, quick clicks would get lost.
     double start = GetTime();
-    while (done < steps && GetTime() - start < 0.030) {
+    while ((app->turbo || done < steps) && GetTime() - start < 0.030) {
         step_once(app);
         done++;
     }
     if (done) app->step_ms += 0.05f * ((float)((GetTime() - start) * 1000.0 / done) - app->step_ms);
+    if (GetFrameTime() > 0) app->real_speed += 0.05f * (done * SIM_DT / GetFrameTime() - app->real_speed);
 }
 
 // --- Drawing --------------------------------------------------------------
@@ -331,7 +341,7 @@ static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
         // Creatures darken as they run out of energy
         float life = 0.45f + 0.55f * fminf(1.0f, energy_value(b->energy) / (3.0f * b->cell_count));
         for (int k = 0; k < b->cell_count; k++) {
-            const Gene *g = &s->genomes[i].cells[k];
+            const BodyCell *g = &s->plans[i].cells[k];
             const CellDef *d = &CELL_DEFS[g->type];
             float x, y;
             body_cell_position(b, g, &x, &y);
@@ -354,7 +364,7 @@ static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
         float w = fmaxf(0.25f, 2.0f / app->camera.zoom);
         DrawRing((Vector2){b->x + ox, b->y}, b->radius + 0.5f, b->radius + 0.5f + w, 0, 360, 48, RAYWHITE);
         float x, y;
-        body_cell_position(b, &s->genomes[sel].cells[app->selected_part], &x, &y);
+        body_cell_position(b, &s->plans[sel].cells[app->selected_part], &x, &y);
         DrawRectanglePro((Rectangle){x + ox, y, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
     }
 }
@@ -489,17 +499,22 @@ static void draw_panel(App *app) {
     DrawRectangle(0, 0, PANEL_W, GetScreenHeight(), (Color){26, 31, 40, 255});
 
     float y = 16;
-    if (GuiButton((Rectangle){16, y, 74, 26}, app->paused ? "Play" : "Pause")) app->paused = !app->paused;
-    if (GuiButton((Rectangle){98, y, 74, 26}, "Restart...")) open_setup(app);
-    if (GuiButton((Rectangle){180, y, 74, 26}, "+200 random")) sim_spawn_random(s, 200);
+    if (GuiButton((Rectangle){16, y, 48, 26}, app->paused ? "Play" : "Pause")) app->paused = !app->paused;
+    bool turbo = app->turbo;
+    GuiToggle((Rectangle){68, y, 48, 26}, "Turbo", &turbo);
+    if (turbo != app->turbo) toggle_turbo(app);
+    if (GuiButton((Rectangle){120, y, 60, 26}, "Restart...")) open_setup(app);
+    if (GuiButton((Rectangle){184, y, 70, 26}, "+200 random")) sim_spawn_random(s, 200);
     y += 40;
 
+    float speed = app->speed;
     slider_row(app, 16, &y, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
+    if (app->speed != speed) app->turbo = false;  // choosing a speed ends turbo
     slider_row(app, 16, &y, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
     slider_row(app, 16, &y, "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
     slider_row(app, 16, &y, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
     slider_row(app, 16, &y, "Upkeep", &s->params.upkeep, 0.2f, 3.0f, "%.2f");
-    slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 1.0f, "%.2f");
+    slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 4.0f, "%.2f");
     y += 10;
 
     text_row(&y, "Time", TextFormat("%d s", (int)s->time));
@@ -509,12 +524,14 @@ static void draw_panel(App *app) {
     text_row(&y, "  live on both", TextFormat("%d", st->mixed));
     text_row(&y, "With thruster", TextFormat("%d", st->movers));
     text_row(&y, "Average size", TextFormat("%.1f cells", st->avg_cells));
+    text_row(&y, "Average DNA", TextFormat("%.0f bits", st->avg_dna));
     text_row(&y, "Newest generation", TextFormat("%d", st->max_generation));
     text_row(&y, "Food pieces", TextFormat("%d", st->food));
     double total = st->energy_living + st->energy_food + st->energy_water;
     text_row(&y, "Energy total", TextFormat("%.0f", total));
     text_row(&y, "  living / food / water", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total,
                                                   100 * st->energy_food / total, 100 * st->energy_water / total));
+    text_row(&y, "Running at", app->paused ? "paused" : TextFormat("%.1f x real time", app->real_speed));
     text_row(&y, "Performance", TextFormat("%d fps, %.2f ms/step", GetFPS(), app->step_ms));
     y += 8;
 
@@ -530,7 +547,7 @@ static void draw_panel(App *app) {
 
     DrawText("Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
     DrawText("Wheel zoom, right-drag pan, F fit", 16, GetScreenHeight() - 36, 10, DIM_TEXT);
-    DrawText("Space pause, R restart", 16, GetScreenHeight() - 20, 10, DIM_TEXT);
+    DrawText("Space pause, T turbo, R restart", 16, GetScreenHeight() - 20, 10, DIM_TEXT);
 }
 
 // --- Inspector ------------------------------------------------------------
@@ -562,7 +579,7 @@ static void info_row(float x, float *y, const char *label, const char *value) {
     *y += 16;
 }
 
-static int open_sides(const Genome *g, int part) {
+static int open_sides(const BodyPlan *g, int part) {
     int open = 4;
     for (int i = 0; i < g->count; i++)
         if (abs(g->cells[i].x - g->cells[part].x) + abs(g->cells[i].y - g->cells[part].y) == 1) open--;
@@ -570,7 +587,7 @@ static int open_sides(const Genome *g, int part) {
 }
 
 // The whole body, not rotated. Clicking a part selects it.
-static void draw_body(App *app, const Genome *g, Rectangle area) {
+static void draw_body(App *app, const BodyPlan *g, Rectangle area) {
     int x0 = g->cells[0].x, x1 = x0, y0 = g->cells[0].y, y1 = y0;
     for (int i = 1; i < g->count; i++) {
         if (g->cells[i].x < x0) x0 = g->cells[i].x;
@@ -599,8 +616,8 @@ static void draw_body(App *app, const Genome *g, Rectangle area) {
 static void draw_part_details(const App *app, int creature, float x, float *y) {
     static const char *DIRECTIONS[4] = {"right", "down", "left", "up"};
     const Sim *s = app->sim;
-    const Genome *g = &s->genomes[creature];
-    const Gene *part = &g->cells[app->selected_part];
+    const BodyPlan *g = &s->plans[creature];
+    const BodyCell *part = &g->cells[app->selected_part];
     const CellDef *def = &CELL_DEFS[part->type];
 
     DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
@@ -614,7 +631,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     } else if (part->type == CELL_MOUTH) {
         info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
     } else if (part->type == CELL_THRUSTER) {
-        info_row(x, y, "Pushes", TextFormat("%s, as drawn above", DIRECTIONS[part->dir]));
+        info_row(x, y, "Pushes", TextFormat("%s, at %.0f %%", DIRECTIONS[part->dir], 100 * s->bodies[creature].push));
     }
 }
 
@@ -626,7 +643,7 @@ static void draw_inspector(App *app) {
         return;
     }
     const Body *b = &s->bodies[sel];
-    const Genome *g = &s->genomes[sel];
+    const BodyPlan *g = &s->plans[sel];
     // The height depends on the content, so the background uses the one from the last frame
     Rectangle box = {(float)(GetScreenWidth() - INSPECTOR_W - 12), 12, INSPECTOR_W, app->inspector.height};
     float x = box.x + 16, y = box.y + 14;
@@ -639,8 +656,9 @@ static void draw_inspector(App *app) {
     y += 32;
     info_row(x, &y, "Generation", TextFormat("%d", b->generation));
     info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
-    info_row(x, &y, "Reproduces at", TextFormat("%.1f", energy_value(b->birth_energy)));
+    info_row(x, &y, "Divides at", TextFormat("%.1f energy", energy_value(b->divide_at)));
     info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", b->upkeep * s->params.upkeep));
+    info_row(x, &y, "DNA", TextFormat("%d bits", s->dna[sel].length));
     info_row(x, &y, "Age", TextFormat("%.0f of %.0f s", b->age, b->max_age));
     y += 6;
 
