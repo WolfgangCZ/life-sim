@@ -2,17 +2,22 @@
 #ifndef DNA_H
 #define DNA_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define MAX_BODY_CELLS 32
+#define MAX_WIRES 32
 #define MAX_DNA_BITS 1024
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_TYPE_COUNT } CellType;
+
+// What a neuron does with its inputs
+typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
 
 // Properties of the whole creature, each from 0 to 1
 typedef enum {
     TRAIT_DIVIDE_AT,  // how full the reserve must be to divide
-    TRAIT_PUSH,       // how hard thrusters push while nothing controls them
+    TRAIT_PUSH,       // how hard thrusters push that nothing is connected to
     TRAIT_COUNT
 } Trait;
 
@@ -23,9 +28,16 @@ typedef struct {
 
 typedef struct {
     int8_t x, y;   // position on the body's own lattice
-    uint8_t type;  // CellType
-    uint8_t dir;   // 0..3 quarter turns, used by directional cells
+    uint8_t type;     // CellType
+    uint8_t setting;  // thruster: direction in quarter turns; neuron: NeuronFunction
 } BodyCell;
+
+// Carries the output of one cell to the input of another, or of the same
+typedef struct {
+    uint8_t from, to;  // indices of cells
+    int16_t weight;    // in 1 / WEIGHT_ONE; the sizes of all weights into one cell add up to 1
+} Wire;
+#define WEIGHT_ONE 32767
 
 // What the DNA says, worked out once at birth
 typedef struct {
@@ -34,11 +46,21 @@ typedef struct {
     float traits[TRAIT_COUNT];
 } BodyPlan;
 
+typedef struct {
+    int count;
+    uint32_t connected;  // bit k: something is connected to the input of cell k
+    Wire wires[MAX_WIRES];
+} Wiring;
+
 static const int DX[4] = {1, 0, -1, 0};
 static const int DY[4] = {0, 1, 0, -1};
 
+// Only these can be the end of a wire
+static inline bool takes_input(int type) { return type == CELL_THRUSTER || type == CELL_NEURON; }
+
 Dna dna_random(uint64_t *rng, int length);
 void dna_mutate(uint64_t *rng, Dna *dna);  // one random change
-BodyPlan dna_read(const Dna *dna);         // any DNA can be read, but it may describe no cells at all
+// Any DNA can be read, but it may describe no cells at all
+void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
 
 #endif

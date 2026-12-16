@@ -16,12 +16,16 @@
 #define BACK_BITS 3   // how many cells back
 #define SIDE_BITS 2   // on which side; if it is taken, the cell moves on in that direction
 #define TYPE_BITS 4   // CellType
-#define DIR_BITS 2
+#define SETTING_BITS 3
 // A trait gene. If a trait is set several times, the last one counts.
 #define TRAIT_BITS 2
 #define VALUE_BITS 6
+// A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
+#define END_BITS 5
+#define WEIGHT_BITS 5
 
-typedef enum { GENE_CELL, GENE_TRAIT, GENE_KIND_COUNT } GeneKind;
+// The remaining value of KIND_BITS also means a cell
+typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
 
 static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f};
 
@@ -97,7 +101,8 @@ static bool occupied(const BodyPlan *p, int x, int y) {
 
 static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
-    int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, dir = take(d, at, DIR_BITS);
+    int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
+    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : 4;
     if (p->count >= MAX_BODY_CELLS) return;
     int x = 0, y = 0;
     if (p->count > 0) {
@@ -110,24 +115,46 @@ static void read_cell(const Dna *d, int *at, BodyPlan *p) {
         }
         if (abs(x) > MAX_OFFSET || abs(y) > MAX_OFFSET) return;
     }
-    p->cells[p->count++] = (BodyCell){(int8_t)x, (int8_t)y, (uint8_t)type, (uint8_t)dir};
+    p->cells[p->count++] = (BodyCell){(int8_t)x, (int8_t)y, (uint8_t)type, (uint8_t)setting};
 }
 
-BodyPlan dna_read(const Dna *d) {
-    BodyPlan p = {0};
-    for (int t = 0; t < TRAIT_COUNT; t++) p.traits[t] = TRAIT_DEFAULTS[t];
+static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
+    int from = take(d, at, END_BITS), to = take(d, at, END_BITS);
+    int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
+    if (p->count == 0 || w->count >= MAX_WIRES) return;
+    from = p->count - 1 - from % p->count;
+    to = p->count - 1 - to % p->count;
+    if (!takes_input(p->cells[to].type)) return;
+    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight};
+    w->connected |= 1u << to;
+}
+
+// Scales the weights so that the sizes of all that end in the same cell add up to 1
+static void balance_weights(Wiring *w) {
+    int sum[MAX_BODY_CELLS] = {0};
+    for (int i = 0; i < w->count; i++) sum[w->wires[i].to] += abs(w->wires[i].weight);
+    for (int i = 0; i < w->count; i++)
+        w->wires[i].weight = (int16_t)(w->wires[i].weight * WEIGHT_ONE / sum[w->wires[i].to]);
+}
+
+void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
+    *plan = (BodyPlan){0};
+    *wiring = (Wiring){0};
+    for (int t = 0; t < TRAIT_COUNT; t++) plan->traits[t] = TRAIT_DEFAULTS[t];
     for (int at = 0; at + MARKER_BITS <= d->length;) {
         if (get_bits(d, at, MARKER_BITS) != MARKER) {
             at++;
             continue;
         }
         at += MARKER_BITS;
-        if (take(d, &at, KIND_BITS) % GENE_KIND_COUNT == GENE_CELL) {
-            read_cell(d, &at, &p);
-        } else {
-            int trait = take(d, &at, TRAIT_BITS) % TRAIT_COUNT;
-            p.traits[trait] = (float)take(d, &at, VALUE_BITS) / ((1 << VALUE_BITS) - 1);
+        switch (take(d, &at, KIND_BITS) % GENE_KIND_COUNT) {
+            case GENE_CELL: read_cell(d, &at, plan); break;
+            case GENE_WIRE: read_wire(d, &at, plan, wiring); break;
+            default: {
+                int trait = take(d, &at, TRAIT_BITS) % TRAIT_COUNT;
+                plan->traits[trait] = (float)take(d, &at, VALUE_BITS) / ((1 << VALUE_BITS) - 1);
+            }
         }
     }
-    return p;
+    balance_weights(wiring);
 }

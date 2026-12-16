@@ -50,6 +50,7 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 ## Adding a cell type
 
 Extend `CellType` in `dna.h`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
-and describe it in `docs/MECHANICS.md`.
+and describe it in `docs/MECHANICS.md`. A cell that accepts connections also goes into `takes_input` in `dna.h`;
+what it puts out is written to `signal[k]`, only if the creature is `wired`.
 
 A new property of the whole creature is a `Trait` in `dna.h` with a default in `dna.c`.

@@ -18,9 +18,11 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_LEAF]     = {"Leaf",     1.0f, 4.0f, 0.06f,  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
     [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 235, 160,  60,
-        "Eats food it touches. Useless if other cells are in the way."},
-    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.15f,  90, 190, 250,
-        "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin."},
+        "Takes in food it touches and digests it bit by bit. When full, it cannot eat. Useless if other cells are in the way."},
+    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.06f,  90, 190, 250,
+        "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
+    [CELL_NEURON]   = {"Neuron",   1.0f, 4.0f, 0.06f, 200, 120, 235,
+        "Combines the signals it receives with its function and passes on the result."},
 };
 
 // --- Tuning: life ---------------------------------------------------------
@@ -29,8 +31,11 @@ static const float WATER_SPREAD = 0.1f;      // share of a difference between ti
 static const float LEAF_RATE = 0.012f;       // share of the tile's energy a leaf takes per second in light 1
 static const float ENERGY_PER_CELL = 10.0f;  // storage capacity
 static const float DIVIDE_COST = 1.0f;       // energy per cell of the new body that dividing uses up
-static const float FOOD_HALF_LIFE = 120.0f;  // seconds
 static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
+static const float PUSH_UPKEEP = 0.09f;       // energy per second of a thruster at full power, on top of the cell's own
+static const float WIRE_UPKEEP = 0.01f;       // energy per second and wire
+static const float DIGEST_RATE = 1.0f;        // energy a mouth digests per second
+static const float DIGEST_COST = 0.1f;        // share of it that digesting uses up
 #define SLOW_UPDATE_STEPS 15                 // interval of food decay and water spreading
 #define WATER_STEPS 5                        // interval of moving the dissolved energy
 #define DIVIDE_STEPS 10                      // interval at which a creature that is ready tries to divide
@@ -52,6 +57,7 @@ static const float STIFFNESS = 120.0f; // contact spring
 static const float DAMPING = 3.0f;     // contact energy loss, stops bouncing
 static const float FRICTION = 1.5f;    // resists cells sliding along each other
 static const float FOOD_MASS = 0.25f;  // a cell has 1
+static const float FOOD_SINK = 1.0f;   // speed at which food falls through still water
 #define FOOD_REACH (0.5f + FOOD_RADIUS)  // a cell and food touch below this distance
 #define EATEN INT32_MIN                  // owner of food that is gone but not cleaned up yet
 
@@ -110,7 +116,7 @@ static Energy build_cost(const BodyPlan *g) {
     return cost;
 }
 
-static Body body_make(uint64_t *rng, const BodyPlan *g, float x, float y, Energy energy, int generation) {
+static Body body_make(uint64_t *rng, const BodyPlan *g, int wires, float x, float y, Energy energy, int generation) {
     Body b = {0};
     b.x = x;
     b.y = y;
@@ -141,17 +147,22 @@ static Body body_make(uint64_t *rng, const BodyPlan *g, float x, float y, Energy
         inertia += CELL_DEFS[g->cells[i].type].mass * (r2 + 1.0f / 6.0f);
         b.radius = fmaxf(b.radius, sqrtf(r2) + 0.71f);
     }
+    b.upkeep += WIRE_UPKEEP * wires;
+    b.wired = wires > 0;
     b.inv_mass = 1.0f / mass;
     b.inv_inertia = 1.0f / inertia;
     return b;
 }
 
-static void creature_add(Sim *s, const Body *b, const BodyPlan *g, const Dna *dna) {
+static void creature_add(Sim *s, const Creature *c) {
     int i = s->creature_count++;
-    s->bodies[i] = *b;
+    s->bodies[i] = c->body;
     s->bodies[i].id = ++s->next_id;
-    s->plans[i] = *g;
-    s->dna[i] = *dna;
+    s->plans[i] = c->plan;
+    s->wirings[i] = c->wiring;
+    s->dna[i] = c->dna;
+    s->signals[i] = (Signals){0};
+    s->contents[i] = (Contents){0};
 }
 
 static void creature_remove(Sim *s, int i) {
@@ -160,6 +171,9 @@ static void creature_remove(Sim *s, int i) {
     s->bodies[i] = s->bodies[last];
     s->plans[i] = s->plans[last];
     s->dna[i] = s->dna[last];
+    s->wirings[i] = s->wirings[last];
+    s->signals[i] = s->signals[last];
+    s->contents[i] = s->contents[last];
 }
 
 static void food_drop(Sim *s, float x, float y, Energy energy) {
@@ -182,7 +196,7 @@ static void creature_decompose(Sim *s, int i) {
         rest -= share;
         float x, y;
         body_cell_position(b, g, &x, &y);
-        food_drop(s, x, y, ENERGY(CELL_DEFS[g->type].build_cost) + share);
+        food_drop(s, x, y, ENERGY(CELL_DEFS[g->type].build_cost) + share + s->contents[i].of[k]);
     }
 }
 
@@ -207,35 +221,34 @@ static bool space_is_free(const Sim *s, const Body *b, const BodyPlan *g) {
 // Returns false if it would not work: no cells, too expensive, or no space. The next try makes
 // other changes. Gives the same result when called again in the same step: first to test in
 // parallel, then to carry it out.
-static bool divide(const Sim *s, int i, Body *child, BodyPlan *plan, Dna *dna) {
+static bool divide(const Sim *s, int i, Creature *child) {
     const Body *p = &s->bodies[i];
     uint64_t rng = creature_rng(s, p) + 1;
-    *dna = s->dna[i];
-    for (int changes = (int)(s->params.mutation_rate + rnd(&rng)); changes > 0; changes--) dna_mutate(&rng, dna);
-    *plan = dna_read(dna);
-    if (plan->count == 0) return false;
-    Energy left = p->energy - build_cost(plan) - ENERGY(DIVIDE_COST) * plan->count;
+    child->dna = s->dna[i];
+    for (int changes = (int)(s->params.mutation_rate + rnd(&rng)); changes > 0; changes--) dna_mutate(&rng, &child->dna);
+    dna_read(&child->dna, &child->plan, &child->wiring);
+    if (child->plan.count == 0) return false;
+    Energy left = p->energy - build_cost(&child->plan) - ENERGY(DIVIDE_COST) * child->plan.count;
     if (left <= 0) return false;
 
-    *child = body_make(&rng, plan, p->x, p->y, 0, p->generation + 1);
-    child->energy = mini(left / 2, child->max_energy);
+    child->body = body_make(&rng, &child->plan, child->wiring.count, p->x, p->y, 0, p->generation + 1);
+    Body *b = &child->body;
+    b->energy = mini(left / 2, b->max_energy);
     float a = rnd(&rng) * TAU;
-    float dist = p->radius + child->radius + rnd_range(&rng, 0.2f, 3.0f);
-    child->x = wrap_position(child->x + cosf(a) * dist, s->width);
-    child->y += sinf(a) * dist;
-    return space_is_free(s, child, plan);
+    float dist = p->radius + b->radius + rnd_range(&rng, 0.2f, 3.0f);
+    b->x = wrap_position(b->x + cosf(a) * dist, s->width);
+    b->y += sinf(a) * dist;
+    return space_is_free(s, b, &child->plan);
 }
 
 static void carry_out_division(Sim *s, int i) {
-    Body child;
-    BodyPlan plan;
-    Dna dna;
-    if (s->creature_count >= MAX_CREATURES || !divide(s, i, &child, &plan, &dna)) return;
+    Creature child;
+    if (s->creature_count >= MAX_CREATURES || !divide(s, i, &child)) return;
     Body *p = &s->bodies[i];
-    Energy used = ENERGY(DIVIDE_COST) * plan.count;
-    p->energy -= build_cost(&plan) + used + child.energy;
+    Energy used = ENERGY(DIVIDE_COST) * child.plan.count;
+    p->energy -= build_cost(&child.plan) + used + child.body.energy;
     s->water[water_at(s, p->x, p->y)] += used;
-    creature_add(s, &child, &plan, &dna);
+    creature_add(s, &child);
     s->births++;
 }
 
@@ -371,6 +384,9 @@ static void copy_reordered(void *context, int begin, int end) {
         s->spare_bodies[i] = s->bodies[from];
         s->spare_plans[i] = s->plans[from];
         s->spare_dna[i] = s->dna[from];
+        s->spare_wirings[i] = s->wirings[from];
+        s->spare_signals[i] = s->signals[from];
+        s->spare_contents[i] = s->contents[from];
     }
 }
 
@@ -386,12 +402,21 @@ static void reorder_creatures(Sim *s) {
     Body *bodies = s->bodies;
     BodyPlan *plans = s->plans;
     Dna *dna = s->dna;
+    Wiring *wirings = s->wirings;
+    Signals *signals = s->signals;
+    Contents *contents = s->contents;
     s->bodies = s->spare_bodies;
     s->plans = s->spare_plans;
     s->dna = s->spare_dna;
+    s->wirings = s->spare_wirings;
+    s->signals = s->spare_signals;
+    s->contents = s->spare_contents;
     s->spare_bodies = bodies;
     s->spare_plans = plans;
     s->spare_dna = dna;
+    s->spare_wirings = wirings;
+    s->spare_signals = signals;
+    s->spare_contents = contents;
 }
 
 // --- Physics --------------------------------------------------------------
@@ -488,8 +513,10 @@ static void touch_neighbours(Sim *s, int creature, float x, float y, bool bites)
     }
 }
 
-// Force of all touching cells on a piece of food. Pieces of food do not touch each other.
-static void push_food(const Sim *s, const Food *f, float *fx, float *fy) {
+// Force of everything that touches a piece of food. Contacts between two pieces are weaker, like their
+// mass. Being solid to each other also limits how many fit in a tile, which keeps this fast.
+static void push_food(const Sim *s, int food, float *fx, float *fy) {
+    const Food *f = &s->food[food];
     Range ranges[9];
     int n = nearby(s, f->x, f->y, ranges);
     *fx = *fy = 0;
@@ -497,32 +524,46 @@ static void push_food(const Sim *s, const Food *f, float *fx, float *fy) {
         for (int j = ranges[r].from; j < ranges[r].to; j++) {
             float dx = s->sorted_x[j] - f->x + ranges[r].shift_x, dy = s->sorted_y[j] - f->y;
             float d2 = dx * dx + dy * dy;
-            if (d2 >= FOOD_REACH * FOOD_REACH || s->sorted_owner[j] < 0 || d2 < 1e-8f) continue;
-            const Body *b = &s->bodies[s->sorted_owner[j]];
-            float to_contact = 0.5f / FOOD_REACH;
-            float rx = wrap_delta(s->sorted_x[j] - dx * to_contact - b->x, s->width);
-            float ry = s->sorted_y[j] - dy * to_contact - b->y;
-            float x, y;
-            contact_force(dx, dy, d2, FOOD_REACH, (b->vx - b->spin * ry) - f->vx, (b->vy + b->spin * rx) - f->vy, &x, &y);
-            *fx += x;
-            *fy += y;
+            int other = s->sorted_owner[j];
+            if (d2 >= FOOD_REACH * FOOD_REACH || d2 < 1e-8f || other == EATEN) continue;
+            float x, y, part = 1;
+            if (other < 0) {
+                const Food *o = &s->food[~other];
+                if (d2 >= 4 * FOOD_RADIUS * FOOD_RADIUS) continue;
+                contact_force(dx, dy, d2, 2 * FOOD_RADIUS, o->vx - f->vx, o->vy - f->vy, &x, &y);
+                part = FOOD_MASS;
+            } else {
+                const Body *b = &s->bodies[other];
+                float to_contact = 0.5f / FOOD_REACH;
+                float rx = wrap_delta(s->sorted_x[j] - dx * to_contact - b->x, s->width);
+                float ry = s->sorted_y[j] - dy * to_contact - b->y;
+                contact_force(dx, dy, d2, FOOD_REACH, (b->vx - b->spin * ry) - f->vx, (b->vy + b->spin * rx) - f->vy, &x, &y);
+            }
+            *fx += x * part;
+            *fy += y * part;
         }
 }
 
 // Runs when creatures are done looking at food, but before they move themselves
+static void push_food_chunk(void *context, int begin, int end) {
+    Sim *s = context;
+    for (int i = begin; i < end; i++)
+        if (s->food[i].energy > 0) push_food(s, i, &s->food[i].fx, &s->food[i].fy);
+}
+
 static void move_food_chunk(void *context, int begin, int end) {
     Sim *s = context;
     for (int i = begin; i < end; i++) {
         Food *f = &s->food[i];
         if (f->energy == 0) continue;
-        float fx, fy;
-        push_food(s, f, &fx, &fy);
         float wx, wy;
         water_velocity(s, f->x, f->y, &wx, &wy);
-        f->vx += (fx / FOOD_MASS + (wx - f->vx) * DRAG) * SIM_DT;
-        f->vy += (fy / FOOD_MASS + (wy - f->vy) * DRAG) * SIM_DT;
+        f->vx += (f->fx / FOOD_MASS + (wx - f->vx) * DRAG) * SIM_DT;
+        f->vy += (f->fy / FOOD_MASS + (wy + FOOD_SINK - f->vy) * DRAG) * SIM_DT;
         f->x = wrap_position(f->x + f->vx * SIM_DT, s->width);
-        f->y = clampf(f->y + f->vy * SIM_DT, FOOD_RADIUS, s->height - FOOD_RADIUS);
+        float y = f->y + f->vy * SIM_DT;
+        f->y = clampf(y, FOOD_RADIUS, s->height - FOOD_RADIUS);
+        if (f->y != y) f->vy = 0;  // the surface and the floor stop it
     }
 }
 
@@ -545,11 +586,46 @@ static void integrate(const Sim *s, Body *b) {
     b->si = sinf(b->angle);
 }
 
+// --- Signals --------------------------------------------------------------
+typedef struct {
+    float sum[MAX_BODY_CELLS];    // of everything that arrives at a cell, weighted
+    float first[MAX_BODY_CELLS];  // the part from its first wire
+} Inputs;
+
+// Reads only the outputs of the last step, so a signal takes one step per wire, loops are
+// harmless, and the order of the cells does not matter.
+static void gather_inputs(const Wiring *wiring, const Signals *signals, Inputs *in) {
+    memset(in, 0, sizeof *in);
+    uint32_t seen = 0;
+    for (int i = 0; i < wiring->count; i++) {
+        Wire w = wiring->wires[i];
+        float value = signals->of[w.from] * (float)w.weight / WEIGHT_ONE;
+        in->sum[w.to] += value;
+        if (!(seen >> w.to & 1)) in->first[w.to] = value;
+        seen |= 1u << w.to;
+    }
+}
+
+static float neuron_output(int function, float sum, float first) {
+    float result = sum;
+    switch (function) {
+        case NEURON_RELU: result = fmaxf(0, sum); break;
+        case NEURON_COS: result = cosf(sum * TAU / 2); break;
+        case NEURON_TAN: result = tanf(sum * TAU / 4); break;
+        case NEURON_DIVIDE: {  // the first input by all others together
+            float rest = sum - first;
+            result = fabsf(rest) > 1e-6f ? first / rest : 0;
+            break;
+        }
+        default: break;
+    }
+    return clampf(result, -1, 1);
+}
+
 // --- Cell behaviour -------------------------------------------------------
 // Several mouths may touch the same food. All of them claim it first, then the closest one
 // eats it. Uses the grid, which still has the positions from the start of the step.
-static void eat_claimed_food(Sim *s, int creature, float x, float y) {
-    Body *b = &s->bodies[creature];
+static void eat_claimed_food(Sim *s, int creature, float x, float y, Energy *content) {
     Range ranges[9];
     int n = nearby(s, x, y, ranges);
     for (int r = 0; r < n; r++)
@@ -558,9 +634,9 @@ static void eat_claimed_food(Sim *s, int creature, float x, float y) {
             int i = ~s->sorted_owner[j];
             uint64_t claim = s->food_claim[i];
             if (claim == NO_CLAIM || (uint32_t)claim != (uint32_t)creature) continue;
-            Energy bite = mini(b->max_energy - b->energy, s->food[i].energy);
+            Energy bite = mini(ENERGY(MOUTH_SIZE) - *content, s->food[i].energy);
             s->food[i].energy -= bite;
-            b->energy += bite;
+            *content += bite;
             s->food_claim[i] = NO_CLAIM;
         }
 }
@@ -575,37 +651,58 @@ static void act_chunk(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         const BodyCell *cells = s->plans[i].cells;
+        float *signal = s->signals[i].of;
+        bool wired = b->wired;  // without wires nobody reads the signals
+        uint32_t connected = wired ? s->wirings[i].connected : 0;
+        Inputs in;
+        if (wired) gather_inputs(&s->wirings[i], &s->signals[i], &in);
         b->fx = b->fy = b->torque = 0;
         s->event[i] = EVENT_NONE;
 
         // Used energy is not lost, it dissolves in the water
-        Energy used = mini(b->energy, ENERGY(b->upkeep * s->params.upkeep * SIM_DT));
+        Energy used = mini(b->energy, ENERGY((b->upkeep + b->effort) * s->params.upkeep * SIM_DT));
         b->energy -= used;
         change_water(s, b->x, b->y, used);
 
-        bool hungry = b->energy < b->max_energy;
         b->reaches_food = false;
+        b->effort = 0;
         for (int k = 0; k < b->cell_count; k++) {
             float x = s->item_x[b->first_cell + k], y = s->item_y[b->first_cell + k];
             touch_edges(s, b, x, y);
-            touch_neighbours(s, i, x, y, hungry && cells[k].type == CELL_MOUTH);
+            touch_neighbours(s, i, x, y, cells[k].type == CELL_MOUTH && s->contents[i].of[k] < ENERGY(MOUTH_SIZE));
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
-                    float share = LEAF_RATE * SIM_DT * sim_light(s, y);
+                    float light = sim_light(s, y);
+                    float share = LEAF_RATE * SIM_DT * light;
                     Energy offered = (Energy)((float)s->water[water_at(s, x, y)] * share);
                     Energy taken = mini(offered, b->max_energy - b->energy);
                     b->energy += taken;
                     change_water(s, x, y, -taken);
+                    if (wired) signal[k] = light / (1.0f + light);
                     break;
                 }
-                case CELL_MOUTH: break;  // eats what it touches, see touch_item
+                case CELL_MOUTH: {  // what it touches is taken in later, see touch_item and finish_chunk
+                    Energy *content = &s->contents[i].of[k];
+                    Energy digested = mini(mini(*content, ENERGY(DIGEST_RATE * SIM_DT)), b->max_energy - b->energy);
+                    Energy cost = (Energy)((float)digested * DIGEST_COST);
+                    *content -= digested;
+                    b->energy += digested - cost;
+                    if (cost > 0) change_water(s, x, y, cost);
+                    if (wired) signal[k] = energy_value(*content) / MOUTH_SIZE;
+                    break;
+                }
                 case CELL_THRUSTER: {
-                    float dx = (float)DX[cells[k].dir], dy = (float)DY[cells[k].dir];
-                    apply_force(b, wrap_delta(x - b->x, s->width), y - b->y,
-                                (dx * b->co - dy * b->si) * THRUST * b->push, (dx * b->si + dy * b->co) * THRUST * b->push);
+                    float push = connected >> k & 1 ? clampf(in.sum[k], -1, 1) : b->push;
+                    float dx = DX[cells[k].setting] * THRUST * push, dy = DY[cells[k].setting] * THRUST * push;
+                    apply_force(b, wrap_delta(x - b->x, s->width), y - b->y, dx * b->co - dy * b->si, dx * b->si + dy * b->co);
+                    b->effort += PUSH_UPKEEP * fabsf(push);
+                    if (wired) signal[k] = push;
                     break;
                 }
+                case CELL_NEURON:
+                    if (wired) signal[k] = neuron_output(cells[k].setting, in.sum[k], in.first[k]);
+                    break;
             }
         }
     }
@@ -619,8 +716,8 @@ static void finish_chunk(void *context, int begin, int end) {
         if (b->reaches_food) {
             const BodyCell *cells = s->plans[i].cells;
             for (int k = 0; k < b->cell_count; k++)
-                if (cells[k].type == CELL_MOUTH)
-                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k]);
+                if (cells[k].type == CELL_MOUTH && s->contents[i].of[k] < ENERGY(MOUTH_SIZE))
+                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k]);
         }
         b->age += SIM_DT;
         if (b->energy <= 0 || b->age > b->max_age) {
@@ -629,10 +726,8 @@ static void finish_chunk(void *context, int begin, int end) {
         }
         integrate(s, b);
         if (b->energy >= b->divide_at && (s->step + b->id) % DIVIDE_STEPS == 0) {
-            Body child;
-            BodyPlan plan;
-            Dna dna;
-            if (divide(s, i, &child, &plan, &dna)) s->event[i] = EVENT_BIRTH;
+            Creature child;
+            if (divide(s, i, &child)) s->event[i] = EVENT_BIRTH;
         }
     }
 }
@@ -647,7 +742,7 @@ static void apply_water_change(void *context, int begin, int end) {
 
 // Occasional decay and cleanup
 static void update_food(Sim *s) {
-    float keep = powf(0.5f, SLOW_UPDATE_STEPS * SIM_DT / FOOD_HALF_LIFE);
+    float keep = powf(0.5f, SLOW_UPDATE_STEPS * SIM_DT / s->params.food_half_life);
     int kept = 0;
     for (int i = 0; i < s->food_count; i++) {
         Food f = s->food[i];
@@ -727,6 +822,7 @@ void sim_step(Sim *s) {
     int count = s->creature_count;  // newborns join from the next step
     index_items(s);
     jobs_run(s->jobs, count, CHUNK / 4, act_chunk, s);
+    jobs_run(s->jobs, s->food_count, CHUNK, push_food_chunk, s);
     jobs_run(s->jobs, s->food_count, CHUNK, move_food_chunk, s);
     jobs_run(s->jobs, count, CHUNK / 4, finish_chunk, s);
     jobs_run(s->jobs, s->water_w * s->water_h, 8192, apply_water_change, s);
@@ -768,18 +864,17 @@ static bool water_take(Sim *s, float x, float y, Energy amount) {
 
 void sim_spawn_random(Sim *s, int count) {
     for (int i = 0; i < count && s->creature_count < MAX_CREATURES; i++) {
-        Dna dna;
-        BodyPlan g;
+        Creature c;
         do {  // a few random strings describe no cells
-            dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
-            g = dna_read(&dna);
-        } while (g.count == 0);
+            c.dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
+            dna_read(&c.dna, &c.plan, &c.wiring);
+        } while (c.plan.count == 0);
         float x = wrap_position(rnd(&s->rng) * s->width, s->width);
         float y = rnd_range(&s->rng, 1, s->height - 1);
-        Energy energy = ENERGY(0.5f * ENERGY_PER_CELL) * g.count;
-        if (!water_take(s, x, y, build_cost(&g) + energy)) continue;
-        Body b = body_make(&s->rng, &g, x, y, energy, 0);
-        creature_add(s, &b, &g, &dna);
+        Energy energy = ENERGY(0.5f * ENERGY_PER_CELL) * c.plan.count;
+        if (!water_take(s, x, y, build_cost(&c.plan) + energy)) continue;
+        c.body = body_make(&s->rng, &c.plan, c.wiring.count, x, y, energy, 0);
+        creature_add(s, &c);
     }
 }
 
@@ -815,13 +910,20 @@ Sim *sim_create(uint64_t seed, int threads) {
     s->spare_bodies = calloc(MAX_CREATURES, sizeof(Body));
     s->spare_plans = calloc(MAX_CREATURES, sizeof(BodyPlan));
     s->spare_dna = calloc(MAX_CREATURES, sizeof(Dna));
-    if (!s->jobs || !s->bodies || !s->plans || !s->dna || !s->spare_bodies || !s->spare_plans || !s->spare_dna) {
+    s->wirings = calloc(MAX_CREATURES, sizeof(Wiring));
+    s->spare_wirings = calloc(MAX_CREATURES, sizeof(Wiring));
+    s->signals = calloc(MAX_CREATURES, sizeof(Signals));
+    s->spare_signals = calloc(MAX_CREATURES, sizeof(Signals));
+    s->contents = calloc(MAX_CREATURES, sizeof(Contents));
+    s->spare_contents = calloc(MAX_CREATURES, sizeof(Contents));
+    if (!s->jobs || !s->bodies || !s->plans || !s->dna || !s->spare_bodies || !s->spare_plans || !s->spare_dna ||
+        !s->wirings || !s->spare_wirings || !s->signals || !s->spare_signals || !s->contents || !s->spare_contents) {
         sim_destroy(s);
         return NULL;
     }
     memset(s->food_claim, 0xFF, sizeof s->food_claim);  // NO_CLAIM
     s->params = (Params){.light = 1.5f, .light_depth = 220, .flow = 4.0f, .vent_x = {130, 310, 520},
-                         .upkeep = 1.0f, .mutation_rate = 0.5f};
+                         .upkeep = 1.0f, .food_half_life = 300, .mutation_rate = 0.5f};
     s->width = 640;
     s->height = 400;
     sim_reset(s, seed, 640, 400, 0);
@@ -837,12 +939,24 @@ void sim_destroy(Sim *s) {
     free(s->spare_bodies);
     free(s->spare_plans);
     free(s->spare_dna);
+    free(s->wirings);
+    free(s->spare_wirings);
+    free(s->signals);
+    free(s->spare_signals);
+    free(s->contents);
+    free(s->spare_contents);
     free(s);
 }
 
 float sim_leaf_income(const Sim *s, float x, float y) {
     x = wrap_position(x, s->width);
     return energy_value(s->water[water_at(s, x, y)]) * LEAF_RATE * sim_light(s, y);
+}
+
+float sim_input(const Sim *s, int creature, int cell) {
+    Inputs in;
+    gather_inputs(&s->wirings[creature], &s->signals[creature], &in);
+    return clampf(in.sum[cell], -1, 1);
 }
 
 int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }
@@ -852,7 +966,10 @@ SimStats sim_stats(const Sim *s) {
     for (int i = 0; i < s->creature_count; i++) {
         const BodyPlan *g = &s->plans[i];
         int n[CELL_TYPE_COUNT] = {0};
-        for (int k = 0; k < g->count; k++) n[g->cells[k].type]++;
+        for (int k = 0; k < g->count; k++) {
+            n[g->cells[k].type]++;
+            st.energy_living += (double)s->contents[i].of[k] / ENERGY_ONE;
+        }
         for (int t = 0; t < CELL_TYPE_COUNT; t++) st.cells_by_type[t] += n[t];
         st.cells += g->count;
         st.avg_dna += (float)s->dna[i].length / s->creature_count;
@@ -862,6 +979,7 @@ SimStats sim_stats(const Sim *s) {
         else if (n[CELL_MOUTH]) st.mouth_only++;
         else st.neither++;
         if (n[CELL_THRUSTER]) st.movers++;
+        if (s->bodies[i].wired) st.wired++;
         if (s->bodies[i].generation > st.max_generation) st.max_generation = s->bodies[i].generation;
     }
     if (s->creature_count) st.avg_cells = (float)st.cells / s->creature_count;

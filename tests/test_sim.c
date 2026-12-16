@@ -35,10 +35,10 @@ static void test_mouth_side(int mouth_first) {
     s->params.flow = 0;
     BodyPlan g = {.count = 2, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_LEAF, 0}}};
     g.cells[mouth_first ? 0 : 1].type = CELL_MOUTH;
-    Body b = body_make(&s->rng, &g, 100, 100, ENERGY(10), 0);
+    Body b = body_make(&s->rng, &g, 0, 100, 100, ENERGY(10), 0);
     b.angle = b.si = 0;
     b.co = 1;
-    creature_add(s, &b, &g, &(Dna){0});
+    creature_add(s, &(Creature){.body = b, .plan = g});
     s->bodies[0].max_energy = ENERGY(1000);
     food_drop(s, 98, 100, ENERGY(5));  // left of the first cell
     for (int i = 0; i < 60; i++) {
@@ -59,8 +59,8 @@ static void test_light(bool lit) {
     s->params.light_depth = 100;
     s->params.flow = 0;
     BodyPlan g = {.count = 1, .cells = {{0, 0, CELL_LEAF, 0}}};
-    Body b = body_make(&s->rng, &g, 100, lit ? 10.0f : 300.0f, ENERGY(2), 0);
-    creature_add(s, &b, &g, &(Dna){0});
+    Body b = body_make(&s->rng, &g, 0, 100, lit ? 10.0f : 300.0f, ENERGY(2), 0);
+    creature_add(s, &(Creature){.body = b, .plan = g});
     for (int i = 0; i < 45 * 30; i++) sim_step(s);
     check((s->creature_count > 0) == lit, lit ? "leaf lives in the light" : "leaf starves in the dark", 640, 400);
     sim_destroy(s);
@@ -79,7 +79,8 @@ static void test_world(int width, int height, int steps) {
     bool same = s->creature_count == single->creature_count;
     for (int i = 0; same && i < s->creature_count; i++) {
         const Body *a = &s->bodies[i], *b = &single->bodies[i];
-        same = a->id == b->id && a->x == b->x && a->y == b->y && a->angle == b->angle && a->energy == b->energy;
+        same = a->id == b->id && a->x == b->x && a->y == b->y && a->angle == b->angle && a->energy == b->energy &&
+               !memcmp(&s->signals[i], &single->signals[i], sizeof(Signals));
     }
     check(same, "same result with one and all threads", width, height);
 
@@ -111,7 +112,7 @@ static void test_world(int width, int height, int steps) {
     for (int i = 0; i < s->food_count; i++) {
         float fx, fy;
         if (s->food[i].energy == 0) continue;
-        push_food(s, &s->food[i], &fx, &fy);
+        push_food(s, i, &fx, &fy);
         net_x += fx;
         net_y += fy;
     }
@@ -143,12 +144,12 @@ static void test_flow(void) {
 }
 
 // Random changes may do anything to the DNA, but every result must be a proper body
-static bool body_is_valid(const BodyPlan *p) {
+static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     bool ok = p->count >= 0 && p->count <= MAX_BODY_CELLS;
     for (int t = 0; t < TRAIT_COUNT; t++) ok &= p->traits[t] >= 0 && p->traits[t] <= 1;
     for (int i = 0; ok && i < p->count; i++) {
         bool attached = i == 0;  // to an earlier cell, which makes the whole body connected
-        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].dir < 4;
+        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : 4);
         for (int k = 0; k < i; k++) {
             int distance = abs(p->cells[i].x - p->cells[k].x) + abs(p->cells[i].y - p->cells[k].y);
             attached |= distance == 1;
@@ -156,31 +157,42 @@ static bool body_is_valid(const BodyPlan *p) {
         }
         ok &= attached;
     }
+    ok &= wiring->count >= 0 && wiring->count <= MAX_WIRES;
+    int sum[MAX_BODY_CELLS] = {0};
+    for (int i = 0; ok && i < wiring->count; i++) {
+        Wire w = wiring->wires[i];
+        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0;
+        if (ok) sum[w.to] += abs(w.weight);
+    }
+    for (int i = 0; ok && i < MAX_BODY_CELLS; i++)
+        ok &= wiring->connected >> i & 1 ? abs(sum[i] - WEIGHT_ONE) <= MAX_WIRES : sum[i] == 0;
     return ok;
 }
 
 static void test_dna(void) {
     uint64_t rng = 5;
     bool valid = true, clean = true;
-    int shortest = MAX_DNA_BITS, longest = 0, largest = 0, changed = 0, changes = 0;
+    int shortest = MAX_DNA_BITS, longest = 0, largest = 0, most_wires = 0, changed = 0, changes = 0;
     for (int line = 0; line < 200; line++) {
         Dna d = dna_random(&rng, 1 + rnd_int(&rng, MAX_DNA_BITS));
-        BodyPlan before = dna_read(&d);
+        struct { BodyPlan plan; Wiring wiring; } before, now;
+        dna_read(&d, &before.plan, &before.wiring);
         for (int i = 0; i < 2000; i++) {
             dna_mutate(&rng, &d);
-            BodyPlan p = dna_read(&d);
-            valid &= body_is_valid(&p);
+            dna_read(&d, &now.plan, &now.wiring);
+            valid &= body_is_valid(&now.plan, &now.wiring);
             for (int b = d.length; b < MAX_DNA_BITS; b++) clean &= !(d.words[b >> 5] >> (b & 31) & 1);
             clean &= d.length > 0 && d.length <= MAX_DNA_BITS;
-            changed += memcmp(&p, &before, sizeof p) != 0;
+            changed += memcmp(&now, &before, sizeof now) != 0;
             changes++;
-            before = p;
+            before = now;
             if (d.length < shortest) shortest = d.length;
             if (d.length > longest) longest = d.length;
-            if (p.count > largest) largest = p.count;
+            if (now.plan.count > largest) largest = now.plan.count;
+            if (now.wiring.count > most_wires) most_wires = now.wiring.count;
         }
     }
-    printf("      DNA of %d to %d bits, up to %d cells, %d %% of changes show in the body\n", shortest, longest, largest, 100 * changed / changes);
+    printf("      DNA of %d to %d bits, up to %d cells and %d wires, %d %% of changes show in the body\n", shortest, longest, largest, most_wires, 100 * changed / changes);
     check(valid, "any DNA gives a valid body", 0, 0);
     check(clean, "DNA length stays within limits", 0, 0);
 }
@@ -208,7 +220,90 @@ static void test_division(void) {
     sim_destroy(s);
 }
 
+static bool near_to(float a, float b) { return fabsf(a - b) < 1e-3f; }
+
+static void test_neurons(void) {
+    bool ok = near_to(neuron_output(NEURON_ADD, -0.4f, 0), -0.4f) && neuron_output(NEURON_RELU, -0.4f, 0) == 0 &&
+              near_to(neuron_output(NEURON_RELU, 0.4f, 0), 0.4f) && near_to(neuron_output(NEURON_COS, 0, 0), 1) &&
+              near_to(neuron_output(NEURON_COS, 1, 0), -1) && near_to(neuron_output(NEURON_TAN, 0.5f, 0), 1) &&
+              fabsf(neuron_output(NEURON_TAN, 1, 0)) == 1 && near_to(neuron_output(NEURON_DIVIDE, 0.6f, 0.2f), 0.5f) &&
+              neuron_output(NEURON_DIVIDE, 0.2f, 0.2f) == 0;
+    check(ok, "neuron functions", 0, 0);
+
+    // leaf 0 -> neuron 1 -> thruster 2, which pushes to the right
+    for (int variant = 0; variant < 3; variant++) {  // in the light, in the dark, in the light with a negative weight
+        Sim *s = sim_create(1, 1);
+        s->params.flow = s->params.mutation_rate = 0;
+        s->params.light_depth = 100;
+        BodyPlan g = {.count = 3, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_NEURON, NEURON_ADD}, {2, 0, CELL_THRUSTER, 0}},
+                      .traits = {1, 1}};
+        Wiring w = {.count = 2, .connected = 1u << 1 | 1u << 2,
+                    .wires = {{0, 1, WEIGHT_ONE}, {1, 2, variant == 2 ? -WEIGHT_ONE : WEIGHT_ONE}}};
+        Body b = body_make(&s->rng, &g, 2, 300, variant == 1 ? 200.0f : 20.0f, ENERGY(20), 0);
+        b.angle = b.si = 0;
+        b.co = 1;
+        creature_add(s, &(Creature){.body = b, .plan = g, .wiring = w});
+        sim_step(s);
+        float after_one = s->signals[0].of[1], leaf = s->signals[0].of[0];
+        sim_step(s);
+        float after_one_more = s->signals[0].of[1], after_two = s->signals[0].of[2];
+        for (int i = 0; i < 60; i++) sim_step(s);
+        float moved = s->bodies[0].x - 300;
+        if (variant == 0) {
+            check(leaf > 0.3f && after_one == 0 && near_to(after_one_more, leaf) && after_two == 0, "a signal takes one step per wire", 640, 400);
+            check(moved > 1, "a leaf in the light drives a thruster", 640, 400);
+        } else if (variant == 1) {
+            check(fabsf(moved) < 1 && s->bodies[0].effort == 0, "in the dark it stands still and pays no effort", 640, 400);
+        } else {
+            check(moved < -1, "a negative weight drives it backwards", 640, 400);
+        }
+        sim_destroy(s);
+    }
+}
+
+static void test_sinking(void) {
+    Sim *s = sim_create(1, 1);
+    s->params.flow = 0;
+    food_drop(s, 100, 200, ENERGY(10));
+    for (int i = 0; i < 300 * 30; i++) sim_step(s);
+    check(s->food_count == 1 && fabsf(s->food[0].y - (s->height - FOOD_RADIUS)) < 0.01f, "food sinks to the floor", 640, 400);
+    check(s->food_count == 1 && fabsf(energy_value(s->food[0].energy) - 5) < 0.05f, "half of it is left after its half-life", 640, 400);
+    sim_reset(s, 1, 64, 64, 0);
+    for (int i = 0; i < 400; i++) food_drop(s, 20 + rnd(&s->rng) * 10, 40 + rnd(&s->rng) * 10, ENERGY(10));
+    for (int i = 0; i < 120 * 30; i++) sim_step(s);
+    index_items(s);
+    int most = 0;
+    float fastest = 0;
+    for (int k = 0; k < s->grid_w * s->grid_h; k++) most = most > s->tile_start[k + 1] - s->tile_start[k] ? most : s->tile_start[k + 1] - s->tile_start[k];
+    for (int i = 0; i < s->food_count; i++) fastest = fmaxf(fastest, hypotf(s->food[i].vx, s->food[i].vy));
+    printf("      pile of %d pieces: at most %d in a tile, fastest %.3f\n", s->food_count, most, fastest);
+    check(most < 30 && fastest < 0.2f, "food piles up and comes to rest", 64, 64);
+    sim_destroy(s);
+}
+
+// A mouth swallows at once, but its energy arrives bit by bit, minus the cost of digesting
+static void test_digestion(void) {
+    Sim *s = sim_create(1, 1);
+    s->params.flow = s->params.upkeep = s->params.light = 0;
+    BodyPlan g = {.count = 1, .cells = {{0, 0, CELL_MOUTH, 0}}, .traits = {1, 1}};
+    creature_add(s, &(Creature){.body = body_make(&s->rng, &g, 0, 100, 100, ENERGY(1), 0), .plan = g});
+    food_drop(s, 100.6f, 100, ENERGY(4));
+    sim_step(s);
+    Energy taken = s->contents[0].of[0];
+    check(taken > ENERGY(3.9f) && s->bodies[0].energy == ENERGY(1), "food goes into the mouth first", 640, 400);
+    for (int i = 0; i < 60; i++) sim_step(s);
+    check(fabsf(energy_value(s->bodies[0].energy) - 2.8f) < 0.01f, "two seconds later part of it is digested", 640, 400);
+    for (int i = 0; i < 90; i++) sim_step(s);
+    check(s->contents[0].of[0] == 0 && fabsf(energy_value(s->bodies[0].energy - ENERGY(1)) - 0.9f * energy_value(taken)) < 0.01f, "in the end all of it, minus the cost", 640, 400);
+    SimStats st = sim_stats(s);
+    check(st.energy_living + st.energy_food + st.energy_water == (double)WATER_START * s->water_w * s->water_h + 9, "digesting keeps all energy", 640, 400);
+    sim_destroy(s);
+}
+
 int main(void) {
+    test_digestion();
+    test_sinking();
+    test_neurons();
     test_dna();
     test_division();
     test_flow();

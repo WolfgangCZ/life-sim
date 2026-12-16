@@ -25,7 +25,7 @@ three places:
             leaf takes                    death
   WATER  ----------------> CREATURES ----------------> FOOD
     ^                       |     ^                     | |
-    |   upkeep, dividing    |     |     mouth eats      | |
+    |   upkeep and the like |     |     mouth eats      | |
     +-----------------------+     +---------------------+ |
     |                        rotting                      |
     +-----------------------------------------------------+
@@ -33,10 +33,10 @@ three places:
 
 - **Water** holds dissolved energy in tiles of 4 x 4 units, each starting with 32. The flow carries it
   along, and it also spreads slowly from rich tiles to poorer neighbours.
-- **Creatures** hold energy in two forms: 4 locked in each cell, plus a free reserve
-  of up to 10 per cell.
+- **Creatures** hold energy in three forms: 4 locked in each cell, a free reserve of up to 10 per cell,
+  and undigested food in their mouths.
 - **Food** is what dead creatures leave behind. It loses half its energy to the water every
-  120 s, and pieces below 0.3 dissolve completely.
+  300 s (*slider: Food lasts*), and pieces below 0.3 dissolve completely.
 
 Random creatures (at the start or from the button) are also paid for from the water. If it is too poor
 at that spot, the creature does not appear.
@@ -66,6 +66,9 @@ floor. Vents can be dragged sideways.
 
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
+Food sinks, at 1 unit per second in still water, and collects in piles on the floor. The flow along the
+floor sweeps it towards the vents, where the rising water can lift it again.
+
 ## Cells
 
 A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 to build.
@@ -73,8 +76,13 @@ A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 t
 | Cell | Rule | Upkeep per second |
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
-| **Mouth** (orange) | Eats food it touches. If several mouths touch the same piece, the closest gets it | 0.06 |
-| **Thruster** (blue) | Pushes the body in the direction it faces. How hard is set in the DNA, for all thrusters of a creature together; the upkeep is the same either way | 0.15 |
+| **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it | 0.06 |
+| **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
+| **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
+
+**Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
+and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
+reserve is full. If the creature dies, the contents become part of the food its mouth turns into.
 
 Upkeep is scaled by the *Upkeep slider*. Energy spent on it dissolves in the water around the creature.
 
@@ -83,6 +91,33 @@ Consequences nobody programmed:
 - Crowded leaves drain their tile and starve each other, which limits plant growth.
 - A thruster away from the centre of mass makes the body spin.
 - A mouth behind other cells gets nothing: the body pushes the food away first.
+
+## Connections
+
+A connection carries the output of one cell to the input of another, anywhere in the body, or back to
+itself. Signals are numbers from -1 to 1.
+
+| Cell | Output | Input |
+|---|---|---|
+| **Leaf** | how bright it is: light / (1 + light), so 0 in the dark and 0.5 at light 1 | none |
+| **Mouth** | how full it is: 1 when full, falling to 0 while it digests | none |
+| **Thruster** | how hard it pushes | how hard to push; negative pushes backwards |
+| **Neuron** | the result of its function | any signals |
+
+- Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
+  cell add up to 1, so an input also stays between -1 and 1. A single connection always has weight 1 or -1.
+- A signal takes one step (1/30 s) per connection. Loops are allowed and can act as memory or as a rhythm.
+- A creature can have up to 32 connections. Each costs 0.01 energy per second.
+
+| Neuron function | Result for input x |
+|---|---|
+| **Add** | x, the weighted sum |
+| **ReLU** | x, but 0 if negative |
+| **Cos** | cos(180° x). Without any input this is always 1 |
+| **Tan** | tan(90° x), which makes weak signals stronger |
+| **Divide** | the first input divided by all others together, or 0 if they add up to 0 |
+
+Results are limited to -1 to 1.
 
 ## DNA
 
@@ -94,27 +129,31 @@ be read, and unused stretches are raw material for later changes.
 
 | Gene | Contains | Bits, with marker |
 |---|---|---|
-| **Cell** | type, direction it faces, and where it is attached: to which of the last 8 cells, and on which side | 17 |
+| **Cell** | type, direction it faces or neuron function, and where it is attached: to which of the last 8 cells, and on which side | 18 |
 | **Trait** | which trait, and its value from 0 to 1 | 14 |
+| **Connection** | from which cell, to which cell, and its weight | 21 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
   always in one piece.
 - Cells beyond the 32nd, or more than 7 places from the first cell, are skipped.
+- A connection counts both cells back from the latest one. If it leads to a cell without an input, it is skipped.
 - If a trait appears several times, the last one counts.
 
 | Trait | Meaning | If missing |
 |---|---|---|
 | **Divide at** | how full the reserve must be before the creature divides | 0.75 |
-| **Push** | how hard its thrusters push | 1 |
+| **Push** | how hard thrusters push that nothing is connected to | 1 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
 All three are equally likely. *Slider: Mutation* sets how many changes happen per division on average
 (0.5 at the start).
 
-Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body.
+Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body,
+including its connections.
 
-Random creatures start with 128 to 384 random bits, which is about 2 to 7 cells.
+Random creatures start with 128 to 384 random bits, which is about 2 to 7 cells. About half of them
+have at least one connection.
 
 ## Life cycle
 
@@ -138,7 +177,7 @@ Consequences nobody programmed:
 - Creatures move only through forces: thrusters, contacts, the flow of the water and small random nudges.
 - The water is thick: without thrust, everything soon drifts at the speed of the water around it.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
-- Food is solid too, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
+- Food is solid too, also to other food, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
   creature feels it in return. Newborns need a spot free of food.
 - One step is 1/30 s.
 
@@ -148,14 +187,13 @@ Places where one simple rule stands in for something more complex in nature:
 
 - Light brings no energy of its own; it only sets how fast leaves take it from the water.
 - Nothing casts a shadow.
-- Nothing sinks or floats by itself; there is no gravity.
+- Only food sinks. Living creatures have no weight in the water.
 - Creatures do not disturb the flow.
-- Eating is instant and has no losses.
-- Pieces of food do not collide with each other.
+- A mouth is also the stomach, and swallows instantly.
 - Old age is a fixed timer, not accumulated damage.
 - Dividing does not split the body: a complete second one appears. The first keeps its age and its DNA.
 - A creature has one reserve for its whole body, not one per cell.
-- Thrusters push all the time at the same strength, and creatures sense nothing.
+- Creatures sense only light at their leaves and food at their mouths.
 - Energy returns from use instead of being lost as heat.
 
 ## Not there yet

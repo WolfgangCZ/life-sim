@@ -66,8 +66,9 @@ typedef struct {
 
     Energy energy, max_energy;
     Energy divide_at;  // divides when it has this much
-    float push;        // how hard its thrusters push, 0 to 1
+    float push;        // how hard thrusters push that nothing is connected to, 0 to 1
     float upkeep;
+    float effort;      // cost of pushing per second in the last step, paid in the next one
     float age, max_age;
 
     int cell_count;
@@ -75,9 +76,29 @@ typedef struct {
     int generation;
     uint32_t id;
     bool reaches_food;
+    bool wired;  // has connections, so its signals matter
 } Body;
 
-typedef struct { float x, y, vx, vy; Energy energy; } Food;
+// All parts of one creature. The simulation keeps them in separate arrays.
+typedef struct {
+    Body body;
+    BodyPlan plan;
+    Wiring wiring;
+    Dna dna;
+} Creature;
+
+// The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
+typedef struct { float of[MAX_BODY_CELLS]; } Signals;
+
+// Food being digested in each mouth
+typedef struct { Energy of[MAX_BODY_CELLS]; } Contents;
+#define MOUTH_SIZE 10.0f  // energy that fits in a mouth
+
+typedef struct {
+    float x, y, vx, vy;
+    float fx, fy;  // during a step
+    Energy energy;
+} Food;
 
 typedef struct {
     float light;          // strength at the surface, 1 = normal
@@ -85,6 +106,7 @@ typedef struct {
     float flow;           // speed of the water above a vent
     float vent_x[VENTS];
     float upkeep;         // upkeep multiplier
+    float food_half_life;  // seconds in which food loses half its energy to the water
     float mutation_rate;  // random changes to the DNA per division, on average
 } Params;
 
@@ -106,9 +128,15 @@ typedef struct {
     Body *bodies;
     BodyPlan *plans;
     Dna *dna;
+    Wiring *wirings;
+    Signals *signals;
+    Contents *contents;
     Body *spare_bodies;       // targets when creatures are reordered
     BodyPlan *spare_plans;
     Dna *spare_dna;
+    Wiring *spare_wirings;
+    Signals *spare_signals;
+    Contents *spare_contents;
     int order[MAX_CREATURES];
     uint8_t event[MAX_CREATURES];  // what happened to a creature in this step
 
@@ -146,6 +174,7 @@ typedef struct {
     int cells_by_type[CELL_TYPE_COUNT];
     int leaf_only, mouth_only, mixed, neither;  // by how they gain energy
     int movers;
+    int wired;  // with at least one connection
     int max_generation;
     float avg_cells, avg_dna;  // cells and bits per creature
     double energy_living, energy_food, energy_water;  // the sum never changes
@@ -160,6 +189,7 @@ void sim_step(Sim *s);
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
+float sim_input(const Sim *s, int creature, int cell);  // what arrives at a cell right now, -1 to 1
 
 // For x only: brings a coordinate that left the world by less than its size back in
 static inline float wrap_position(float v, float size) {
@@ -191,8 +221,8 @@ static inline void water_velocity(const Sim *s, float x, float y, float *vx, flo
 }
 
 // Not wrapped: may lie slightly outside when the body is at the edge
-static inline void body_cell_position(const Body *b, const BodyCell *g, float *x, float *y) {
-    float lx = g->x - b->com_x, ly = g->y - b->com_y;
+static inline void body_cell_position(const Body *b, const BodyCell *cell, float *x, float *y) {
+    float lx = cell->x - b->com_x, ly = cell->y - b->com_y;
     *x = b->x + lx * b->co - ly * b->si;
     *y = b->y + lx * b->si + ly * b->co;
 }

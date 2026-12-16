@@ -17,7 +17,7 @@ emerges instead of being scripted, and energy never appears from nowhere.
 | 3 | Shell and fat cells | nothing |
 | 4 | Damage per cell, spikes | 3 to be interesting |
 | 5 | Wear instead of an age timer, repair and regrowth | 4 |
-| 6 | Connections between cells, neurons | nothing; the biggest step |
+| 6 | Connections between cells, neurons | **built** |
 | 7 | Vision | 6, otherwise nothing can react to it |
 | 8 | Grab cells | 6 to let go again |
 
@@ -72,41 +72,8 @@ spent on repair dissolves in the water, like upkeep does.
 
 ## 6. Connections between cells
 
-The biggest step. Behaviour should grow out of how cells are wired together, like a small neural network
-spread over the body.
-
-- A cell can have inputs and outputs. Connections lead from an output of one cell to an input of another.
-- Signals show how strongly something happens. They can also be negative, so a signal can hold something
-  back: from -1 to 1.
-- A cell can have several connections. When more than one ends in the same input, each has a weight, and
-  their sizes add up to 1. Weights can be negative too.
-- Any two cells can be connected, not only neighbours.
-- What a cell takes as input, what it puts out, and what a negative value means to it is decided for each
-  type of cell separately.
-- A cell that nothing is connected to follows a default behaviour. The DNA sets it once per type of cell, as
-  a trait. The first one exists: how hard thrusters push.
-- Connections are part of the DNA: they are inherited and mutate.
-
-| Cell | Input | Output |
-|---|---|---|
-| Thruster | how hard to push | how hard it is pushing |
-| Eye | none | what it senses (step 7) |
-| Neuron | any signals | the result of its function |
-
-**Example:** an eye sees food, its output fires, the connected thruster starts pushing.
-
-**Neuron:** a cell in the middle that combines signals with one function, such as ReLU, cos, tan, add or
-divide. The function is part of the DNA.
-
-**Suggestions**
-- A signal takes one step (1/30 s) per connection. Loops then just work, which gives creatures a simple
-  memory, and the result does not depend on the order of the cells.
-- Results are limited to -1 to 1 after each function, because tan and divide can give huge values.
-- Each connection costs a little energy, so that useless wiring disappears.
-- A thruster pays for how hard it pushes. Staying still then saves energy, which gives control a purpose.
-- Later, other cells get inputs and outputs too: a mouth reports that it is eating, a spike that it hit
-  something, a fat cell how full it is.
-- The inspector shows the connections and their current values.
+Built, see *Connections* in [MECHANICS.md](MECHANICS.md). Later cells get inputs and outputs too: a spike
+reports that it hit something, a fat cell how full it is.
 
 ## 7. Vision
 

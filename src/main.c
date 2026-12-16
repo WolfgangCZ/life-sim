@@ -350,7 +350,7 @@ static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
             quad(x, y, 0.5f * b->co, 0.5f * b->si);
             if (details && g->type == CELL_THRUSTER) {  // dark nozzle opposite to the push
                 static const float DX[4] = {1, 0, -1, 0}, DY[4] = {0, 1, 0, -1};
-                float px = DX[g->dir] * b->co - DY[g->dir] * b->si, py = DX[g->dir] * b->si + DY[g->dir] * b->co;
+                float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
                 rlColor4ub(15, 40, 70, 255);
                 quad(x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si);
             }
@@ -515,6 +515,7 @@ static void draw_panel(App *app) {
     slider_row(app, 16, &y, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
     slider_row(app, 16, &y, "Upkeep", &s->params.upkeep, 0.2f, 3.0f, "%.2f");
     slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 4.0f, "%.2f");
+    slider_row(app, 16, &y, "Food lasts", &s->params.food_half_life, 10.0f, 1200.0f, "%.0f");
     y += 10;
 
     text_row(&y, "Time", TextFormat("%d s", (int)s->time));
@@ -523,6 +524,7 @@ static void draw_panel(App *app) {
     text_row(&y, "  live on food", TextFormat("%d", st->mouth_only));
     text_row(&y, "  live on both", TextFormat("%d", st->mixed));
     text_row(&y, "With thruster", TextFormat("%d", st->movers));
+    text_row(&y, "With connections", TextFormat("%d", st->wired));
     text_row(&y, "Average size", TextFormat("%.1f cells", st->avg_cells));
     text_row(&y, "Average DNA", TextFormat("%.0f bits", st->avg_dna));
     text_row(&y, "Newest generation", TextFormat("%d", st->max_generation));
@@ -587,7 +589,7 @@ static int open_sides(const BodyPlan *g, int part) {
 }
 
 // The whole body, not rotated. Clicking a part selects it.
-static void draw_body(App *app, const BodyPlan *g, Rectangle area) {
+static void draw_body(App *app, const BodyPlan *g, const Wiring *wiring, const Signals *signals, Rectangle area) {
     int x0 = g->cells[0].x, x1 = x0, y0 = g->cells[0].y, y1 = y0;
     for (int i = 1; i < g->count; i++) {
         if (g->cells[i].x < x0) x0 = g->cells[i].x;
@@ -607,32 +609,71 @@ static void draw_body(App *app, const BodyPlan *g, Rectangle area) {
         DrawRectangleRec(r, cell_color(g->cells[i].type));
         if (g->cells[i].type == CELL_THRUSTER)
             DrawRectanglePro((Rectangle){r.x + r.width / 2, r.y + r.height / 2, size * 0.4f, size * 0.4f},
-                             (Vector2){size * 0.5f, size * 0.2f}, g->cells[i].dir * 90.0f, (Color){15, 40, 70, 255});
+                             (Vector2){size * 0.5f, size * 0.2f}, g->cells[i].setting * 90.0f, (Color){15, 40, 70, 255});
         if (i == app->selected_part) DrawRectangleLinesEx(r, 3, RAYWHITE);
         else if (hover) DrawRectangleLinesEx(r, 1, RAYWHITE);
+    }
+    // Dots run along each wire towards its end. Wires of other parts than the selected one are faint.
+    for (int i = 0; i < wiring->count; i++) {
+        Wire w = wiring->wires[i];
+        const BodyCell *from = &g->cells[w.from], *to = &g->cells[w.to];
+        Vector2 a = {left + (from->x - x0 + 0.5f) * size, top + (from->y - y0 + 0.5f) * size};
+        Vector2 b = {left + (to->x - x0 + 0.5f) * size, top + (to->y - y0 + 0.5f) * size};
+        float value = signals->of[w.from] * w.weight / WEIGHT_ONE;
+        Color color = value > 0.01f ? (Color){255, 240, 90, 255} : value < -0.01f ? (Color){255, 80, 80, 255} : (Color){170, 180, 195, 255};
+        bool own = w.from == app->selected_part || w.to == app->selected_part;
+        Color outline = {10, 14, 20, 255};
+        if (!own) color.a = outline.a = 130;
+        if (w.from == w.to) {
+            DrawCircleLinesV((Vector2){a.x, a.y - size * 0.25f}, size * 0.2f, color);
+            continue;
+        }
+        // Bent to one side, so that wires in both directions and along a row of cells stay apart
+        Vector2 bend = {(a.x + b.x) / 2 - (b.y - a.y) * 0.25f, (a.y + b.y) / 2 + (b.x - a.x) * 0.25f};
+        DrawSplineSegmentBezierQuadratic(a, bend, b, own ? 6 : 4, outline);
+        DrawSplineSegmentBezierQuadratic(a, bend, b, own ? 3 : 2, color);
+        Vector2 dot = GetSplinePointBezierQuad(a, bend, b, (float)fmod(GetTime(), 1.0));
+        DrawCircleV(dot, own ? 6 : 4, outline);
+        DrawCircleV(dot, own ? 4.5f : 3, color);
     }
 }
 
 static void draw_part_details(const App *app, int creature, float x, float *y) {
     static const char *DIRECTIONS[4] = {"right", "down", "left", "up"};
+    static const char *FUNCTIONS[NEURON_FUNCTION_COUNT] = {
+        "add: passes on the sum", "ReLU: negative becomes 0", "cosine", "tangent", "first input / all others"};
     const Sim *s = app->sim;
     const BodyPlan *g = &s->plans[creature];
+    const Wiring *wiring = &s->wirings[creature];
     const BodyCell *part = &g->cells[app->selected_part];
     const CellDef *def = &CELL_DEFS[part->type];
 
     DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
     *y += 18;
-    info_row(x, y, "Costs", TextFormat("%.2f energy/s", def->upkeep * s->params.upkeep));
     if (part->type == CELL_LEAF) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
         info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
+        info_row(x, y, "Digesting", TextFormat("%.1f of %.0f energy", energy_value(s->contents[creature].of[app->selected_part]), MOUTH_SIZE));
         info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
     } else if (part->type == CELL_THRUSTER) {
-        info_row(x, y, "Pushes", TextFormat("%s, at %.0f %%", DIRECTIONS[part->dir], 100 * s->bodies[creature].push));
+        bool connected = wiring->connected >> app->selected_part & 1;
+        float push = connected ? sim_input(s, creature, app->selected_part) : s->bodies[creature].push;
+        info_row(x, y, "Pushes", TextFormat("%s, at %.0f %%%s", DIRECTIONS[push < 0 ? (part->setting + 2) % 4 : part->setting],
+                                            100 * fabsf(push), connected ? "" : " (default)"));
+    } else if (part->type == CELL_NEURON) {
+        info_row(x, y, "Function", FUNCTIONS[part->setting]);
     }
+    int in = 0, out = 0;
+    for (int i = 0; i < wiring->count; i++) {
+        in += wiring->wires[i].to == app->selected_part;
+        out += wiring->wires[i].from == app->selected_part;
+    }
+    info_row(x, y, "Connections", takes_input(part->type) ? TextFormat("%d in, %d out", in, out) : TextFormat("%d out, takes none", out));
+    if (in) info_row(x, y, "Receives", TextFormat("%+.2f", sim_input(s, creature, app->selected_part)));
+    if (out) info_row(x, y, "Sends", TextFormat("%+.2f", s->signals[creature].of[app->selected_part]));
 }
 
 static void draw_inspector(App *app) {
@@ -657,12 +698,12 @@ static void draw_inspector(App *app) {
     info_row(x, &y, "Generation", TextFormat("%d", b->generation));
     info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
     info_row(x, &y, "Divides at", TextFormat("%.1f energy", energy_value(b->divide_at)));
-    info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", b->upkeep * s->params.upkeep));
-    info_row(x, &y, "DNA", TextFormat("%d bits", s->dna[sel].length));
+    info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", (b->upkeep + b->effort) * s->params.upkeep));
+    info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
     info_row(x, &y, "Age", TextFormat("%.0f of %.0f s", b->age, b->max_age));
     y += 6;
 
-    draw_body(app, g, (Rectangle){x, y, (float)width, 170});
+    draw_body(app, g, &s->wirings[sel], &s->signals[sel], (Rectangle){x, y, (float)width, 170});
     y += 182;
     draw_part_details(app, sel, x, &y);
     y += 8;
