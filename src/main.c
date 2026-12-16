@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "raylib.h"
+#include "raymath.h"
 #include "rlgl.h"
 #define RAYGUI_IMPLEMENTATION
 #include "raygui.h"
@@ -41,9 +42,25 @@ typedef struct { float creatures, width, height; } WorldSetup;
 
 typedef struct { float x, y, age, life; } Speck;
 
+// Speed: all cells and food are squares, and a large world shows several hundred thousand of them.
+// Handing them to raylib corner by corner took more than half as long as simulating (measured: 17 ms per
+// frame for 260,000 cells). Instead each square is written into a list as five numbers, the list goes to
+// the graphics card in one piece, and a small program there works out the corners.
+typedef struct { float x, y, ux, uy; Color color; } Quad;  // centre and one half-axis; the other is (-uy, ux)
+#define QUADS_MAX (1 << 19)  // drawn at once; more are drawn in several goes
+
+typedef struct {
+    unsigned int shader;  // 0 if the graphics card cannot do it; then raylib draws them one by one
+    unsigned int shape, corners, places;  // on the graphics card: what belongs together, a unit square, the list
+    int view;             // where the shader expects the camera
+    Quad *list;
+    int count;
+} Quads;
+
 typedef struct {
     Sim *sim;
     Camera2D camera;
+    Quads quads;
     bool paused;
     bool turbo;         // as fast as possible, ignores speed
     float speed;        // 1 = real time
@@ -346,12 +363,96 @@ static void advance(App *app) {
 }
 
 // --- Drawing --------------------------------------------------------------
-// Square with half-axes (ux, uy) and (-uy, ux). Must be inside rlBegin(RL_QUADS).
-static void quad(float x, float y, float ux, float uy) {
-    rlVertex2f(x - ux + uy, y - uy - ux);
-    rlVertex2f(x - ux - uy, y - uy + ux);
-    rlVertex2f(x + ux - uy, y + uy + ux);
-    rlVertex2f(x + ux + uy, y + uy - ux);
+static void quads_load(Quads *q) {
+    static const char *VERTEX =
+        "#version 330\n"
+        "in vec2 corner;\n"  // of the unit square, -1 to 1
+        "in vec4 place;\n"   // Quad.x, y, ux, uy
+        "in vec4 tint;\n"
+        "uniform mat4 view;\n"
+        "out vec4 colour;\n"
+        "void main() {\n"
+        "    vec2 at = place.xy + corner.x * place.zw + corner.y * vec2(-place.w, place.z);\n"
+        "    gl_Position = view * vec4(at, 0.0, 1.0);\n"
+        "    colour = tint;\n"
+        "}\n";
+    static const char *FRAGMENT =
+        "#version 330\n"
+        "in vec4 colour;\n"
+        "out vec4 result;\n"
+        "void main() { result = colour; }\n";
+    // Two triangles, in the order in which raylib draws its own rectangles
+    static const float CORNERS[12] = {-1, -1, -1, 1, 1, 1, -1, -1, 1, 1, 1, -1};
+
+    q->list = malloc(sizeof(Quad) * QUADS_MAX);
+    q->shader = q->list ? rlLoadShaderCode(VERTEX, FRAGMENT) : 0;
+    if (q->shader == rlGetShaderIdDefault()) q->shader = 0;
+    int corner = q->shader ? rlGetLocationAttrib(q->shader, "corner") : -1;
+    int place = q->shader ? rlGetLocationAttrib(q->shader, "place") : -1;
+    int tint = q->shader ? rlGetLocationAttrib(q->shader, "tint") : -1;
+    if (corner < 0 || place < 0 || tint < 0) {
+        q->shader = 0;
+        return;
+    }
+    q->view = rlGetLocationUniform(q->shader, "view");
+    q->shape = rlLoadVertexArray();
+    rlEnableVertexArray(q->shape);
+    q->corners = rlLoadVertexBuffer(CORNERS, sizeof CORNERS, false);
+    rlSetVertexAttribute(corner, 2, RL_FLOAT, false, 0, 0);
+    rlEnableVertexAttribute(corner);
+    q->places = rlLoadVertexBuffer(NULL, sizeof(Quad) * QUADS_MAX, true);
+    rlSetVertexAttribute(place, 4, RL_FLOAT, false, sizeof(Quad), 0);
+    rlEnableVertexAttribute(place);
+    rlSetVertexAttributeDivisor(place, 1);  // one per square, not per corner
+    rlSetVertexAttribute(tint, 4, RL_UNSIGNED_BYTE, true, sizeof(Quad), offsetof(Quad, color));
+    rlEnableVertexAttribute(tint);
+    rlSetVertexAttributeDivisor(tint, 1);
+    rlDisableVertexArray();
+}
+
+static void quads_unload(Quads *q) {
+    if (q->shader) {
+        rlUnloadVertexArray(q->shape);
+        rlUnloadVertexBuffer(q->corners);
+        rlUnloadVertexBuffer(q->places);
+        rlUnloadShaderProgram(q->shader);
+    }
+    free(q->list);
+}
+
+// Draws the collected squares, in the order in which they were added
+static void quads_draw(Quads *q) {
+    if (q->count == 0) return;
+    if (q->shader) {
+        rlDrawRenderBatchActive();  // what raylib has collected so far lies below them
+        rlEnableShader(q->shader);
+        rlSetUniformMatrix(q->view, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+        rlEnableVertexArray(q->shape);
+        rlUpdateVertexBuffer(q->places, q->list, (int)sizeof(Quad) * q->count, 0);
+        rlDrawVertexArrayInstanced(0, 6, q->count);
+        rlDisableVertexArray();
+        rlDisableShader();
+    } else {
+        rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the water texture
+        rlBegin(RL_QUADS);
+        for (int i = 0; i < q->count; i++) {
+            Quad s = q->list[i];
+            rlColor4ub(s.color.r, s.color.g, s.color.b, s.color.a);
+            rlVertex2f(s.x - s.ux + s.uy, s.y - s.uy - s.ux);
+            rlVertex2f(s.x - s.ux - s.uy, s.y - s.uy + s.ux);
+            rlVertex2f(s.x + s.ux - s.uy, s.y + s.uy + s.ux);
+            rlVertex2f(s.x + s.ux + s.uy, s.y + s.uy - s.ux);
+        }
+        rlEnd();
+    }
+    q->count = 0;
+}
+
+// Square with half-axes (ux, uy) and (-uy, ux). Shows up at the next quads_draw.
+static void quad(Quads *q, float x, float y, float ux, float uy, Color color) {
+    if (!q->list) return;
+    if (q->count == QUADS_MAX) quads_draw(q);
+    q->list[q->count++] = (Quad){x, y, ux, uy, color};
 }
 
 static void update_water_texture(const App *app) {
@@ -467,15 +568,13 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
 
     int sel = find_selected(app);
     if (sel >= 0) draw_views(app, sel, ox);
-    rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the water texture
-    rlBegin(RL_QUADS);
+    Quads *q = &app->quads;
     for (int i = 0; i < s->food_count; i++) {
         const Food *f = &s->food[i];
         float x = f->x + ox, y = f->y;
         if (f->energy <= 0 || x < lo.x || y < lo.y || x > hi.x || y > hi.y) continue;
         float rich = 0.5f + 0.1f * fminf(energy_value(f->energy), 5.0f);  // rotten food is darker
-        rlColor4ub((unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255);
-        quad(x, y, FOOD_RADIUS * 0.9f, 0);
+        quad(q, x, y, FOOD_RADIUS * 0.9f, 0, (Color){(unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255});
     }
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
@@ -489,33 +588,27 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
             float x, y;
             body_cell_position(b, g, &x, &y);
             x += ox;
-            rlColor4ub((unsigned char)(d->r * life), (unsigned char)(d->g * life), (unsigned char)(d->b * life), 255);
-            quad(x, y, 0.5f * b->co, 0.5f * b->si);
+            quad(q, x, y, 0.5f * b->co, 0.5f * b->si, (Color){(unsigned char)(d->r * life), (unsigned char)(d->g * life), (unsigned char)(d->b * life), 255});
             if (details && g->type == CELL_THRUSTER) {  // dark nozzle opposite to the push
                 static const float DX[4] = {1, 0, -1, 0}, DY[4] = {0, 1, 0, -1};
                 float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
-                rlColor4ub(15, 40, 70, 255);
-                quad(x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si);
+                quad(q, x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si, (Color){15, 40, 70, 255});
             }
             if (details && g->type == CELL_GRAB) {  // dark palm
-                rlColor4ub(5, 60, 66, 255);
-                quad(x, y, 0.22f * b->co, 0.22f * b->si);
+                quad(q, x, y, 0.22f * b->co, 0.22f * b->si, (Color){5, 60, 66, 255});
             }
             if (details && g->type == CELL_MOUTH && g->setting > 0) {
-                rlColor4ub(JAWS.r, JAWS.g, JAWS.b, 255);
                 float half = jaws_size(g) / 2;
-                quad(x, y, half * b->co, half * b->si);
+                quad(q, x, y, half * b->co, half * b->si, (Color){JAWS.r, JAWS.g, JAWS.b, 255});
             }
             if (details && g->type == CELL_EYE) {
                 Color pupil = SEES_COLORS[g->setting];
-                rlColor4ub(20, 26, 36, 255);
-                quad(x, y, 0.3f * b->co, 0.3f * b->si);
-                rlColor4ub(pupil.r, pupil.g, pupil.b, 255);
-                quad(x, y, 0.16f * b->co, 0.16f * b->si);
+                quad(q, x, y, 0.3f * b->co, 0.3f * b->si, (Color){20, 26, 36, 255});
+                quad(q, x, y, 0.16f * b->co, 0.16f * b->si, (Color){pupil.r, pupil.g, pupil.b, 255});
             }
         }
     }
-    rlEnd();
+    quads_draw(q);
 
     if (sel >= 0) {
         const Body *b = &s->bodies[sel];
@@ -1657,6 +1750,7 @@ int main(int argc, char **argv) {
         CloseWindow();
         return 1;
     }
+    quads_load(&app.quads);
     restart(&app, shot ? 1 : time_seed());
     if (shot) {
         for (int i = atoi(argv[2]) * 30; i > 0; i--) {
@@ -1685,6 +1779,7 @@ int main(int argc, char **argv) {
         }
     }
     UnloadTexture(app.water);
+    quads_unload(&app.quads);
     sim_destroy(app.world);
     sim_destroy(app.grounds_sim);
     CloseWindow();
