@@ -19,9 +19,16 @@ typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, N
 typedef enum { SEES_FOOD, SEES_CREATURES, SEES_COUNT } Sees;
 
 // What a mouth is made for, from 0 = only food it finds to DIET_MAX = only prey, which it bites off other creatures.
+// About a third of all values each mean only food, both (20 to 80 % prey) and only prey.
 // The better it can use one, the worse the other.
 #define DIET_MAX 31
-static inline float prey_share(int diet) { return (float)diet / DIET_MAX; }
+#define DIET_BOTH 10       // the first value that means both
+#define DIET_ONLY_PREY 21  // the first that means only prey
+static inline float prey_share(int diet) {
+    if (diet < DIET_BOTH) return 0;
+    if (diet >= DIET_ONLY_PREY) return 1;
+    return 0.2f + 0.6f * (float)(diet - DIET_BOTH) / (DIET_ONLY_PREY - 1 - DIET_BOTH);
+}
 
 // Eyes have all of them, eyespots the first and the angle, all other cells only the first
 typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
@@ -36,6 +43,7 @@ typedef enum {
     TRAIT_SIGHT,      // how large an area each eye covers
     TRAIT_GRIP,       // how firmly grab cells hold that nothing is connected to
     TRAIT_BITE,       // how hard mouths bite that nothing is connected to
+    TRAIT_CHILD_SIDE,  // to which side a child leaves: a full turn clockwise from the right, as seen by the body
     TRAIT_COUNT
 } Trait;
 
@@ -91,6 +99,8 @@ void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
 // The opposite, for creatures built by hand. Each cell must touch one of the 8 before it; otherwise the
 // result is empty. Traits and weights are rounded.
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring);
+// How much of the larger body has no counterpart in the other, 0 to 1. Counts cells by what they are for, wherever they sit.
+float body_difference(const BodyPlan *a, const BodyPlan *b);
 void balance_weights(Wiring *wiring);  // makes the sizes of all weights into one cell add up to 1
 
 #endif

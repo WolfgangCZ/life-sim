@@ -14,6 +14,7 @@
 #include "census.h"
 #include "grounds.h"
 #include "sim.h"
+#include "terrain.h"
 
 #define PANEL_W 270
 #define PAGE_W 792
@@ -22,6 +23,9 @@
 #define LINEAGES_H 690
 #define LINEAGE_ROWS 9
 #define LINEAGE_BODIES 4  // shown of each: the most common ones and the largest
+#define TIMELINE_H 112
+#define TIMELINE_STEP 60  // from one picture to the next
+#define TIMELINE_MAX 200  // ancestors shown at most, the latest ones
 #define CHART_LINES 6  // lineages with a colour of their own
 #define INSPECTOR_W 290
 #define NETWORK_W 400
@@ -31,6 +35,7 @@
 #define START_CREATURES_MAX 50000
 
 enum { DRAG_LIGHT = -2, DRAG_NONE = -1 };
+enum { TOOL_LOOK, TOOL_STONE, TOOL_ERASE };  // what the left mouse button does in the world
 
 // Windows beside the panel, one at a time. The world keeps running.
 typedef enum { PAGE_NONE, PAGE_MECHANICS, PAGE_STATISTICS, PAGE_LINEAGES } Page;
@@ -39,7 +44,8 @@ static const Color DIM_TEXT = {150, 160, 175, 255};
 static const Color CHART = {57, 135, 229, 255};  // all bars have the same colour; only cell types have their own
 
 // Choices for a new world; floats because the sliders need them
-typedef struct { float creatures, width, height; int kind; } WorldSetup;
+#define KEEP_TERRAIN TERRAIN_KIND_COUNT
+typedef struct { float creatures, width, height; int kind, terrain; } WorldSetup;  // terrain: a TerrainKind or KEEP_TERRAIN
 
 typedef struct { float x, y, age, life; } Speck;
 
@@ -103,12 +109,26 @@ typedef struct {
     Rectangle inspector;  // area it covers, empty when closed
     bool network_open;    // shows the connections of the selected creature as a diagram
     Rectangle network;
+
+    // The selected creature as it was when last seen. It stays in the inspector after its death, until that is closed.
+    Specimen last_seen;
+    uint32_t last_seen_id, last_seen_lineage, dead_id;
+    double died;
+    // The first creatures of the lineages it descends from, copied because those can be forgotten
+    Lineage timeline[TIMELINE_MAX];
+    int timeline_count, timeline_first;  // the second: the leftmost one shown
+    int ancestor;        // the one shown in the inspector instead of the creature, or -1
+    bool timeline_open;
+    Rectangle timeline_box;
     SimStats stats;  // refreshed a few times per second, not every frame
     double next_stats;
     int history[HISTORY];
     int history_count;
     double next_sample;
     float step_ms;  // smoothed
+    int tool;
+    bool brushing;
+    Vector2 brushed;  // where the brush was in the last frame
     int drag;  // DRAG_NONE, DRAG_LIGHT or the number of a vent
     Speck specks[SPECKS], bubbles[BUBBLES];
     double specks_time;
@@ -149,7 +169,7 @@ static void show_world(App *app) {
         SetTextureWrap(app->water, TEXTURE_WRAP_REPEAT);
         fit_camera(app);
     }
-    app->selected_id = 0;
+    app->selected_id = app->last_seen_id = app->dead_id = 0;  // creatures are numbered from the start again
     app->next_stats = app->next_census = 0;
     memset(app->chart_lines, 0, sizeof app->chart_lines);  // they belong to the other world
     memset(app->looks, 0, sizeof app->looks);
@@ -161,8 +181,11 @@ static void restart(App *app, uint64_t seed) {
     app->ground = -1;
     app->banner = (Rectangle){0};
     if ((int)s->params.world != app->setup.kind) sim_set_world(s, app->setup.kind);  // otherwise what was set stays
-    sim_reset(s, seed, (int)(app->setup.width + 0.5f), (int)(app->setup.height + 0.5f),
-              (int)(app->setup.creatures + 0.5f));
+    if (app->setup.terrain == TERRAIN_OPEN) terrain_build(s, TERRAIN_OPEN);
+    sim_reset(s, seed, (int)(app->setup.width + 0.5f), (int)(app->setup.height + 0.5f), 0);
+    if (app->setup.terrain == TERRAIN_MAP) terrain_build(s, TERRAIN_MAP);
+    app->setup.terrain = KEEP_TERRAIN;
+    sim_spawn_random(s, (int)(app->setup.creatures + 0.5f));
     app->setup.width = s->width;  // the size really used
     app->setup.height = s->height;
     show_world(app);
@@ -171,7 +194,7 @@ static void restart(App *app, uint64_t seed) {
 }
 
 static int find_selected(App *app) {
-    if (app->selected_id)
+    if (app->selected_id && app->selected_id != app->dead_id)
         for (int i = 0; i < app->sim->creature_count; i++)
             if (app->sim->bodies[i].id == app->selected_id) {
                 int cells = app->sim->bodies[i].cell_count;  // it may have lost some
@@ -181,11 +204,46 @@ static int find_selected(App *app) {
     return -1;
 }
 
+// Where the creature is that the inspector shows: the selected one, a copy of it after its death, or one of its ancestors.
+// Returns -1 if there is none.
+static int find_shown(App *app) {
+    if (!app->selected_id) return -1;
+    Sim *s = app->sim;
+    int i = find_selected(app);
+    if (i >= 0) {
+        sim_copy(s, i, &app->last_seen);
+        if (app->last_seen_id != app->selected_id) {
+            const Lineage *chain[TIMELINE_MAX];
+            app->timeline_count = lineage_history(s->lineages, s->lineage_of[i], chain, TIMELINE_MAX);
+            for (int k = 0; k < app->timeline_count; k++) app->timeline[k] = *chain[k];
+            app->timeline_first = TIMELINE_MAX;  // as far to the right as possible
+            app->ancestor = -1;
+            app->last_seen_id = app->selected_id;
+            app->last_seen_lineage = s->lineages->slots[s->lineage_of[i]].id;
+        }
+    } else if (app->last_seen_id != app->selected_id) {
+        app->selected_id = 0;  // died before it was shown
+        return -1;
+    } else if (app->dead_id != app->selected_id) {
+        app->dead_id = app->selected_id;
+        app->died = s->time;
+    }
+    if (i < 0 || app->ancestor >= 0) {
+        Specimen newborn;
+        if (app->ancestor >= 0) newborn = sim_newborn(s, &app->timeline[app->ancestor].dna);
+        sim_exhibit(s, app->ancestor >= 0 ? &newborn : &app->last_seen);
+        i = EXHIBIT;
+    }
+    if (app->selected_part >= s->plans[i].count) app->selected_part = s->plans[i].count - 1;
+    return i;
+}
+
 static void pick_creature(App *app, Vector2 p) {
     const Sim *s = app->sim;
     p.x -= floorf(p.x / s->width) * s->width;
     float best = 4.0f;  // squared pick distance
     app->selected_id = 0;
+    app->ancestor = -1;
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
         float px = wrap_delta(p.x - b->x, s->width), py = p.y - b->y;
@@ -214,6 +272,7 @@ static void visit_body(App *app, const BodyPlan *body, Filter filter) {
     const Body *b = &app->sim->bodies[i];
     app->selected_id = b->id;
     app->selected_part = 0;
+    app->ancestor = -1;
     app->camera.zoom = fmaxf(app->camera.zoom, 14);
     // In the middle of what the inspector and the diagram leave free
     float right = GetScreenWidth() - INSPECTOR_W - 12.0f - (app->network_open ? NETWORK_W + 8 : 0);
@@ -244,6 +303,7 @@ static void leave_ground(App *app) {
 
 static void open_setup(App *app) {
     app->draft = app->setup;
+    app->draft.terrain = app->world->stone_count > 0 ? KEEP_TERRAIN : TERRAIN_OPEN;
     app->setup_open = true;
 }
 
@@ -284,7 +344,7 @@ static bool drag_handles(App *app, Vector2 mouse) {
 static bool mouse_over_ui(const App *app) {
     Vector2 mouse = GetMousePosition();
     return mouse.x < PANEL_W || CheckCollisionPointRec(mouse, app->inspector) ||
-           CheckCollisionPointRec(mouse, app->network) ||
+           CheckCollisionPointRec(mouse, app->network) || CheckCollisionPointRec(mouse, app->timeline_box) ||
            CheckCollisionPointRec(mouse, app->banner) || CheckCollisionPointRec(mouse, app->page_box);
 }
 
@@ -302,6 +362,9 @@ static void toggle_page(App *app, Page page) {
     app->next_census = 0;
 }
 
+// Always the same on the screen: zoomed in, it paints single tiles
+static float brush_radius(const App *app) { return fmaxf(0.5f * WATER_TILE, 12 / app->camera.zoom); }
+
 static void handle_input(App *app) {
     if (IsWindowResized()) fit_camera(app);
     if (app->setup_open || app->grounds_open) return;
@@ -314,10 +377,14 @@ static void handle_input(App *app) {
         if (IsKeyPressed(KEY_S)) toggle_page(app, PAGE_STATISTICS);
         if (IsKeyPressed(KEY_L)) toggle_page(app, PAGE_LINEAGES);
         if (IsKeyPressed(KEY_F)) fit_camera(app);
+        if (IsKeyPressed(KEY_B)) app->tool = app->tool == TOOL_STONE ? TOOL_LOOK : TOOL_STONE;
+        if (IsKeyPressed(KEY_E)) app->tool = app->tool == TOOL_ERASE ? TOOL_LOOK : TOOL_ERASE;
+        if (IsKeyPressed(KEY_ESCAPE)) app->tool = TOOL_LOOK;
     }
 
     Vector2 mouse = GetMousePosition();
-    if (app->drag == DRAG_NONE && mouse_over_ui(app)) return;
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) app->brushing = false;
+    if (app->drag == DRAG_NONE && !app->brushing && mouse_over_ui(app)) return;
 
     float wheel = GetMouseWheelMove();
     if (wheel != 0) {
@@ -336,6 +403,15 @@ static void handle_input(App *app) {
     app->camera.target.y += fminf(fmaxf(centre.y, 0), app->sim->height) - centre.y;
     Vector2 world = GetScreenToWorld2D(mouse, app->camera);
     world.x -= floorf(world.x / app->sim->width) * app->sim->width;
+    if (app->tool != TOOL_LOOK) {
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            app->brushing = true;
+            app->brushed = world;
+        }
+        if (app->brushing) sim_paint_stone(app->sim, app->brushed.x, app->brushed.y, world.x, world.y, brush_radius(app), app->tool == TOOL_STONE);
+        app->brushed = world;
+        return;
+    }
     if (!drag_handles(app, world) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) pick_creature(app, world);
 }
 
@@ -577,6 +653,17 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
     int sel = find_selected(app);
     if (sel >= 0) draw_views(app, sel, ox);
     Quads *q = &app->quads;
+    if (s->stone_count > 0) {
+        const float half = 0.5f * WATER_TILE;
+        int left = (int)fmaxf(0, (lo.x - ox) / WATER_TILE), right = (int)fminf((float)s->water_w - 1, (hi.x - ox) / WATER_TILE);
+        int top = (int)fmaxf(0, lo.y / WATER_TILE), bottom = (int)fminf((float)s->water_h - 1, hi.y / WATER_TILE);
+        for (int y = top; y <= bottom; y++)
+            for (int x = left; x <= right; x++)
+                if (s->stone[y * s->water_w + x]) {
+                    int shade = (int)((unsigned)(x * 7919 + y * 104729) * 2654435761u >> 29);  // uneven like real stone
+                    quad(q, (x + 0.5f) * WATER_TILE + ox, (y + 0.5f) * WATER_TILE, half, 0, (Color){(unsigned char)(84 + shade), (unsigned char)(78 + shade), (unsigned char)(76 + shade), 255});
+                }
+    }
     for (int i = 0; i < s->food_count; i++) {
         const Food *f = &s->food[i];
         float x = f->x + ox, y = f->y;
@@ -608,7 +695,7 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
             if (details && g->type == CELL_GRAB) {  // dark palm
                 quad(q, x, y, 0.22f * b->co, 0.22f * b->si, (Color){5, 60, 66, 255});
             }
-            if (details && g->type == CELL_MOUTH && g->setting > 0) {
+            if (details && g->type == CELL_MOUTH && g->setting >= DIET_BOTH) {
                 float half = jaws_size(g) / 2;
                 quad(q, x, y, half * b->co, half * b->si, (Color){JAWS.r, JAWS.g, JAWS.b, 255});
             }
@@ -677,6 +764,11 @@ static void draw_world(App *app) {
         at.x += c * w;
         if (flat) DrawRing(at, depth - px, depth, 0, 360, 96, Fade(light, 0.3f));
         DrawCircleV(at, 6 * px, light);
+    }
+
+    if (app->tool != TOOL_LOOK && !mouse_over_ui(app) && !app->setup_open && !app->grounds_open) {
+        Vector2 at = GetScreenToWorld2D(GetMousePosition(), app->camera);
+        DrawCircleLinesV(at, brush_radius(app), app->tool == TOOL_STONE ? RAYWHITE : (Color){255, 120, 110, 255});
     }
 
     // Dim the repeated parts, so it is clear where the world itself is
@@ -824,15 +916,14 @@ static void draw_panel(App *app) {
     draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 64});
     y += 76;
 
-    DrawText(is_flat(s) ? "Click a creature to inspect it. Drag the yellow\ndot to move the light."
-                        : "Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
+    GuiToggleGroup((Rectangle){16, y, 78, 20}, "Look;Stone;Erase", &app->tool);
     float bottom = (float)GetScreenHeight();
     if (GuiButton((Rectangle){16, bottom - 86, 57, 24}, "Mechanics")) toggle_page(app, PAGE_MECHANICS);
     if (GuiButton((Rectangle){76, bottom - 86, 57, 24}, "Statistics")) toggle_page(app, PAGE_STATISTICS);
     if (GuiButton((Rectangle){136, bottom - 86, 57, 24}, "Lineages")) toggle_page(app, PAGE_LINEAGES);
     if (GuiButton((Rectangle){196, bottom - 86, 58, 24}, "Grounds")) app->grounds_open = true;
-    DrawText("M mechanics, S statistics, L lineages, G grounds", 16, (int)bottom - 52, 10, DIM_TEXT);
-    DrawText("Space pause, T turbo, R restart, F fit view", 16, (int)bottom - 36, 10, DIM_TEXT);
+    DrawText(is_flat(s) ? "Drag the yellow dot to move the light" : "Drag the yellow dot for light, vents to move", 16, (int)bottom - 52, 10, DIM_TEXT);
+    DrawText("Space pause, T turbo, F fit, B stone, E erase", 16, (int)bottom - 36, 10, DIM_TEXT);
     DrawText("Wheel to zoom, right-drag to pan", 16, (int)bottom - 20, 10, DIM_TEXT);
 }
 
@@ -900,7 +991,7 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
                          (Vector2){l.size * 0.5f, l.size * 0.2f}, cell->setting * 90.0f, (Color){15, 40, 70, 255});
     if (cell->type == CELL_GRAB)
         DrawRectangleRec((Rectangle){r.x + r.width * 0.28f, r.y + r.height * 0.28f, r.width * 0.44f, r.height * 0.44f}, (Color){5, 60, 66, 255});
-    if (cell->type == CELL_MOUTH && cell->setting > 0) {
+    if (cell->type == CELL_MOUTH && cell->setting >= DIET_BOTH) {
         float size = jaws_size(cell) * r.width;
         DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, JAWS);
     }
@@ -914,6 +1005,12 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
         DrawCircleV(middle, l.size * 0.18f, SEES_COLORS[cell->setting]);
     }
     return r;
+}
+
+static void draw_small_body(const BodyPlan *plan, Rectangle r) {
+    DrawRectangleRec(r, (Color){16, 22, 30, 255});
+    BodyLayout l = fit_body(plan, r, 6, 12);
+    for (int k = 0; k < plan->count; k++) draw_cell(l, &plan->cells[k]);
 }
 
 // The whole body. Clicking a part selects it.
@@ -971,14 +1068,15 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     info_row(x, y, "Weight", TextFormat("%.1f", stats->mass));
     info_row(x, y, "Built for", TextFormat("%.1f energy", energy_value(s->prices[creature].of[part->type])));
     info_row(x, y, "Stores", TextFormat("%.0f energy", stats->storage));
-    if (part->type == CELL_LEAF) {
+    bool in_world = app->ancestor < 0;
+    if (part->type == CELL_LEAF && in_world) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
         info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
         info_row(x, y, "Can use", TextFormat("%.0f %% of food, %.0f %% of prey", 100 - 100 * prey_share(part->setting), 100 * prey_share(part->setting)));
-        if (part->setting > 0) {
+        if (part->setting >= DIET_BOTH) {
             bool connected = wiring->connected >> app->selected_part & 1;
             float bite = connected ? fmaxf(0, sim_input(s, creature, app->selected_part)) : g->traits[TRAIT_BITE];
             info_row(x, y, "Bites", TextFormat("at %.0f %%%s", 100 * bite, connected ? "" : " (default)"));
@@ -1002,7 +1100,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     } else if (part->type == CELL_EYESPOT) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
-        info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
+        if (in_world) info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
         info_row(x, y, "Faces", DIRECTIONS[part->setting]);
     }
     int in = 0, out = 0;
@@ -1025,7 +1123,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
 
 static void draw_inspector(App *app) {
     const Sim *s = app->sim;
-    int sel = find_selected(app);
+    int sel = find_shown(app);
     if (sel < 0) {
         app->inspector = app->network = (Rectangle){0};
         return;
@@ -1039,16 +1137,24 @@ static void draw_inspector(App *app) {
     DrawRectangleRec(box, (Color){26, 31, 40, 245});
     DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
 
-    DrawText(TextFormat("Creature #%u", b->id), (int)x, (int)y, 20, RAYWHITE);
+    const Lineage *ancestor = app->ancestor >= 0 ? &app->timeline[app->ancestor] : NULL;
+    DrawText(ancestor ? TextFormat("First of #%u", ancestor->id) : TextFormat("Creature #%u", b->id), (int)x, (int)y, 20, RAYWHITE);
+    if (!ancestor && app->dead_id == app->selected_id) DrawText("DEAD", (int)(box.x + box.width) - 76, (int)y + 5, 10, (Color){255, 110, 100, 255});
     bool close = GuiButton((Rectangle){box.x + box.width - 38, y - 2, 24, 22}, "x");
     y += 32;
-    info_row(x, &y, "Lineage", TextFormat("#%u, generation %d", s->lineages->slots[s->lineage_of[sel]].id, b->generation));
-    info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
-    info_row(x, &y, "Divides at", TextFormat("%.1f energy", energy_value(b->divide_at)));
+    if (ancestor) {
+        info_row(x, &y, "Lineage", TextFormat("#%u, generation %d", ancestor->id, ancestor->first_generation));
+        info_row(x, &y, "Began", TextFormat("after %.0f s", ancestor->start));
+        info_row(x, &y, "Came from", ancestor->from ? TextFormat("lineage #%u", ancestor->from) : "no other lineage");
+    } else {
+        info_row(x, &y, "Lineage", TextFormat("#%u, generation %d", app->last_seen_lineage, b->generation));
+        info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
+        info_row(x, &y, "Divides at", TextFormat("%.1f energy, to %.0f deg.", energy_value(b->divide_at), 360 * g->traits[TRAIT_CHILD_SIDE]));
+    }
     info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", (b->upkeep + b->effort) * s->params.upkeep));
     info_row(x, &y, "Weight", TextFormat("%.1f", 1 / b->inv_mass));
     info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
-    info_row(x, &y, "Age", TextFormat("%.0f s", b->age));
+    if (!ancestor) info_row(x, &y, "Age", TextFormat(app->dead_id == app->selected_id ? "%.0f s, died after %.0f s" : "%.0f s", b->age, app->died));
     info_row(x, &y, "Wears out by", TextFormat("%.1f damage per 100 s", 100 * (s->params.wear + b->dna_damage)));
     info_row(x, &y, "Heals / DNA repair", TextFormat("%.0f %% / %.0f %%", 100 * g->traits[TRAIT_HEAL], 100 * g->traits[TRAIT_DNA_REPAIR]));
     info_row(x, &y, "Lost cells", TextFormat("%d, regrows with %.0f %%", b->missing, 100 * g->traits[TRAIT_REGROW]));
@@ -1072,6 +1178,8 @@ static void draw_inspector(App *app) {
     y += 4;
     if (GuiButton((Rectangle){x, y, 124, 22}, app->network_open ? "Hide network" : "Show network")) app->network_open = !app->network_open;
     bool another = GuiButton((Rectangle){x + 134, y, 124, 22}, "Visit another like it");
+    y += 28;
+    if (GuiButton((Rectangle){x, y, (float)width, 22}, app->timeline_open ? "Hide evolution" : "Show how it evolved")) app->timeline_open = !app->timeline_open;
     y += 30;
     box.height = y - box.y + 6;
     app->inspector = box;
@@ -1105,7 +1213,7 @@ static void draw_network(App *app) {
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide"};
     static const char *const COLUMNS[3] = {"Senses", "Neurons", "Actions"};
     static const char ARROWS[4] = {'>', 'v', '<', '^'};
-    int sel = find_selected(app);
+    int sel = find_shown(app);
     if (!app->network_open || sel < 0) {
         app->network = (Rectangle){0};
         return;
@@ -1196,12 +1304,53 @@ static void draw_network(App *app) {
              (int)box.x + 14, (int)(box.y + box.height - 18), 10, DIM_TEXT);
 }
 
+// --- Evolution -------------------------------------------------------------
+// The ancestors of the selected creature from the oldest to itself. Clicking one shows it in the inspector.
+static void draw_timeline(App *app) {
+    app->timeline_box = (Rectangle){0};
+    if (!app->timeline_open || app->page != PAGE_NONE || app->inspector.height <= 0 || find_shown(app) < 0) return;
+    int count = app->timeline_count + 1;  // and the creature itself
+    float free_width = GetScreenWidth() - INSPECTOR_W - 12.0f - PANEL_W - 24;
+    int fit = (int)((free_width - 28) / TIMELINE_STEP);
+    if (fit < 2) return;
+    int shown = count < fit ? count : fit;
+    Rectangle box = {PANEL_W + 12, GetScreenHeight() - TIMELINE_H - 12.0f, fmaxf(28.0f + shown * TIMELINE_STEP, 340), TIMELINE_H};
+    app->timeline_box = box;
+    DrawRectangleRec(box, (Color){26, 31, 40, 245});
+    DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
+    float x = box.x + 14, y = box.y + 10;
+    DrawText(TextFormat("How it evolved: %d branches", app->timeline_count - 1), (int)x, (int)y, 10, RAYWHITE);
+    if (app->timeline_first > count - shown) app->timeline_first = count - shown;
+    if (count > shown) {
+        if (GuiButton((Rectangle){box.x + box.width - 66, y - 4, 24, 18}, "<")) app->timeline_first -= shown / 2;
+        if (GuiButton((Rectangle){box.x + box.width - 38, y - 4, 24, 18}, ">")) app->timeline_first += shown / 2;
+        app->timeline_first = app->timeline_first < 0 ? 0 : app->timeline_first > count - shown ? count - shown : app->timeline_first;
+    }
+    y += 20;
+    for (int i = 0; i < shown; i++, x += TIMELINE_STEP) {
+        int at = app->timeline_first + i;
+        bool itself = at == count - 1, chosen = itself ? app->ancestor < 0 : app->ancestor == at;
+        const Lineage *line = itself ? NULL : &app->timeline[at];
+        Rectangle picture = {x, y, 46, 46};
+        draw_small_body(itself ? &app->last_seen.plans : &line->first, picture);
+        bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), picture);
+        if (chosen || hover) DrawRectangleLinesEx(picture, chosen ? 2 : 1, RAYWHITE);
+        if (!itself) DrawText(">", (int)x + 50, (int)y + 18, 10, DIM_TEXT);
+        DrawText(itself ? "itself" : TextFormat("#%u", line->id), (int)x, (int)y + 50, 10, chosen ? RAYWHITE : DIM_TEXT);
+        if (!itself) DrawText(TextFormat("%.0f s", line->start), (int)x, (int)y + 63, 10, DIM_TEXT);
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            app->ancestor = itself ? -1 : at;
+            app->selected_part = 0;
+        }
+    }
+}
+
 static void draw_setup(App *app) {
     // Enter and Escape first belong to a number being typed
     bool typing = app->editing != NULL;
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), (Color){5, 7, 10, 150});
 
-    Rectangle box = {(float)((PANEL_W + GetScreenWidth() - 290) / 2), (float)((GetScreenHeight() - 248) / 2), 290, 248};
+    Rectangle box = {(float)((PANEL_W + GetScreenWidth() - 290) / 2), (float)((GetScreenHeight() - 302) / 2), 290, 302};
     DrawRectangleRec(box, (Color){26, 31, 40, 255});
     DrawRectangleLinesEx(box, 1, (Color){90, 102, 122, 255});
 
@@ -1212,10 +1361,16 @@ static void draw_setup(App *app) {
     slider_row(app, x, &y, "Width", &app->draft.width, WORLD_MIN, WORLD_MAX_W, "%.0f");
     slider_row(app, x, &y, "Height", &app->draft.height, WORLD_MIN, WORLD_MAX_H, "%.0f");
     y += 6;
+    int kind = app->draft.kind;
     GuiToggleGroup((Rectangle){x, y, 118, 24}, "Ocean;Flat", &app->draft.kind);
+    if (app->draft.kind != kind) app->draft.terrain = app->draft.kind == WORLD_FLAT ? TERRAIN_MAP : TERRAIN_OPEN;
     y += 30;
     DrawText(app->draft.kind == WORLD_FLAT ? "Seen from above: one light in the middle,\nnothing sinks, no currents" : "Seen from the side: light from above,\nthings sink, currents from the floor", (int)x, (int)y, 10, DIM_TEXT);
-    y += 36;
+    y += 34;
+    static const char *const ABOUT[] = {"No stone", "A ready-made map of stone", "The stone that is there now"};
+    GuiToggleGroup((Rectangle){x, y, 78, 24}, "Open;Map;Keep", &app->draft.terrain);
+    DrawText(ABOUT[app->draft.terrain], (int)x, (int)y + 30, 10, DIM_TEXT);
+    y += 56;
 
     bool start = GuiButton((Rectangle){x, y, 115, 28}, "Start");
     bool cancel = GuiButton((Rectangle){x + 123, y, 115, 28}, "Cancel");
@@ -1244,7 +1399,7 @@ static const Setting CELL_SETTINGS[] = {
     {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
     {"To build", offsetof(CellStats, build_cost), 0, 20, "%.1f", "Energy needed to build it, released as food when it dies. Applies to new creatures; living ones keep what theirs cost."},
     {"Stores", offsetof(CellStats, storage), 0, 100, "%.1f", "How much it adds to the energy its creature can hold in reserve."},
-    {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.1f", "Heavier bodies are slower to speed up and harder to push away. Above 1 they sink, below 1 they rise."},
+    {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.2f", "Heavier bodies are slower to speed up and harder to push away. Above 1 they sink, below 1 they rise."},
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
 };
 
@@ -1283,6 +1438,7 @@ static const SettingGroup GROUPS[] = {
         {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."},
         {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."},
         {"Bodies sink", offsetof(Params, sink), 0, 5, "%.1f", "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises."},
+        {"Dividing", offsetof(Params, parting), 0, 40, "%.1f", "Force per touching cell that moves a newborn off its parent. At 0 they stay together until something else parts them."},
         {"Grip", offsetof(Params, grip), 0, 40, "%.1f", "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."}}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])
@@ -1417,7 +1573,7 @@ static void draw_tip(const App *app, const char *tip) {
 }
 
 static void draw_statistics(App *app) {
-    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip", "Bite"};
+    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip", "Bite", "Child side"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1644,10 +1800,20 @@ static void update_looks(App *app, const Lineage **rows, int count) {
     }
 }
 
-static void draw_small_body(const BodyPlan *plan, Rectangle r) {
-    DrawRectangleRec(r, (Color){16, 22, 30, 255});
-    BodyLayout l = fit_body(plan, r, 6, 12);
-    for (int k = 0; k < plan->count; k++) draw_cell(l, &plan->cells[k]);
+// Selects any member of a lineage and shows the first one, with those it descends from
+static void show_evolution(App *app, const Lineage *line) {
+    const Sim *s = app->sim;
+    for (int i = 0; i < s->creature_count; i++) {
+        if (&s->lineages->slots[s->lineage_of[i]] != line) continue;
+        app->selected_id = s->bodies[i].id;
+        app->selected_part = 0;
+        app->last_seen_id = 0;
+        find_shown(app);
+        app->ancestor = app->timeline_count - 1;
+        app->timeline_open = true;
+        toggle_page(app, PAGE_LINEAGES);
+        return;
+    }
 }
 
 static void draw_lineages(App *app) {
@@ -1663,7 +1829,8 @@ static void draw_lineages(App *app) {
     bool click = !GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     char tip[160] = "";
 
-    DrawText(TextFormat("A lineage is everyone who descends from the same first ancestor. %d of %u lineages are still alive.", lineages_living(l), l->count),
+    DrawText(TextFormat("Everyone who descends from the same first body, until a child differs too much and begins a branch. %d of %u are alive, %u were branches.",
+                        l->living, l->count, l->branches),
              (int)x, (int)y, 10, DIM_TEXT);
     y += 22;
     DrawText("Share of all creatures over time. Grey: all other lineages.", (int)x, (int)y, 10, RAYWHITE);
@@ -1676,6 +1843,10 @@ static void draw_lineages(App *app) {
         GuiToggle((Rectangle){x + 110 * i, y, 104, 20}, ORDERS[i], &chosen);
         if (chosen) app->lineage_order = (LineageOrder)i;
     }
+    DrawText("Branch at", (int)x + 400, (int)y + 5, 10, DIM_TEXT);
+    slider(app, (Rectangle){x + 460, y, 120, 20}, (Rectangle){x + 586, y, 50, 20}, &app->sim->params.branch_at, 0, 1, "%.2f");
+    if (CheckCollisionPointRec(mouse, (Rectangle){x + 400, y, 236, 20}))
+        TextCopy(tip, "Share of its cells in which a child must differ from the first body to begin a branch. At 1, none ever do.");
     y += 30;
     for (int i = 0; i < (int)(sizeof COLUMNS / sizeof COLUMNS[0]); i++) DrawText(COLUMNS[i].name, (int)x + COLUMNS[i].x, (int)y, 10, DIM_TEXT);
     y += 16;
@@ -1689,7 +1860,17 @@ static void draw_lineages(App *app) {
         Color ink = line->living ? RAYWHITE : DIM_TEXT;
         if (shown >= 0) DrawRectangle((int)x, at, 10, 10, LINEAGE_COLORS[shown]);
         DrawText(TextFormat("#%u", line->id), (int)x + 16, at, 10, ink);
-        draw_small_body(&line->first, (Rectangle){x + 72, y, 40, 40});
+        if (line->from) DrawText(TextFormat("of #%u", line->from), (int)x, at + 14, 10, DIM_TEXT);
+        Rectangle founder = {x + 72, y, 40, 40};
+        draw_small_body(&line->first, founder);
+        if (line->living && CheckCollisionPointRec(mouse, founder)) {
+            DrawRectangleLinesEx(founder, 1, RAYWHITE);
+            TextCopy(tip, "The first body of this lineage. Click to see how it evolved.");
+            if (click) {
+                show_evolution(app, line);
+                return;
+            }
+        }
         bool known = line->living && app->looks[i].id == line->id;
         if (!line->living) DrawText("extinct", (int)x + 122, at, 10, DIM_TEXT);
         for (int k = 0; k < LINEAGE_BODIES && known; k++) {
@@ -1777,6 +1958,7 @@ static void draw_ui(App *app) {
     draw_panel(app);
     draw_inspector(app);
     draw_network(app);
+    draw_timeline(app);
     if (app->ground >= 0) draw_ground_banner(app);
     if (app->page == PAGE_MECHANICS) draw_mechanics(app);
     else if (app->page == PAGE_STATISTICS) draw_statistics(app);
@@ -1799,7 +1981,7 @@ int main(int argc, char **argv) {
     GuiSetStyle(DEFAULT, BASE_COLOR_NORMAL, 0x2f3846ff);
     GuiSetStyle(DEFAULT, BORDER_COLOR_NORMAL, 0x4a5568ff);
 
-    App app = {.speed = 1.0f, .drag = DRAG_NONE, .setup = {1500, 640, 400}, .ground = -1};
+    App app = {.speed = 1.0f, .drag = DRAG_NONE, .setup = {1500, 640, 400}, .ground = -1, .ancestor = -1};
     app.sim = app.world = sim_create(1, 0);
     if (!app.sim) {
         CloseWindow();

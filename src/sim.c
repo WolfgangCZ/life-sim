@@ -15,25 +15,25 @@
 
 const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     //                  name      upkeep build  storage weight toughness  color
-    [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  70, 200,  90,
+    [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.1f, 1.0f},  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
     [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f}, 235, 160,  60,
         "Eats food it finds and pieces it bites off other creatures. The better it is at one, the worse at the other. When full, it stops eating. Heavy enough to sink."},
-    [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  90, 190, 250,
+    [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.1f, 1.0f},  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
-    [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 200, 120, 235,
+    [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 200, 120, 235,
         "Combines the signals it receives with its function and passes on the result."},
     [CELL_SHELL]    = {"Shell",    {0.01f, 2.0f,  0.0f, 3.0f, 5.0f}, 150, 158, 170,
         "Withstands much more damage than other cells and costs little, but is heavy and stores no energy."},
-    [CELL_FAT]      = {"Fat",      {0.03f, 4.0f, 60.0f, 2.0f, 1.0f}, 245, 228, 140,
-        "Stores much more energy than other cells, but is heavier. Reports how full the reserve of the creature is."},
-    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 235,  70,  80,
+    [CELL_FAT]      = {"Fat",      {0.03f, 4.0f, 60.0f, 0.9f, 1.0f}, 245, 228, 140,
+        "Stores much more energy than other cells, and is the only one that floats. Reports how full the reserve of the creature is."},
+    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
-    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.0f, 1.0f}, 236, 242, 248,
+    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.1f, 1.0f}, 236, 242, 248,
         "Sees food or creatures, but not through its own body. The narrower the view, the farther it sees."},
-    [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.0f, 1.0f},  20, 165, 165,
+    [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.1f, 1.0f},  20, 165, 165,
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
-    [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.0f, 1.0f},  95,  90, 215,
+    [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.1f, 1.0f},  95,  90, 215,
         "Senses how bright it is, and in which direction the light comes from, measured from the side with the yellow spot. Sees nothing else."},
 };
 
@@ -47,7 +47,7 @@ Params sim_normal_params(WorldKind world) {
         .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
         .sight = 12.0f, .sight_cost = 0.06f,
-        .grip = 20.0f, .grip_upkeep = 0.05f,
+        .branch_at = 0.5f, .parting = 4.0f, .grip = 20.0f, .grip_upkeep = 0.05f,
     };
     for (int t = 0; t < CELL_TYPE_COUNT; t++) p.cells[t] = CELL_DEFS[t].normal;
     if (world == WORLD_FLAT) {
@@ -89,6 +89,7 @@ static const float SEEN_HALF = 3.0f;   // an eye that sees this many things repo
 static const float PLUME_WIDTH = 16.0f;   // half width of the rising water above a vent
 static const float SWAY = 14.0f;          // how far plumes lean to the sides
 static const float SWAY_SPEED = 0.25f;
+#define STONE_AT_WALL 1  // the number of all stone that is connected to the surface or the floor
 static const float VENT_STRENGTH[VENTS] = {1.0f, 0.7f, 0.85f};
 
 // --- Random ---------------------------------------------------------------
@@ -149,6 +150,49 @@ static int tile_at(const Sim *s, float x, float y) {
 }
 static int water_at(const Sim *s, float x, float y) {
     return clampi((int)y / WATER_TILE, 0, s->water_h - 1) * s->water_w + mini((int)x / WATER_TILE, s->water_w - 1);
+}
+
+// --- Stone ----------------------------------------------------------------
+typedef struct { float nx, ny, depth; } Contact;  // the direction out of the stone, and how deep something is in it
+
+// Where a disc touches stone. Tiles beside each other are one wall, so that nothing catches on the seams.
+static int stone_contacts(const Sim *s, float x, float y, float radius, Contact out[4]) {
+    int w = s->water_w, h = s->water_h, n = 0;
+    int px = mini((int)x / WATER_TILE, w - 1), py = clampi((int)floorf(y / WATER_TILE), 0, h - 1);
+#define STONE(TX, TY) ((TY) >= 0 && (TY) < h && s->stone[(TY) * w + wrap_index(TX, w)])
+    float left = x - px * WATER_TILE, top = y - py * WATER_TILE;  // distances to the sides of its own tile
+    float to_side[4] = {WATER_TILE - left, WATER_TILE - top, left, top};
+    if (STONE(px, py)) {  // its middle is inside: out through the closest open side
+        int best = -1;
+        for (int k = 0; k < 4; k++)
+            if (!STONE(px + DX[k], py + DY[k]) && py + DY[k] >= 0 && py + DY[k] < h && (best < 0 || to_side[k] < to_side[best])) best = k;
+        if (best >= 0) {
+            out[0] = (Contact){(float)DX[best], (float)DY[best], to_side[best] + radius};
+            return 1;
+        }
+        int open = s->beside_stone[py * w + px];
+        float dx = wrap_delta((open % w + 0.5f) * WATER_TILE - x, s->width), dy = (open / w + 0.5f) * WATER_TILE - y, d = sqrtf(dx * dx + dy * dy) + 1e-6f;
+        out[0] = (Contact){dx / d, dy / d, d};
+        return 1;
+    }
+    for (int k = 0; k < 4; k++)
+        if (to_side[k] < radius && STONE(px + DX[k], py + DY[k])) out[n++] = (Contact){(float)-DX[k], (float)-DY[k], radius - to_side[k]};
+    for (int k = 0; k < 4; k++) {  // corners, unless they belong to a wall
+        int turn = (k + 1) % 4, cx = DX[k] + DX[turn], cy = DY[k] + DY[turn];
+        float dx = to_side[k], dy = to_side[turn], d2 = dx * dx + dy * dy;
+        if (d2 >= radius * radius || !STONE(px + cx, py + cy) || STONE(px + cx, py) || STONE(px, py + cy)) continue;
+        float d = sqrtf(d2) + 1e-6f, ax = (DX[k] ? dx : dy) / d, ay = (DX[k] ? dy : dx) / d;
+        out[n++] = (Contact){-cx * ax, -cy * ay, radius - d};
+    }
+#undef STONE
+    return n;
+}
+
+static bool beside_stone(const Sim *s, float x, float y) { return s->stone_count > 0 && s->near_stone[water_at(s, x, y)]; }
+
+static bool in_stone(const Sim *s, float x, float y, float radius) {
+    Contact contacts[4];
+    return beside_stone(s, x, y) && stone_contacts(s, x, y, radius, contacts) > 0;
 }
 
 // A run of sorted items near a position. The shift is added to distances across an edge.
@@ -282,7 +326,7 @@ static void plan_divisions(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) plan_division(context, i);
 }
 
-// A child belongs to the lineage of its parent. Without one (-1) a new lineage begins.
+// A child belongs to the lineage of its parent or a new branch of it. Without a parent (-1) a new lineage begins.
 static void creature_add(Sim *s, const Creature *c, int parent) {
     int i = s->creature_count++;
     s->bodies[i] = c->body;
@@ -294,8 +338,8 @@ static void creature_add(Sim *s, const Creature *c, int parent) {
     s->signals[i] = (Signals){0};
     s->contents[i] = (Contents){0};
     s->damage[i] = (Damage){0};
-    if (parent < 0) s->lineage_of[i] = lineage_begin(s->lineages, &c->plan, s->time);
-    else lineage_birth(s->lineages, s->lineage_of[i] = s->lineage_of[parent], c->body.generation);
+    if (parent < 0) s->lineage_of[i] = lineage_begin(s->lineages, &c->plan, &c->dna, s->time);
+    else s->lineage_of[i] = lineage_birth(s->lineages, s->lineage_of[parent], &c->plan, &c->dna, c->body.generation, s->params.branch_at, s->time);
     plan_division(s, i);
 }
 
@@ -480,6 +524,7 @@ static bool lose_cells(Sim *s, int i, int biter) {
 static bool spot_is_free(const Sim *s, float x, float y, int creature) {
     if (y < 0.5f || y > s->height - 0.5f) return false;
     x = wrap_position(x, s->width);
+    if (in_stone(s, x, y, 0.5f)) return false;
     Range ranges[9];
     int n = nearby(s, x, y, 1.0f, ranges);
     for (int r = 0; r < n; r++)
@@ -560,8 +605,9 @@ static void regrow(Sim *s, int i) {
     plan_division(s, i);
 }
 
-// Builds the next child beside its parent. Returns false if there is no space or it costs too much; then
-// the parent tries again later, at another place. Gives the same result when called again in the same
+// Builds the next child on top of its parent, half a cell to the side its DNA says and turned the same way. The two
+// then move apart, see part_from, and push others aside. Returns false if stone is in the way or it costs too much;
+// then the parent tries again later. Gives the same result when called again in the same
 // step: first to test in parallel, then to carry it out.
 static bool divide(const Sim *s, int i, Creature *child) {
     const Body *p = &s->bodies[i];
@@ -572,11 +618,29 @@ static bool divide(const Sim *s, int i, Creature *child) {
     child->body = body_make(&s->params, &rng, &child->plan, child->wiring.count, p->x, p->y, 0, p->generation + 1);
     Body *b = &child->body;
     b->energy = mini((p->energy - cost) / 2, b->max_energy);
-    float a = rnd(&rng) * TAU;
-    float dist = p->radius + b->radius + rnd_range(&rng, 0.2f, 3.0f);
-    b->x = wrap_position(b->x + cosf(a) * dist, s->width);
-    b->y += sinf(a) * dist;
-    return space_is_free(s, b, &child->plan);
+    float a = p->angle + s->plans[i].traits[TRAIT_CHILD_SIDE] * TAU;
+    b->angle = p->angle;
+    b->co = p->co;
+    b->si = p->si;
+    b->vx = p->vx;
+    b->vy = p->vy;
+    b->parting_from = p->id;
+    b->x = wrap_position(b->x + 0.5f * cosf(a), s->width);
+    b->y += 0.5f * sinf(a);
+
+    // What sticks out of the surface or the floor moves the child inside
+    float out_above = 0, out_below = 0, x, y;
+    for (int k = 0; k < child->plan.count; k++) {
+        body_cell_position(b, &child->plan.cells[k], &x, &y);
+        out_above = fmaxf(out_above, 0.5f - y);
+        out_below = fmaxf(out_below, y - (s->height - 0.5f));
+    }
+    b->y += out_above - out_below;
+    for (int k = 0; k < child->plan.count; k++) {
+        body_cell_position(b, &child->plan.cells[k], &x, &y);
+        if (in_stone(s, wrap_position(x, s->width), y, 0.5f)) return false;
+    }
+    return true;
 }
 
 static void carry_out_division(Sim *s, int i) {
@@ -845,6 +909,20 @@ ALWAYS_INLINE Toucher toucher(const Sim *s, int creature, int cell) {
     return (Toucher){.creature = creature, .cell = cell, .x = s->item_x[n], .y = s->item_y[n], .touch = s->item_touch[n]};
 }
 
+// A child lies on top of its parent at first. Until they have separated, they only push each other gently apart, along
+// the line between their middles: the usual contact would throw them apart, or lock large bodies into each other.
+static void part_from(const Sim *s, Body *a, const Body *b) {
+    float dx = wrap_delta(a->x - b->x, s->width), dy = a->y - b->y, d = sqrtf(dx * dx + dy * dy);
+    if (d < 1e-4f) {
+        dx = a->id > b->id ? 1.0f : -1.0f;
+        dy = 0;
+        d = 1;
+    }
+    a->fx += s->params.parting * dx / d;
+    a->fy += s->params.parting * dy / d;
+    a->on_parent |= a->parting_from == b->id;
+}
+
 // The cell meets another item, which is less than 1 away. Damage works like the forces: each creature
 // computes only what happens to itself.
 static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx, float dy, float d2) {
@@ -855,6 +933,10 @@ static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx,
     Hold hold = hold_between(s, t->touch, other_touch);
     if (other >= 0) {
         const Body *b = &s->bodies[other];
+        if (a->parting_from == b->id || b->parting_from == a->id) {
+            part_from(s, a, b);
+            return;
+        }
         float px = x + dx * 0.5f, py = y + dy * 0.5f;
         float arx = wrap_delta(px - a->x, s->width), ary = py - a->y;
         float brx = wrap_delta(px - b->x, s->width), bry = py - b->y;
@@ -893,6 +975,22 @@ ALWAYS_INLINE void touch_edges(const Sim *s, Body *b, Toucher *t) {
     float rx = wrap_delta(t->x - b->x, s->width), ry = t->y - b->y;
     float push = STIFFNESS * fmaxf(above, below) - hold.pull;
     apply_force(b, rx, ry, -2 * hold.friction * (b->vx - b->spin * ry), above > 0 ? push : -push);
+    t->touches = true;
+}
+
+// Stone works like the floor
+static void touch_stone(const Sim *s, Body *b, Toucher *t) {
+    Contact contacts[4];
+    int n = stone_contacts(s, t->x, t->y, 0.5f, contacts);
+    if (n == 0) return;
+    Hold hold = hold_between(s, t->touch, 0);
+    float rx = wrap_delta(t->x - b->x, s->width), ry = t->y - b->y;
+    float vx = b->vx - b->spin * ry, vy = b->vy + b->spin * rx;
+    for (int i = 0; i < n; i++) {
+        Contact c = contacts[i];
+        float push = STIFFNESS * at_most_one(c.depth) - hold.pull, slide = 2 * hold.friction * (vy * c.nx - vx * c.ny);
+        apply_force(b, rx, ry, push * c.nx + slide * c.ny, push * c.ny - slide * c.nx);
+    }
     t->touches = true;
 }
 
@@ -1024,6 +1122,17 @@ static void move_food_chunk(void *context, int begin, int end) {
         float y = f->y + f->vy * SIM_DT;
         f->y = clampf(y, FOOD_RADIUS, s->height - FOOD_RADIUS);
         if (f->y != y) f->vy = 0;  // the surface and the floor stop it
+        if (!beside_stone(s, f->x, f->y)) continue;
+        Contact contacts[4];
+        int n = stone_contacts(s, f->x, f->y, FOOD_RADIUS, contacts);
+        for (int k = 0; k < n; k++) {  // and so does stone
+            Contact c = contacts[k];
+            float inward = fminf(0, f->vx * c.nx + f->vy * c.ny);
+            f->x = wrap_position(f->x + c.nx * c.depth, s->width);
+            f->y = clampf(f->y + c.ny * c.depth, FOOD_RADIUS, s->height - FOOD_RADIUS);
+            f->vx -= inward * c.nx;
+            f->vy -= inward * c.ny;
+        }
     }
 }
 
@@ -1298,7 +1407,7 @@ static void act_chunk(void *context, int begin, int end) {
         b->energy -= used;
         change_water(s, &water, b->x, b->y, used);
 
-        b->reaches_food = b->injured = false;
+        b->reaches_food = b->injured = b->on_parent = false;
         s->bitten_by[i] = -1;
         b->effort = 0;
         int first = b->first_cell, count = b->cell_count;
@@ -1308,7 +1417,8 @@ static void act_chunk(void *context, int begin, int end) {
             float x = s->item_x[first + k], y = s->item_y[first + k];
             Toucher touch = {.creature = i, .cell = k, .x = x, .y = y, .touch = s->item_touch[first + k]};
             touch_edges(s, b, &touch);
-            touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_MAX && s->contents[i].of[k] < mouth_full;
+            if (beside_stone(s, x, y)) touch_stone(s, b, &touch);
+            touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_ONLY_PREY && s->contents[i].of[k] < mouth_full;
             touch_neighbours(s, &touch);
             // A damaged cell does less, and its signal is weaker
             float health = above_zero(1 - damage[k] * per_damage[cells[k].type]);
@@ -1415,6 +1525,7 @@ static void finish_chunk(void *context, int begin, int end) {
                     eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k], diet_share(&s->plans[i].cells[k], false), &water);
         }
         b->age += SIM_DT;
+        if (!b->on_parent) b->parting_from = 0;
         if (b->energy <= 0) {
             s->event[i] = EVENT_STARVED;
             continue;
@@ -1527,10 +1638,50 @@ static void update_heat_rows(void *context, int begin, int end) {
     }
 }
 
-static void update_flow(Sim *s) {
+// One sweep over every second row
+static void level_detour_rows(void *context, int begin, int end) {
+    Sim *s = context;
+    int w = s->water_w;
+    for (int i = begin; i < end; i++) {
+        int row = 1 + 2 * i + s->detour_row;
+        if (row >= s->water_h) break;
+        float *d = &s->detour[row * w];
+        const int *part = &s->stone_part[row * w];
+        for (int x = 0; x < w; x++)
+            if (!part[x]) d[x] += 1.9f * (0.25f * (d[x - w] + d[x + w] + d[x > 0 ? x - 1 : w - 1] + d[x + 1 < w ? x + 1 : 0]) - d[x]);
+    }
+}
+
+// Water flows along lines of equal value in the stream function, so it cannot enter a piece of stone if the
+// value is the same all over it: 0 for what is connected to the surface or the floor, else the average of
+// what it would be there without stone. The difference fades out around the stone as smoothly as possible. It
+// is kept for the next time, because the flow changes slowly, so a few sweeps are enough to keep up.
+static void flow_around_stone(Sim *s, int sweeps) {
+    static double sum[MAX_WATER_TILES + 2];
+    static int size[MAX_WATER_TILES + 2];
+    int corners = (s->water_h + 1) * s->water_w;
+    memset(sum, 0, sizeof sum[0] * (s->stone_parts + 1));
+    memset(size, 0, sizeof size[0] * (s->stone_parts + 1));
+    for (int i = 0; i < corners; i++) {
+        sum[s->stone_part[i]] += s->stream[i];
+        size[s->stone_part[i]]++;
+    }
+#define LEVEL(PART) ((PART) == STONE_AT_WALL ? 0 : (float)(sum[PART] / size[PART]))
+    for (int i = 0; i < corners; i++)
+        if (s->stone_part[i]) s->detour[i] = LEVEL(s->stone_part[i]) - s->stream[i];
+    for (int i = 0; i < 2 * sweeps; i++) {
+        s->detour_row = i % 2;
+        jobs_run(s->jobs, s->water_h / 2, 8, level_detour_rows, s);
+    }
+    for (int i = 0; i < corners; i++) s->stream[i] = s->stone_part[i] ? LEVEL(s->stone_part[i]) : s->stream[i] + s->detour[i];
+#undef LEVEL
+}
+
+static void update_flow(Sim *s, int sweeps) {
     bool flat = s->params.world == WORLD_FLAT;
     jobs_run(s->jobs, s->water_h + 1, 8, flat ? update_whirl_rows : update_stream_rows, s);
     jobs_run(s->jobs, s->water_h, 8, flat ? update_warm_light_rows : update_heat_rows, s);
+    if (s->stone_count > 0 && s->params.flow > 0) flow_around_stone(s, sweeps);
 }
 
 // Energy moving from tile a to its neighbour b when the given share of a tile flows that way
@@ -1539,27 +1690,45 @@ static Energy carried(Energy a, Energy b, float share, float spread) {
     return (Energy)(share * (float)(share > 0 ? a : b) + spread * (float)(a - b));
 }
 
+// The share that the flow carries through a side. Where stone leaves only a narrow gap, the water can be so fast that
+// more would leave a tile than is in it.
+static float carried_share(const Sim *s, float flow) {
+    float share = flow * (WATER_STEPS * SIM_DT / (WATER_TILE * WATER_TILE));
+    return s->stone_count > 0 ? clampf(share, -0.24f, 0.24f) : share;
+}
+
 // Both tiles at a side compute the same amount, so whatever leaves one enters the other
 static void move_water_rows(void *context, int begin, int end) {
     Sim *s = context;
     int w = s->water_w, h = s->water_h;
-    float share = WATER_STEPS * SIM_DT / (WATER_TILE * WATER_TILE);
     float spread = s->params.water_spread * WATER_STEPS * SIM_DT;
     for (int y = begin; y < end; y++) {
         const Energy *row = &s->water[y * w];
+        const uint8_t *stone = &s->stone[y * w];
         const float *top = &s->stream[y * w], *bottom = top + w;
         for (int x = 0; x < w; x++) {
+            if (stone[x]) {
+                s->water_change[y * w + x] = 0;
+                continue;
+            }
+#define LEVELS(BESIDE) ((BESIDE) ? 0 : spread)
             int left = x > 0 ? x - 1 : w - 1, right = x + 1 < w ? x + 1 : 0;
-            Energy change = carried(row[left], row[x], (bottom[x] - top[x]) * share, spread) -
-                            carried(row[x], row[right], (bottom[right] - top[right]) * share, spread);
-            if (y > 0) change += carried(row[x - w], row[x], (top[x] - top[right]) * share, spread);
-            if (y < h - 1) change -= carried(row[x], row[x + w], (bottom[x] - bottom[right]) * share, spread);
+            Energy change = carried(row[left], row[x], carried_share(s, bottom[x] - top[x]), LEVELS(stone[left])) -
+                            carried(row[x], row[right], carried_share(s, bottom[right] - top[right]), LEVELS(stone[right]));
+            if (y > 0) change += carried(row[x - w], row[x], carried_share(s, top[x] - top[right]), LEVELS(stone[x - w]));
+            if (y < h - 1) change -= carried(row[x], row[x + w], carried_share(s, bottom[x] - bottom[right]), LEVELS(stone[x + w]));
             s->water_change[y * w + x] = change;
         }
     }
 }
 
 static void move_water(Sim *s) {
+    // The middle of a body that bends around a corner can lie in stone. What it dissolves there comes out beside it.
+    for (int i = 0; i < s->water_w * s->water_h && s->stone_count > 0; i++)
+        if (s->stone[i] && s->water[i]) {
+            s->water[s->beside_stone[i]] += s->water[i];
+            s->water[i] = 0;
+        }
     jobs_run(s->jobs, s->water_h, 8, move_water_rows, s);
     jobs_run(s->jobs, s->water_w * s->water_h, 8192, apply_water_change, s);
 }
@@ -1593,6 +1762,11 @@ static bool create_from_water(Sim *s, Creature *c, float x, float y, bool needs_
     c->prices = prices_now(&s->params);
     c->body = body_make(&s->params, &s->rng, &c->plan, c->wiring.count, x, y, energy, 0);
     if (needs_space && !space_is_free(s, &c->body, &c->plan)) return false;
+    for (int k = 0; k < c->plan.count && s->stone_count > 0; k++) {
+        float cell_x, cell_y;
+        body_cell_position(&c->body, &c->plan.cells[k], &cell_x, &cell_y);
+        if (in_stone(s, wrap_position(cell_x, s->width), cell_y, 0.5f)) return false;
+    }
     if (!water_take(s, x, y, build_cost(&c->prices, &c->plan) + energy)) return false;
     creature_add(s, c, -1);
     return true;
@@ -1634,7 +1808,7 @@ void sim_step(Sim *s) {
     }
     if (s->step % SLOW_UPDATE_STEPS == 0) {
         update_food(s);
-        update_flow(s);
+        update_flow(s, 8);
     }
     if (s->step % WATER_STEPS == 0) move_water(s);
     if (s->step % REORDER_STEPS == 0) reorder_creatures(s);
@@ -1683,8 +1857,11 @@ void sim_spawn_random(Sim *s, int count) {
             c.dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
             dna_read(&c.dna, &c.plan, &c.wiring);
         } while (c.plan.count == 0);
-        float x = wrap_position(rnd(&s->rng) * s->width, s->width);
-        create_from_water(s, &c, x, rnd_range(&s->rng, 1, s->height - 1), false);
+        bool done = false;
+        for (int tries = s->stone_count > 0 ? 10 : 1; tries > 0 && !done; tries--) {
+            float x = wrap_position(rnd(&s->rng) * s->width, s->width);
+            done = create_from_water(s, &c, x, rnd_range(&s->rng, 1, s->height - 1), false);
+        }
     }
 }
 
@@ -1715,10 +1892,153 @@ void sim_set_world(Sim *s, WorldKind world) {
     p->heat_reach = normal.heat_reach;
     p->food_sink = normal.food_sink;
     p->sink = normal.sink;
-    update_flow(s);
+    update_flow(s, 100);
+}
+
+// Works out everything that follows from where the stone is
+static void survey_stone(Sim *s) {
+    static int queue[MAX_WATER_TILES];
+    static bool seen[MAX_WATER_TILES];
+    int w = s->water_w, h = s->water_h, tiles = w * h, end = 0;
+    s->stone_count = 0;
+    for (int i = 0; i < tiles; i++) s->stone_count += s->stone[i];
+    memset(s->near_stone, 0, sizeof s->near_stone);
+    memset(s->stone_part, 0, sizeof s->stone_part);
+    memset(s->detour, 0, sizeof s->detour);
+    s->stone_parts = STONE_AT_WALL;
+    if (s->stone_count == 0) return;
+
+    for (int i = 0; i < tiles; i++)
+        for (int k = 0; k < 9 && s->stone[i]; k++) {
+            int y = i / w + k / 3 - 1;
+            if (y >= 0 && y < h) s->near_stone[y * w + wrap_index(i % w + k % 3 - 1, w)] = 1;
+        }
+
+    // The closest open tile, going outwards from all of them at once
+    for (int i = 0; i < tiles; i++) {
+        s->beside_stone[i] = s->stone[i] ? -1 : i;
+        if (!s->stone[i]) queue[end++] = i;
+    }
+    for (int at = 0; at < end; at++)
+        for (int k = 0; k < 4; k++) {
+            int y = queue[at] / w + DY[k], next = y * w + wrap_index(queue[at] % w + DX[k], w);
+            if (y < 0 || y >= h || s->beside_stone[next] >= 0) continue;
+            s->beside_stone[next] = s->beside_stone[queue[at]];
+            queue[end++] = next;
+        }
+
+    // Connected pieces. Tiles that share only a corner belong together.
+    memset(seen, 0, sizeof seen);
+    for (int i = 0; i < tiles; i++) {
+        if (!s->stone[i] || seen[i]) continue;
+        bool at_wall = false;
+        end = 0;
+        queue[end++] = i;
+        seen[i] = true;
+        for (int at = 0; at < end; at++) {
+            int ty = queue[at] / w;
+            at_wall |= ty == 0 || ty == h - 1;
+            for (int k = 0; k < 9; k++) {
+                int y = ty + k / 3 - 1, next = y * w + wrap_index(queue[at] % w + k % 3 - 1, w);
+                if (y < 0 || y >= h || !s->stone[next] || seen[next]) continue;
+                seen[next] = true;
+                queue[end++] = next;
+            }
+        }
+        int part = at_wall ? STONE_AT_WALL : ++s->stone_parts;
+        for (int at = 0; at < end; at++) {
+            int ty = queue[at] / w, left = queue[at] % w, right = wrap_index(left + 1, w);
+            s->stone_part[ty * w + left] = s->stone_part[ty * w + right] = part;
+            s->stone_part[(ty + 1) * w + left] = s->stone_part[(ty + 1) * w + right] = part;
+        }
+    }
+}
+
+// Takes the energy out of the water where stone is and spreads it, and more, evenly over the rest
+static void spread_from_stone(Sim *s, int64_t energy) {
+    int tiles = s->water_w * s->water_h, open = tiles - s->stone_count;
+    for (int i = 0; i < tiles; i++)
+        if (s->stone[i]) {
+            energy += s->water[i];
+            s->water[i] = 0;
+        }
+    for (int i = 0; i < tiles; i++)
+        if (!s->stone[i]) {
+            Energy part = (Energy)(energy / open--);
+            s->water[i] += part;
+            energy -= part;
+        }
+}
+
+bool sim_set_stone(Sim *s, const uint8_t *map) {
+    static uint8_t fresh[MAX_WATER_TILES];
+    int tiles = s->water_w * s->water_h, count = 0;
+    bool same = true;
+    for (int i = 0; i < tiles; i++) {
+        count += map[i] != 0;
+        fresh[i] = map[i] && !s->stone[i];
+        same &= (map[i] != 0) == s->stone[i];
+    }
+    if (count > tiles - tiles / 4) return false;
+    if (same) return true;
+    for (int i = 0; i < tiles; i++) s->stone[i] = map[i] != 0;
+    survey_stone(s);
+
+    int64_t energy = 0;
+    for (int i = s->creature_count - 1; i >= 0; i--) {
+        const Body *b = &s->bodies[i];
+        bool covered = false;
+        for (int k = 0; k < b->cell_count; k++) {
+            float x, y;
+            body_cell_position(b, &s->plans[i].cells[k], &x, &y);
+            covered |= fresh[water_at(s, wrap_position(x, s->width), y)];
+        }
+        if (!covered) continue;
+        energy += b->energy + build_cost(&s->prices[i], &s->plans[i]);
+        for (int k = 0; k < b->cell_count; k++) energy += s->contents[i].of[k];
+        creature_remove(s, i);
+        s->killed++;
+        s->deaths++;
+    }
+    int kept = 0;
+    for (int i = 0; i < s->food_count; i++) {
+        if (fresh[water_at(s, s->food[i].x, s->food[i].y)]) energy += s->food[i].energy;
+        else s->food[kept++] = s->food[i];
+    }
+    s->food_count = kept;
+    spread_from_stone(s, energy);
+    update_flow(s, 100);
+    return true;
+}
+
+bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone) {
+    static uint8_t map[MAX_WATER_TILES];
+    memcpy(map, s->stone, s->water_w * s->water_h);
+    float dx = wrap_delta(x1 - x0, s->width), dy = y1 - y0;
+    int steps = (int)(sqrtf(dx * dx + dy * dy) / (WATER_TILE / 2)) + 1, reach = (int)(radius / WATER_TILE) + 1;
+    for (int i = 0; i <= steps; i++) {
+        float x = x0 + dx * i / steps, y = y0 + dy * i / steps;
+        int tx = (int)floorf(x / WATER_TILE), ty = (int)floorf(y / WATER_TILE);
+        for (int cy = ty - reach; cy <= ty + reach; cy++)
+            for (int cx = tx - reach; cx <= tx + reach; cx++) {
+                float far_x = (cx + 0.5f) * WATER_TILE - x, far_y = (cy + 0.5f) * WATER_TILE - y;
+                if (cy < 0 || cy >= s->water_h || (far_x * far_x + far_y * far_y > radius * radius && (cx != tx || cy != ty))) continue;
+                map[cy * s->water_w + ((cx % s->water_w) + s->water_w) % s->water_w] = stone;
+            }
+    }
+    return sim_set_stone(s, map);
+}
+
+// The stone of a world with another size, stretched to this one
+static void stretch_stone(Sim *s, int old_w, int old_h) {
+    static uint8_t old[MAX_WATER_TILES];
+    memcpy(old, s->stone, old_w * old_h);
+    for (int y = 0; y < s->water_h; y++)
+        for (int x = 0; x < s->water_w; x++) s->stone[y * s->water_w + x] = old[y * old_h / s->water_h * old_w + x * old_w / s->water_w];
 }
 
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count) {
+    int old_w = s->water_w, old_h = s->water_h;
     s->water_w = clampi(width, WORLD_MIN, WORLD_MAX_W) / WATER_TILE;
     s->water_h = clampi(height, WORLD_MIN, WORLD_MAX_H) / WATER_TILE;
     s->grid_w = s->water_w * WATER_TILE / TILE;
@@ -1739,7 +2059,12 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->creature_count = s->cell_count = s->food_count = 0;
     lineages_reset(s->lineages);
     for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] = ENERGY(WATER_START);
-    update_flow(s);
+    if (s->stone_count > 0) {
+        if (old_w != s->water_w || old_h != s->water_h) stretch_stone(s, old_w, old_h);
+        survey_stone(s);
+        spread_from_stone(s, 0);
+    }
+    update_flow(s, 100);
     sim_spawn_random(s, creature_count);
 }
 
@@ -1750,8 +2075,8 @@ Sim *sim_create(uint64_t seed, int threads) {
     s->lineages = lineages_create(MAX_CREATURES);
     bool ready = s->jobs != NULL && s->lineages != NULL;
 #define X(type, name) \
-    s->name = calloc(MAX_CREATURES, sizeof(type)); \
-    s->spare_##name = calloc(MAX_CREATURES, sizeof(type)); \
+    s->name = calloc(MAX_CREATURES + 1, sizeof(type)); \
+    s->spare_##name = calloc(MAX_CREATURES + 1, sizeof(type)); \
     ready = ready && s->name && s->spare_##name;
     CREATURE_ARRAYS(X)
 #undef X
@@ -1817,4 +2142,24 @@ SimStats sim_stats(const Sim *s) {
     for (int i = 0; i < s->food_count; i++) st.energy_food += (double)s->food[i].energy / ENERGY_ONE;
     for (int i = 0; i < s->water_w * s->water_h; i++) st.energy_water += (double)s->water[i] / ENERGY_ONE;
     return st;
+}
+
+void sim_copy(const Sim *s, int creature, Specimen *copy) {
+#define X(type, name) copy->name = s->name[creature];
+    CREATURE_ARRAYS(X)
+#undef X
+}
+
+void sim_exhibit(Sim *s, const Specimen *copy) {
+#define X(type, name) s->name[EXHIBIT] = copy->name;
+    CREATURE_ARRAYS(X)
+#undef X
+}
+
+Specimen sim_newborn(const Sim *s, const Dna *dna) {
+    Specimen c = {.dna = *dna, .prices = prices_now(&s->params)};
+    uint64_t rng = 1;
+    dna_read(&c.dna, &c.plans, &c.wirings);
+    c.bodies = body_make(&s->params, &rng, &c.plans, c.wirings.count, 0, 0, 0, 0);
+    return c;
 }

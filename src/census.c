@@ -23,7 +23,7 @@ static uint64_t body_key(const BodyPlan *p) {
             uint64_t type = p->cells[k].type, setting = 0;
             if (type == CELL_THRUSTER || type == CELL_EYESPOT) setting = (p->cells[k].setting + turn) % 4;
             if (type == CELL_NEURON || type == CELL_EYE) setting = p->cells[k].setting;
-            if (type == CELL_MOUTH) setting = p->cells[k].setting * 3 / (DIET_MAX + 1);  // mostly food, both or mostly prey
+            if (type == CELL_MOUTH) setting = (p->cells[k].setting >= DIET_BOTH) + (p->cells[k].setting >= DIET_ONLY_PREY);  // only food, both or only prey
             key += mix(1 + (uint64_t)(x[k] - x0) + ((uint64_t)(y[k] - y0) << 8) + (type << 16) + (setting << 24));
         }
         if (key < lowest) lowest = key;

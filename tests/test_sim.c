@@ -4,6 +4,7 @@
 
 #include "../src/census.h"
 #include "../src/grounds.h"
+#include "../src/terrain.h"
 #include "../src/sim.c"  // gives access to the internal functions
 
 static int failures;
@@ -34,11 +35,15 @@ static Body touch_everything(Sim *s, int i) {
     return result;
 }
 
-static void test_world(int width, int height, int steps) {
+static void test_world(int width, int height, int steps, TerrainKind terrain) {
     Sim *s = sim_create(1, 0), *single = sim_create(1, 1);
     int creatures = width * height / 100;
-    sim_reset(s, 7, width, height, creatures);
-    sim_reset(single, 7, width, height, creatures);
+    sim_reset(s, 7, width, height, 0);
+    sim_reset(single, 7, width, height, 0);
+    terrain_build(s, terrain);
+    terrain_build(single, terrain);
+    sim_spawn_random(s, creatures);
+    sim_spawn_random(single, creatures);
     for (int i = 0; i < steps; i++) {
         sim_step(s);
         sim_step(single);
@@ -56,7 +61,22 @@ static void test_world(int width, int height, int steps) {
     double expected = (double)WATER_START * s->water_w * s->water_h;
     check(st.energy_living + st.energy_food + st.energy_water == expected, "energy total unchanged", width, height);
 
-    bool inside = true, balanced = true;
+    bool inside = true, balanced = true, open = true, solid = true;
+    for (int i = 0; i < s->creature_count; i++)
+        for (int k = 0; k < s->bodies[i].cell_count && s->stone_count > 0; k++) {
+            float x, y;
+            Contact contact[4];
+            body_cell_position(&s->bodies[i], &s->plans[i].cells[k], &x, &y);
+            x = wrap_position(x, s->width);
+            if (s->stone[water_at(s, x, y)] && stone_contacts(s, x, y, 0, contact)) open &= contact[0].depth < 0.7f;
+        }
+    for (int i = 0; i < s->water_w * s->water_h && s->stone_count > 0; i++) {
+        int x = i % s->water_w, right = (x + 1) % s->water_w - x;
+        const float *stream = &s->stream[i];
+        if (s->stone[i]) solid &= stream[0] == stream[right] && stream[0] == stream[s->water_w] && stream[0] == stream[s->water_w + right];
+    }
+    check(open, "nothing lives inside stone", width, height);
+    check(solid, "no water flows through stone", width, height);
     for (int i = 0; i < s->creature_count; i++) inside &= s->bodies[i].y > 0 && s->bodies[i].y < s->height;
     for (int i = 0; i < s->water_w * s->water_h; i++) balanced &= s->water[i] >= 0;
     check(inside, "creatures stay between surface and floor", width, height);
@@ -256,10 +276,10 @@ static void test_lineages(void) {
     s->params.new_life = 1;  // many lineages begin and end
     sim_reset(s, 5, 640, 400, 1500);
     static uint32_t line_of[4000000];  // by id of the creature, 0 = not seen yet
-    static int living[MAX_CREATURES];
+    static int living[2 * MAX_CREATURES], from[2 * MAX_CREATURES];
     const Lineages *l = s->lineages;
     double longest = 0;
-    bool counts = true, stays = true, founders = true;
+    bool counts = true, stays = true, founders = true, alike = true, ancestors = true;
     for (int step = 0; step < 6000; step++) {
         sim_step(s);
         if (step % 30) continue;
@@ -270,19 +290,35 @@ static void test_lineages(void) {
             living[s->lineage_of[i]]++;
             if (line_of[b->id]) stays &= line_of[b->id] == line->id;
             line_of[b->id] = line->id;
+            BodyPlan born;
+            Wiring wiring;
+            dna_read(&s->dna[i], &born, &wiring);
+            alike &= body_difference(&born, &line->first) <= s->params.branch_at;
             stays &= line->id > 0 && b->generation <= line->generations && b->age <= lineage_duration(line, s->time) + 0.1;
         }
         int alive = 0;
         for (int k = 0; k < l->slot_count; k++) {
             counts &= living[k] == (l->slots[k].id ? l->slots[k].living : 0);
-            alive += l->slots[k].id > 0;
+            alive += l->slots[k].id && l->slots[k].living;
+            from[k] = 0;
         }
-        counts &= alive == lineages_living(l);
-        founders &= s->births + l->count == s->next_id;  // everyone is either born or begins a lineage
+        for (int k = 0; k < l->slot_count; k++) {
+            const Lineage *line = &l->slots[k];
+            if (!line->id || !line->from) continue;
+            const Lineage *older = &l->slots[line->from_slot];
+            from[line->from_slot]++;
+            ancestors &= older->id == line->from && older->start <= line->start && body_difference(&older->first, &line->first) > s->params.branch_at;
+        }
+        for (int k = 0; k < l->slot_count; k++)
+            if (l->slots[k].id) ancestors &= from[k] == l->slots[k].branches && (l->slots[k].living || from[k]);
+        counts &= alive == l->living;
+        founders &= s->births + l->count - l->branches == s->next_id;  // everyone is either born or begins a lineage
     }
     check(counts, "every living creature is counted in its lineage", 640, 400);
     check(stays, "creatures stay in their lineage", 640, 400);
-    check(founders, "children never begin a new lineage", 640, 400);
+    check(founders, "children only begin branches", 640, 400);
+    check(ancestors, "ancestors are kept as long as someone descends from them", 640, 400);
+    check(alike && l->branches > 0, "whoever differs too much begins a branch", 640, 400);
 
     const Lineage *best[4];
     bool sorted = true;
@@ -315,7 +351,7 @@ static void test_lineages(void) {
     bool gone = n == 1 && best[0]->living == 0 && best[0]->id == 1 && near_time(lineage_duration(best[0], s->time + 100), steps * SIM_DT);
     for (int i = 0; i < 100000; i++) sim_step(s);
     const Lineages *e = s->lineages;
-    check(gone && lineages_living(e) == 0 && e->sample_count <= LINEAGE_SAMPLES && (uint64_t)(e->sample_count - 1) * e->sample_steps < s->step &&
+    check(gone && e->living == 0 && e->sample_count <= LINEAGE_SAMPLES && (uint64_t)(e->sample_count - 1) * e->sample_steps < s->step &&
           (uint64_t)e->sample_count * e->sample_steps >= s->step, "an extinct lineage is remembered, the history covers all time", 64, 64);
     sim_destroy(s);
 }
@@ -338,7 +374,7 @@ static void test_census(void) {
     for (int i = 0; i < s->creature_count; i++) {
         BodyCell cell = s->plans[i].cells[0];
         bool matters = cell.type == CELL_NEURON || cell.type == CELL_EYE;  // not the direction of a thruster
-        if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : cell.type == CELL_MOUTH ? cell.setting * 3 / (DIET_MAX + 1) : 0]++;
+        if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : cell.type == CELL_MOUTH ? (cell.setting >= DIET_BOTH) + (cell.setting >= DIET_ONLY_PREY) : 0]++;
     }
     for (int i = 0; i < CELL_TYPE_COUNT * 8; i++)
         if (single[i / 8][i % 8] > most) most = single[i / 8][i % 8];
@@ -370,11 +406,14 @@ int main(void) {
     test_lineages();
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory
     puts("Whole worlds");
-    test_world(64, 64, 600);
-    test_world(68, 1200, 300);
-    test_world(1000, 68, 300);
-    test_world(300, 300, 600);
-    test_world(640, 400, 300);
+    test_world(64, 64, 600, TERRAIN_OPEN);
+    test_world(68, 1200, 300, TERRAIN_OPEN);
+    test_world(1000, 68, 300, TERRAIN_OPEN);
+    test_world(300, 300, 600, TERRAIN_OPEN);
+    test_world(640, 400, 300, TERRAIN_OPEN);
+    puts("With stone");
+    test_world(260, 160, 900, TERRAIN_MAP);
+    test_world(1000, 68, 300, TERRAIN_MAP);
     puts(failures ? "FAILED" : "All passed");
     return failures != 0;
 }

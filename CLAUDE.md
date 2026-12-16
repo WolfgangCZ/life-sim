@@ -42,6 +42,7 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
   stored per cell must be moved there too. In the DNA, every string of bits must be readable. Mutation never looks at what the bits mean.
 - Run `life_test` after changing anything but the window. It takes a few seconds.
 - The code must build with both MSVC and GCC.
+- Stone is changed only through `sim_set_stone`, which also keeps the energy total and what follows from the stone up to date.
 - Movement comes from physics: cells apply forces, nothing sets a position or velocity directly.
 
 ## Testing mechanics
@@ -58,7 +59,7 @@ hand-built creatures, in which only what is being tested is switched on.
 ## Build and run
 
 - `build.bat` uses Visual Studio if installed, otherwise GCC. `build.bat gcc` or `build.bat msvc` forces one.
-- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads] [flat]`,
+- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads] [flat|map]`,
   `life_test.exe` (automatic checks).
 - `life_sim.exe --shot <seconds> [zoom]` saves `screenshot.png` and exits.
 

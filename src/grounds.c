@@ -1,5 +1,7 @@
 #include "grounds.h"
 
+#include "terrain.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,7 @@ typedef struct {
     float heal, dna_repair, regrow;
     float sight;  // 0 means 0.5
     float bite;   // 0 means 1
+    float child_side;
     bool limp;    // grab cells do not hold unless something is connected
     struct { int from, to; float weight; int output; } wires[4];  // ends at the first one without a weight
 } Spec;
@@ -31,7 +34,8 @@ static void put(Sim *s, Spec spec) {
                                        SEES_FOOD, SEES_CREATURES, 0, 3, 0, DIET_MAX, DIET_MAX / 2};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
                                 [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
-                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1}};
+                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1,
+                                [TRAIT_CHILD_SIDE] = spec.child_side}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -185,6 +189,66 @@ static bool check_division(const Sim *s, char *says, int size) {
     return s->births == 2 && copies && near_to(reserve(s, 1), 8.5f, 0.01f) && reserve(s, 2) == 22 && near_to(reserve(s, 3), 4.5f, 0.01f);
 }
 
+// The spike and the mouth would hurt the other one if they could
+static void setup_parting(Sim *s) {
+    PUT("LLL/FHF/LSL", 20, 32, 225);
+    PUT("L", 48, 32, 15);
+}
+static bool check_parting(const Sim *s, char *says, int size) {
+    float large = 0, small = 0, damage = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        for (int k = 0; k < b->cell_count; k++) damage = fmaxf(damage, s->damage[i].of[k]);
+        if (b->parting_from) return false;
+        if (b->generation == 0) continue;
+        const Body *parent = body(s, b->cell_count > 1 ? 1 : 2);
+        *(b->cell_count > 1 ? &large : &small) = hypotf(b->x - parent->x, b->y - parent->y);
+    }
+    snprintf(says, size, "parents and children are %.1f (9 cells) and %.1f (1 cell) apart, damage %.2f", large, small, damage);
+    return s->births == 2 && large > 2.9f && large < 12 && small > 0.9f && small < 4 && damage == 0;
+}
+
+static void setup_child_side(Sim *s) {
+    PUT("L", 16, 32, 15);
+    PUT("L", 48, 32, 15, .child_side = 0.25f);
+}
+static bool check_child_side(const Sim *s, char *says, int size) {
+    float x[2] = {0}, y[2] = {0};
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        if (b->generation == 0) continue;
+        int right = b->x > 32;
+        const Body *parent = body(s, right ? 2 : 1);
+        x[right] = b->x - parent->x;
+        y[right] = b->y - parent->y;
+    }
+    snprintf(says, size, "left: child %.1f to the right and %.1f down, right: %.1f and %.1f", x[0], y[0], x[1], y[1]);
+    return s->births == 2 && x[0] > 0.9f && fabsf(y[0]) < 0.2f && y[1] > 0.9f && fabsf(x[1]) < 0.2f;
+}
+
+// Both are packed in: the left one by food, the right one by creatures that cannot divide themselves
+static void setup_crowded_birth(Sim *s) {
+    PUT("L", 16, 32, 15);
+    PUT("L", 48, 32, 15);
+    for (int y = -3; y <= 3; y++)
+        for (int x = -3; x <= 3; x++)
+            if (x || y) feed(s, 16 + 0.8f * x, 32 + 0.8f * y, 1);
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++)
+            if (x || y) PUT("L", 48.0f + x, 32.0f + y, 8);
+}
+static bool check_crowded_birth(const Sim *s, char *says, int size) {
+    bool in_food = false, in_crowd = false;
+    float closest = 9;
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        if (b->generation) *(b->x < 32 ? &in_food : &in_crowd) = true;
+        for (int j = 0; j < i; j++) closest = fminf(closest, hypotf(b->x - s->bodies[j].x, b->y - s->bodies[j].y));
+    }
+    snprintf(says, size, "born in food: %s, in a crowd: %s; the closest two are %.2f apart", in_food ? "yes" : "no", in_crowd ? "yes" : "no", closest);
+    return s->births == 2 && in_food && in_crowd && closest > 0.8f;
+}
+
 // A single cell must be able to have larger children, or evolution gets stuck at one cell
 static void setup_growing(Sim *s) {
     s->params.mutation_rate = 2;
@@ -234,7 +298,7 @@ static void setup_weight(Sim *s) {
 static bool check_weight(const Sim *s, char *says, int size) {
     float normal = body(s, 1)->x - 8, fat = body(s, 2)->x - 8, shell = body(s, 3)->x - 8;
     snprintf(says, size, "with a neuron %.0f far, with fat %.0f, with a shell %.0f", normal, fat, shell);
-    return normal > fat + 2 && fat > shell + 2 && shell > 2;
+    return fat > normal && normal > shell + 4 && shell > 2;
 }
 
 static void setup_push(Sim *s) {
@@ -298,11 +362,12 @@ static void setup_sinking(Sim *s) {
     PUT("aa", 8, 10, 5);
     PUT("Ma", 24, 10, 5);
     PUT("#a", 40, 10, 5);
+    PUT("FF", 8, 40, 5);
 }
 static bool check_sinking(const Sim *s, char *says, int size) {
-    float normal = body(s, 1)->y - 10, mouth = body(s, 2)->y - 10, shell = body(s, 3)->y - 10, food = s->food[0].y - 10;
-    snprintf(says, size, "sank by: two neurons %.1f, with a mouth %.1f, with a shell %.1f, food %.1f", normal, mouth, shell, food);
-    return normal == 0 && near_to(mouth, 5, 0.5f) && near_to(shell, 20, 1) && near_to(food, 20, 1);
+    float normal = body(s, 1)->y - 10, mouth = body(s, 2)->y - 10, shell = body(s, 3)->y - 10, food = s->food[0].y - 10, fat = 40 - body(s, 4)->y;
+    snprintf(says, size, "sank by: two neurons %.1f, with a mouth %.1f, with a shell %.1f, food %.1f; two fat cells rose by %.1f", normal, mouth, shell, food, fat);
+    return near_to(normal, 2, 0.3f) && near_to(mouth, 6, 0.5f) && near_to(shell, 20, 1) && near_to(food, 20, 1) && near_to(fat, 2, 0.3f);
 }
 
 // Two patches of food on the floor, a mouth above one and a leaf above the other. The last mouth finds nothing.
@@ -321,7 +386,7 @@ static bool check_seabed(const Sim *s, char *says, int size) {
     for (int i = 0; i < s->creature_count; i++) mouths += s->plans[i].cells[0].type == CELL_MOUTH && s->bodies[i].x < 28;
     float hungry = 7.5f - reserve(s, 3), leaf = 7.5f - reserve(s, 2);
     snprintf(says, size, "one mouth became %d; without food a mouth used %.1f energy, a leaf %.1f", mouths, hungry, leaf);
-    return mouths >= 4 && near_to(body(s, 2)->y, 44, 0.1f) && body(s, 3)->y > 63 && hungry < leaf / 3;
+    return mouths >= 4 && near_to(body(s, 2)->y, 53, 1) && body(s, 3)->y > 63 && hungry < leaf / 3;
 }
 
 static void setup_pile(Sim *s) {
@@ -561,6 +626,55 @@ static bool check_release(const Sim *s, char *says, int size) {
     return held < 3 && released > 5 && signal_of(s, 1, 2) == 1 && signal_of(s, 3, 2) == 0;
 }
 
+// --- Stone ----------------------------------------------------------------
+static void setup_stone(Sim *s) {
+    sim_paint_stone(s, 6, 42, 22, 42, 0, true);
+    feed(s, 12, 34, 4);
+    feed(s, 32, 34, 4);
+    sim_paint_stone(s, 58, 50, 58, 58, 0, true);
+    PUT("F>", 44, 54, 20);
+    PUT("F>", 44, 14, 20);
+}
+static bool check_stone(const Sim *s, char *says, int size) {
+    if (s->food_count != 2) return false;
+    float stopped = body(s, 1)->x - 44.5f, passed = body(s, 2)->x - 44.5f + (body(s, 2)->x < 44 ? s->width : 0), rests = 40 - s->food[0].y, sank = s->food[1].y - 34;
+    snprintf(says, size, "food rests %.1f above the ledge, beside it sank %.0f; swam %.1f to a wall 11 away, without a wall %.1f", rests, sank, stopped, passed);
+    return rests > 0 && rests < 1 && sank > 8 && stopped > 9 && stopped < 11.3f && passed > 13;
+}
+
+static void setup_climb(Sim *s) {
+    sim_paint_stone(s, 2, 34, 32, 34, 0, true);  // in two halves, or it would go the short way around
+    sim_paint_stone(s, 32, 34, 62, 34, 0, true);
+    PUT("g>", 8, 31.6f, 10);
+    PUT("g>", 36, 31.6f, 10, .limp = true);
+}
+static bool check_climb(const Sim *s, char *says, int size) {
+    float held = body(s, 1)->x - 8.5f, loose = body(s, 2)->x - 36.5f;
+    snprintf(says, size, "a thruster moves the one that holds %.1f, the other %.1f", held, loose);
+    return held < 0.3f * loose && loose > 5;
+}
+
+static void setup_around(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 4;
+    sim_paint_stone(s, 48, 24, 48, 24, 6, true);
+    feed(s, 34, 22, 4);
+    feed(s, 34, 26, 4);
+}
+static bool check_around(const Sim *s, char *says, int size) {
+    if (s->food_count != 2) return false;
+    float into = 0, along = 0, vx, vy;
+    for (int i = 0; i < 9; i++) {
+        water_velocity(s, 44.5f + 0.875f * i, 24, &vx, &vy);
+        into = fmaxf(into, hypotf(vx, vy));
+    }
+    water_velocity(s, 48, 14, &vx, &vy);
+    along = hypotf(vx, vy);
+    snprintf(says, size, "in the stone the water moves at %.1f, beside it at %.1f; food that came from the left is now %.0f and %.0f to the right", into, along,
+             s->food[0].x - 48, s->food[1].x - 48);
+    return into < 0.01f && along > 1 && s->food[0].x > 56 && s->food[1].x > 56;
+}
+
 // --- Damage ---------------------------------------------------------------
 static void setup_spike(Sim *s) {
     PUT(">S", 10, 12, 5);
@@ -728,17 +842,20 @@ const Ground GROUNDS[] = {
     {"Rotting", "Food loses half its energy to the water in its half-life.", 64, 64, 20, setup_rotting, check_rotting},
     {"Death", "One starves, one wears out. Both leave all their energy as food.", 64, 64, 40, setup_death, check_death},
     {"Division", "The full one and the one that needs less divide and share what is left.", 64, 64, 2, setup_division, check_division},
+    {"Parting", "A child starts on top of its parent. They push each other gently apart, unharmed.", 64, 64, 5, setup_parting, check_parting},
+    {"Child side", "The DNA says to which side a child leaves: here right and down.", 64, 64, 3, setup_child_side, check_child_side},
+    {"Crowded birth", "Parents packed in by food or others still divide, and everyone moves aside.", 64, 64, 10, setup_crowded_birth, check_crowded_birth},
     {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
-    {"New life", "Single cells arise by themselves, more of them where the water holds more energy or is warm.", 192, 64, 10, setup_new_life, check_new_life},
+    {"New life", "Single cells arise by themselves, more where the water is rich or warm.", 192, 64, 10, setup_new_life, check_new_life},
     {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},
     {"Push", "Half the push moves half as far and costs less.", 64, 64, 10, setup_push, check_push},
     {"Spin", "A thruster beside the centre of mass makes the body spin.", 64, 64, 4, setup_spin, check_spin},
     {"Collision", "Two equal creatures run into each other and hold each other in place.", 64, 64, 8, setup_collision, check_collision},
     {"Edges", "The sides are connected. The surface and the floor are solid.", 64, 64, 6, setup_edges, check_edges},
     {"Water flow", "Water above a vent lifts food and creatures. Elsewhere food sinks.", 96, 96, 15, setup_flow, check_flow},
-    {"Sinking", "Food sinks, and so do bodies that are heavier than water.", 64, 64, 20, setup_sinking, check_sinking},
-    {"Life on the floor", "A mouth sinks to the food and multiplies. A leaf floats above it.", 64, 64, 90, setup_seabed, check_seabed},
+    {"Sinking", "Food sinks, and so do bodies that are heavier than water. Fat rises.", 64, 64, 20, setup_sinking, check_sinking},
+    {"Life on the floor", "A mouth sinks to the food and multiplies. A leaf sinks too slowly to get there.", 64, 64, 90, setup_seabed, check_seabed},
     {"Piles", "Pieces of food rest on each other instead of merging.", 64, 64, 90, setup_pile, check_pile},
     {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
     {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
@@ -754,6 +871,9 @@ const Ground GROUNDS[] = {
     {"Towing", "A grab cell pulls another creature along, until something pulls harder.", 64, 64, 4, setup_towing, check_towing},
     {"Holding on", "Grab cells carry food and hold on to the floor.", 64, 64, 4, setup_anchor, check_anchor},
     {"Letting go", "The input decides whether a grab cell holds.", 64, 64, 4, setup_release, check_release},
+    {"Stone", "Food rests on it, and it stops those who swim against it.", 64, 64, 12, setup_stone, check_stone},
+    {"Holding on to stone", "Grab cells hold on to stone.", 64, 64, 4, setup_climb, check_climb},
+    {"Around stone", "The water flows around stone and takes food along.", 96, 96, 14, setup_around, check_around},
     {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
     {"Hunting", "A mouth for creatures bites a leaf to death and eats it. A shell costs more than it brings.", 64, 64, 6, setup_hunt, check_hunt},
     {"Diet", "A mouth for both gets half of each. The others get all of one and nothing of the other.", 64, 64, 8, setup_diet, check_diet},
@@ -772,6 +892,7 @@ static double total_energy(const Sim *s) {
 }
 
 double ground_start(Sim *s, const Ground *g) {
+    terrain_build(s, TERRAIN_OPEN);
     sim_reset(s, 1, g->width, g->height, 0);
     // Everything is off until the setup switches it on
     s->params = sim_normal_params(WORLD_OCEAN);

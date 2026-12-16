@@ -206,3 +206,19 @@ Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
     }
     return d;
 }
+
+float body_difference(const BodyPlan *a, const BodyPlan *b) {
+    int extra[CELL_TYPE_COUNT][3] = {0};  // how many more of each kind a has than b
+    const BodyPlan *plans[2] = {a, b};
+    for (int p = 0; p < 2; p++)
+        for (int k = 0; k < plans[p]->count; k++) {
+            BodyCell c = plans[p]->cells[k];
+            int kind = c.type == CELL_MOUTH ? (c.setting >= DIET_BOTH) + (c.setting >= DIET_ONLY_PREY) : c.type == CELL_EYE ? c.setting : 0;
+            extra[c.type][kind] += p ? -1 : 1;
+        }
+    int only_a = 0, larger = a->count > b->count ? a->count : b->count;
+    for (int t = 0; t < CELL_TYPE_COUNT; t++)
+        for (int k = 0; k < 3; k++)
+            if (extra[t][k] > 0) only_a += extra[t][k];
+    return larger ? 1 - (float)(a->count - only_a) / larger : 0;
+}

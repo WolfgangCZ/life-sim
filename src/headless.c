@@ -1,10 +1,11 @@
-// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat]
+// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat|map]
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "jobs.h"
 #include "sim.h"
+#include "terrain.h"
 
 int main(int argc, char **argv) {
     int seconds = argc > 1 ? atoi(argv[1]) : 1200;
@@ -17,8 +18,11 @@ int main(int argc, char **argv) {
 
     Sim *s = sim_create(seed, threads);
     if (!s) return 1;
-    if (argc > 7 && strcmp(argv[7], "flat") == 0) sim_set_world(s, WORLD_FLAT);
-    sim_reset(s, seed, width, height, count);
+    bool map = argc > 7 && strcmp(argv[7], "map") == 0;
+    if (map || (argc > 7 && strcmp(argv[7], "flat") == 0)) sim_set_world(s, WORLD_FLAT);
+    sim_reset(s, seed, width, height, 0);
+    if (map) terrain_build(s, TERRAIN_MAP);
+    sim_spawn_random(s, count);
 
     int report = seconds > 12 ? seconds / 12 : 1;
     double last = wall_seconds();
@@ -40,7 +44,7 @@ int main(int argc, char **argv) {
     printf("births %ld, deaths %ld, cells lost %ld\n", s->births, s->deaths, s->cells_lost);
 
     static const char *const TITLES[LINEAGE_ORDERS] = {"Largest lineages now", "Longest", "Largest ever"};
-    printf("%u lineages so far, %d alive\n", s->lineages->count, lineages_living(s->lineages));
+    printf("%u lineages so far, %d alive\n", s->lineages->count, s->lineages->living);
     for (int order = 0; order < LINEAGE_ORDERS; order++) {
         const Lineage *best[3];
         int n = lineages_rank(s->lineages, order, s->time, best, 3);

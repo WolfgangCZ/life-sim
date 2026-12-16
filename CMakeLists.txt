@@ -16,7 +16,7 @@ FetchContent_Declare(raygui GIT_REPOSITORY https://github.com/raysan5/raygui.git
 FetchContent_MakeAvailable(raylib raygui)
 
 # Simulation core: no raylib dependency
-add_library(sim STATIC src/sim.c src/sim.h src/dna.c src/dna.h src/random.h src/grounds.c src/grounds.h src/census.c src/census.h src/lineage.c src/lineage.h src/jobs.c src/jobs.h)
+add_library(sim STATIC src/sim.c src/sim.h src/dna.c src/dna.h src/random.h src/grounds.c src/grounds.h src/terrain.c src/terrain.h src/census.c src/census.h src/lineage.c src/lineage.h src/jobs.c src/jobs.h)
 find_package(Threads REQUIRED)
 target_link_libraries(sim PUBLIC Threads::Threads)
 target_include_directories(sim PUBLIC src)
@@ -29,7 +29,7 @@ add_executable(life_headless src/headless.c)
 target_link_libraries(life_headless PRIVATE sim)
 
 # Includes sim.c itself, so it links only the rest
-add_executable(life_test tests/test_sim.c src/grounds.c src/census.c src/lineage.c src/dna.c src/jobs.c)
+add_executable(life_test tests/test_sim.c src/grounds.c src/terrain.c src/census.c src/lineage.c src/dna.c src/jobs.c)
 target_link_libraries(life_test PRIVATE Threads::Threads)
 
 # $<0:> stops Visual Studio from adding a Release/ subfolder

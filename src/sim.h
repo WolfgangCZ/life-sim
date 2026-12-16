@@ -92,6 +92,8 @@ typedef struct {
     int first_cell;  // index into Sim.item_x / item_y
     int generation;
     uint32_t id;
+    uint32_t parting_from;  // id of the parent, until the two have separated for the first time, then 0
+    bool on_parent;         // whether they touched in this step
     bool reaches_food;
     bool injured;  // a cell broke in this step
     bool wired;  // has connections, so its signals matter
@@ -139,6 +141,16 @@ typedef struct { float of[MAX_BODY_CELLS]; } Damage;  // a cell breaks when it r
 #define CREATURE_ARRAYS(X) X(Body, bodies) X(BodyPlan, plans) X(Dna, dna) X(Wiring, wirings) \
     X(Signals, signals) X(Contents, contents) X(Damage, damage) X(Prices, prices) \
     X(int, lineage_of)  // index into lineages->slots
+
+// One creature with everything stored about it
+typedef struct {
+#define X(type, name) type name;
+    CREATURE_ARRAYS(X)
+#undef X
+} Specimen;
+
+// Place behind all creatures for one that is only looked at. It is not part of the world.
+#define EXHIBIT MAX_CREATURES
 
 typedef struct {
     float x, y, vx, vy;
@@ -188,6 +200,8 @@ typedef struct {
     float bite;           // damage per second to a cell that is bitten
     float bite_upkeep;    // energy per second of biting at full strength, on top of the cell's own
     float sight;          // how far an eye sees that covers the largest area in all directions
+    float branch_at;      // share of the body that differs when a child begins a new branch of its lineage; only for the statistics
+    float parting;        // force per touching cell that moves a child off its parent
     float grip;           // force that holds what a grab cell touches, at full strength
     float grip_upkeep;    // energy per second of holding at full strength, on top of the cell's own
     float sight_cost;     // energy per second of an eye that covers the largest area
@@ -252,6 +266,16 @@ typedef struct {
     Energy water[MAX_WATER_TILES];         // free energy per water tile
     int32_t water_change[MAX_WATER_TILES];  // collected during a step, then applied
 
+    // Stone fills whole water tiles. It holds no energy and no water flows through it. Change it with sim_set_stone.
+    uint8_t stone[MAX_WATER_TILES];
+    int stone_count;
+    uint8_t near_stone[MAX_WATER_TILES];  // whether it or a tile around it is stone
+    int beside_stone[MAX_WATER_TILES];    // for stone: the closest tile that is not
+    int stone_part[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];  // at the tile corners: which connected piece, 0 = none
+    int stone_parts;
+    float detour[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];    // what stone changes in the stream function
+    int detour_row;  // 0 or 1: which rows are being worked out
+
     float heat[MAX_WATER_TILES];  // 0 = cold, 1 = at the mouth of the strongest vent. Like light, it is not energy.
 
     // Stream function at the tile corners. Water flows along its contour lines, so it can neither
@@ -275,8 +299,13 @@ Params sim_normal_params(WorldKind world);  // for a world of 640 x 400
 // Changes the light, the flow and how things sink to what is normal there. Other numbers stay, and so does what lives.
 void sim_set_world(Sim *s, WorldKind world);
 void sim_destroy(Sim *s);
-// Keeps params; the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
+// Keeps params and stone; the stone, the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
+// Puts stone where the map, with a byte for each water tile, is not 0, and removes it elsewhere. New stone dissolves what
+// it covers, and the energy from there spreads over all the water. Returns false if it would leave too little water.
+bool sim_set_stone(Sim *s, const uint8_t *map);
+// The same along a line, as wide as a brush. A radius of 0 is one tile.
+bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone);
 void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
 // For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
 bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
@@ -287,6 +316,9 @@ int sim_threads(const Sim *s);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
 float sim_input(const Sim *s, int creature, int cell);  // what arrives at a cell right now, -1 to 1
 View sim_view(const Sim *s, int creature, int eye);
+void sim_copy(const Sim *s, int creature, Specimen *copy);
+void sim_exhibit(Sim *s, const Specimen *copy);  // until the next step, everything that reads a creature can read EXHIBIT
+Specimen sim_newborn(const Sim *s, const Dna *dna);  // what this DNA grows into
 
 // For x only: brings a coordinate that left the world by less than its size back in
 static inline float wrap_position(float v, float size) {

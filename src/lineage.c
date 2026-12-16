@@ -6,9 +6,11 @@
 Lineages *lineages_create(int most_creatures) {
     Lineages *l = calloc(1, sizeof *l);
     if (!l) return NULL;
-    l->capacity = most_creatures;  // there are never more lineages alive than creatures
-    l->slots = calloc(most_creatures, sizeof *l->slots);
-    l->gaps = calloc(most_creatures, sizeof *l->gaps);
+    // There are never more lineages alive than creatures. The other half is for ancestors.
+    l->most_kept = most_creatures;
+    l->capacity = 2 * most_creatures;
+    l->slots = calloc(l->capacity, sizeof *l->slots);
+    l->gaps = calloc(l->capacity, sizeof *l->gaps);
     if (!l->slots || !l->gaps) {
         lineages_destroy(l);
         return NULL;
@@ -25,23 +27,34 @@ void lineages_destroy(Lineages *l) {
 }
 
 void lineages_reset(Lineages *l) {
-    l->slot_count = l->gap_count = l->sample_count = 0;
+    l->slot_count = l->gap_count = l->sample_count = l->living = 0;
     l->sample_steps = LINEAGE_STEPS;
-    l->count = 0;
+    l->count = l->branches = 0;
     memset(l->extinct, 0, sizeof l->extinct);
 }
 
-int lineage_begin(Lineages *l, const BodyPlan *first, double now) {
+int lineage_begin(Lineages *l, const BodyPlan *first, const Dna *dna, double now) {
     int slot = l->gap_count > 0 ? l->gaps[--l->gap_count] : l->slot_count++;
-    l->slots[slot] = (Lineage){.id = ++l->count, .living = 1, .peak = 1, .members = 1, .start = now, .first = *first};
+    l->slots[slot] = (Lineage){.id = ++l->count, .living = 1, .peak = 1, .members = 1, .start = now, .first = *first, .dna = *dna};
+    l->living++;
     return slot;
 }
 
-void lineage_birth(Lineages *l, int slot, int generation) {
-    Lineage *line = &l->slots[slot];
+int lineage_birth(Lineages *l, int parent_slot, const BodyPlan *child, const Dna *dna, int generation, float branch_at, double now) {
+    Lineage *line = &l->slots[parent_slot];
+    if (l->slot_count - l->gap_count < l->most_kept && body_difference(child, &line->first) > branch_at) {
+        int slot = lineage_begin(l, child, dna, now);
+        l->slots[slot].from = line->id;
+        l->slots[slot].from_slot = parent_slot;
+        l->slots[slot].first_generation = l->slots[slot].generations = generation;
+        line->branches++;
+        l->branches++;
+        return slot;
+    }
     line->members++;
     if (++line->living > line->peak) line->peak = line->living;
     if (generation > line->generations) line->generations = generation;
+    return parent_slot;
 }
 
 double lineage_duration(const Lineage *l, double now) { return (l->living ? now : l->end) - l->start; }
@@ -60,6 +73,7 @@ void lineage_death(Lineages *l, int slot, double now) {
     Lineage *line = &l->slots[slot];
     if (--line->living > 0) return;
     line->end = now;
+    l->living--;
     for (int order = LINEAGE_BY_DURATION; order < LINEAGE_ORDERS; order++) {
         Lineage *worst = &l->extinct[order][0];
         for (int i = 1; i < LINEAGE_RECORDS && worst->id; i++) {
@@ -68,8 +82,24 @@ void lineage_death(Lineages *l, int slot, double now) {
         }
         if (!worst->id || better(line, worst, order, now)) *worst = *line;
     }
-    line->id = 0;
-    l->gaps[l->gap_count++] = slot;
+    // Forget it, unless someone descends from it. Then the same for the one it came from.
+    while (line->living == 0 && line->branches == 0) {
+        bool branched = line->from != 0;
+        line->id = 0;
+        l->gaps[l->gap_count++] = slot;
+        if (!branched) return;
+        slot = line->from_slot;
+        line = &l->slots[slot];
+        line->branches--;
+    }
+}
+
+int lineage_history(const Lineages *l, int slot, const Lineage **chain, int most) {
+    int count = 1;
+    for (const Lineage *line = &l->slots[slot]; line->from; line = &l->slots[line->from_slot]) count++;
+    if (count > most) count = most;
+    for (int i = count - 1; i >= 0; i--, slot = l->slots[slot].from_slot) chain[i] = &l->slots[slot];
+    return count;
 }
 
 static int insert(const Lineage **best, int count, int most, const Lineage *line, LineageOrder order, double now) {
@@ -85,7 +115,7 @@ static int insert(const Lineage **best, int count, int most, const Lineage *line
 int lineages_rank(const Lineages *l, LineageOrder order, double now, const Lineage **best, int most) {
     int count = 0;
     for (int i = 0; i < l->slot_count; i++)
-        if (l->slots[i].id) count = insert(best, count, most, &l->slots[i], order, now);
+        if (l->slots[i].id && l->slots[i].living) count = insert(best, count, most, &l->slots[i], order, now);
     if (order != LINEAGE_BY_LIVING)
         for (int i = 0; i < LINEAGE_RECORDS; i++)
             if (l->extinct[order][i].id) count = insert(best, count, most, &l->extinct[order][i], order, now);

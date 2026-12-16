@@ -25,6 +25,7 @@ There are two kinds of world, chosen in the *New world* window that Restart open
 | Food and heavy bodies | sink | stay where they are |
 | Water | rises from three vents on the floor | is still; *Flow* makes it turn around the light |
 | Top and bottom | surface and floor | walls |
+| The map of stone | hills on the floor and ledges in the light | two broken rings around the light, rocks in the corners |
 
 That is all that differs, and it can be changed afterwards. Everything below describes the ocean; where a flat world is different, it
 says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there; all other numbers stay as they are.
@@ -34,6 +35,18 @@ creatures touch, eat and divide across that edge as anywhere else.
 
 Width (64 to 1920), height (64 to 1200) and the number of random creatures at the start are chosen
 in the same window. Sizes are rounded down to a multiple of 4.
+
+## Stone
+
+Stone fills whole squares of 4 x 4 units. It is put there by hand (*Stone* and *Erase* in the panel, or keys B and E; the closer the
+view, the finer the brush), or comes with the world: the *New world* window offers no stone, a ready-made map, or the stone that is there now.
+
+- It is solid for creatures and food, which can rest on it. Grab cells hold on to it.
+- The water flows around it, never through it. Where it leaves only a narrow gap, the water there is fast.
+- It holds no energy. New stone dissolves the creatures and food it covers, and their energy, with that of the water there, spreads
+  evenly over the rest of the water. At least a quarter of the world stays water.
+- Children are never born inside it.
+- It blocks neither light nor the view of eyes.
 
 ## Energy
 
@@ -97,7 +110,7 @@ floor sweeps it towards the vents, where the rising water can lift it again.
 
 ## Cells
 
-A creature is 1 to 32 connected square cells. Unless noted, a cell weighs 1, costs 4 to
+A creature is 1 to 32 connected square cells. Unless noted, a cell weighs 1.1 (water would weigh 1), costs 4 to
 build, and lets the creature store 15 more energy in its reserve.
 
 | Cell | Rule | Upkeep per second |
@@ -107,14 +120,15 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
-| **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 2 | 0.03 |
+| **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 0.9, so it floats | 0.03 |
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
 | **Eye** (white) | Sees food or creatures, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
 | **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
 | **Eyespot** (indigo) | Senses how bright it is and where the light comes from, see *Sensing light* | 0.01 |
 
 **Eating.** A mouth can eat **food** it finds and **prey**, which it bites off other creatures. How well it does with each is set in the
-DNA: two percentages that always add up to 100, such as 70 % of food and 30 % of prey. That is the share it can use of what it
+DNA: two percentages that always add up to 100. A mouth is either made for only one of them (100 and 0 %) or for both, with
+20 to 80 % of each, such as 70 % of food and 30 % of prey. In random DNA all three are about equally likely. That is the share it can use of what it
 eats. The rest dissolves in the water at once. At 0 % it leaves that kind alone. If several mouths touch the same piece of food,
 the closest gets it.
 
@@ -141,6 +155,8 @@ Consequences nobody programmed:
 - A thruster away from the centre of mass makes the body spin.
 - The sinking water above the floor slows to nothing, so it carries floating creatures down but never quite to the food.
   Mouths sink the rest of the way and can live there without light.
+- Water that rises as fast as a body sinks keeps it at the same height. The plumes slow down towards the surface, so a body with some
+  shell comes to rest at the depth that fits its weight.
 - Weight makes a body slower to speed up and harder to push away, and lets it sink.
 - A mouth behind other cells gets nothing: the body pushes the food away first.
 
@@ -305,6 +321,7 @@ be read, and unused stretches are raw material for later changes.
 | **Sight** | how large an area each eye covers, see *Vision* | 0.5 |
 | **Grip** | how firmly grab cells hold that nothing is connected to | 1 |
 | **Bite** | how hard mouths bite that nothing is connected to | 1 |
+| **Child side** | to which side of the body a child leaves, see *Division*: a full turn clockwise, 0 = right | 0 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
@@ -328,13 +345,17 @@ Their type is random and their DNA is 64 random bits, so it may hold more than t
 the spot pays for the cell and a half full reserve. If it cannot, or something is in the way, nothing arises. A shell
 never arises alone, because it cannot hold any energy.
 
-1. **Division.** A creature builds a second body next to itself, from a mutated copy of its DNA.
+1. **Division.** A creature builds a second body on top of itself, from a mutated copy of its DNA.
+   - The child starts half a cell to the side that the trait *Child side* says, which turns with the body. It is
+     turned and moves like its parent. While the two overlap, each pair of touching cells pushes them gently apart
+     (*setting: Dividing*), and they cannot hurt, eat or hold each other. Once they have separated, they are like any other two creatures.
    - The mutations of the next child are decided right after the last one. The child then stays the same until it
      is born, so a parent can save up for an expensive one.
    - It costs the building of its cells and 1 per cell for dividing, which dissolves in the water.
    - The parent divides when its reserve reaches a level between that cost and full. *Divide at* says where.
    - The two then share what is left equally, as far as the new one can store its half.
-   - If there is no free space, the parent tries another place a third of a second later.
+   - Food and other creatures do not prevent a birth, they are pushed aside. Only stone does: then the parent tries again
+     a third of a second later, when it may have moved or turned. At the surface or the floor, the child is moved inside.
    - A child is given up, and another one decided on, if it costs more than the parent can ever store or has no cells at all.
 2. **Death.** It comes from running out of energy or from losing the last cell, by wear or by damage. Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
 
@@ -351,19 +372,27 @@ Consequences nobody programmed:
 - Creatures move only through forces: thrusters, contacts, the flow of the water and small random nudges.
 - The water is thick: without thrust, everything soon drifts at the speed of the water around it.
 - A cell of weight 1 is as heavy as water. Bodies that are heavier on average sink: at weight 2 by 1 unit per second
-  (*setting: Bodies sink*), so a lone mouth by 0.5 and a lone shell by 2. Below 1 they would rise.
+  (*setting: Bodies sink*), so a lone mouth by 0.5, a lone shell by 2 and most
+  others by only 0.1. Lighter ones rise: fat by 0.1.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
 - Food is solid too, also to other food, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
-  creature feels it in return. Newborns need a spot free of food.
+  creature feels it in return. Single cells that arise from the water need a spot free of both, children do not.
 - One step is 1/30 s.
 
 ## Lineages
 
 A lineage is everyone who descends from the same first ancestor: a creature that was there at the start, or a single cell
-that arose from the water. A child always belongs to the lineage of its parent, however much it mutates. The game only
+that arose from the water. A child belongs to the lineage of its parent, unless more than half of its body differs from the
+body the lineage began with: then it begins a branch, a lineage of its own that remembers where it came from. What differs is
+the number of cells of each type, what mouths eat and what eyes see, not where the cells sit (*setting: Branch at, in the
+window itself*). A single cell of another type is a branch at once, a large body has to change step by step. The game only
 counts lineages, they have no effect on anything. The Lineages window (key L) ranks them by how many are alive now, by how
 long they have lasted, and by how many were ever alive at once. For each it shows the three most common
 bodies and the largest one. Members of a lineage can look very different, so even the most common body may be rare. For the last two orders it also remembers the best 8 extinct ones.
+
+An extinct lineage is kept as long as a lineage that descends from it lives. *Show how it evolved* in the inspector, or a click
+on the first body of a lineage, shows this history: the first creature of each branch from the oldest to the selected one. Each
+can be clicked and inspected. At most 100,000 lineages are kept; beyond that, no more branches begin.
 
 ## Shortcuts
 

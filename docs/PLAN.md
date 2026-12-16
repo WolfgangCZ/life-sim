@@ -49,8 +49,7 @@ that block the view.
 
 ## Stone
 
-Not built yet. Solid terrain that can be put anywhere in the world: bodies and food rest on it, grab cells can hold on to it, and the water
-flows around it.
+Built, see *Stone* in [MECHANICS.md](MECHANICS.md). Possible later: shadows, stone that hides things from eyes, and saving maps.
 
 ## 8. Grab cells
 
