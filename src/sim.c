@@ -17,8 +17,8 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     //                  name      upkeep build  storage weight toughness  color
     [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
-    [CELL_MOUTH]    = {"Mouth",    {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 235, 160,  60,
-        "Takes in food it touches and digests it bit by bit. When full, it cannot eat. Useless if other cells are in the way."},
+    [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f}, 235, 160,  60,
+        "Takes in food it touches and digests it bit by bit. When full, it cannot eat. Costs little while empty and is heavy enough to sink."},
     [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
     [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 200, 120, 235,
@@ -43,7 +43,7 @@ Params sim_normal_params(void) {
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
         .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
-        .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .spike_damage = 0.1f,
+        .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .sink = 1.0f, .spike_damage = 0.1f,
         .sight = 12.0f, .sight_cost = 0.06f,
         .grip = 20.0f, .grip_upkeep = 0.05f,
     };
@@ -855,8 +855,10 @@ static void integrate(const Sim *s, Body *b) {
     b->spin += (b->torque * b->inv_inertia + rnd_range(&rng, -nudges, nudges)) * SIM_DT;
     float wx, wy;
     water_velocity(s, b->x, b->y, &wx, &wy);
+    // A normal cell is as heavy as water. Heavier bodies sink, lighter ones rise.
+    float sink = s->params.sink * (1.0f / (b->inv_mass * b->cell_count) - 1.0f);
     b->vx += (wx - b->vx) * s->params.drag * SIM_DT;
-    b->vy += (wy - b->vy) * s->params.drag * SIM_DT;
+    b->vy += (wy + sink - b->vy) * s->params.drag * SIM_DT;
     b->spin *= 1.0f - s->params.spin_drag * SIM_DT;
     b->x = wrap_position(b->x + b->vx * SIM_DT, s->width);
     b->y = clampf(b->y + b->vy * SIM_DT, 0, s->height);  // only a safety net, see touch_edges

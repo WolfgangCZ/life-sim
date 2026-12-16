@@ -1075,7 +1075,7 @@ static const Setting CELL_SETTINGS[] = {
     {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
     {"To build", offsetof(CellStats, build_cost), 0, 20, "%.1f", "Energy needed to build it, released as food when it dies. Applies to new creatures; living ones keep what theirs cost."},
     {"Stores", offsetof(CellStats, storage), 0, 100, "%.1f", "How much it adds to the energy its creature can hold in reserve."},
-    {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.1f", "Heavier bodies are slower to speed up and harder to push away."},
+    {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.1f", "Heavier bodies are slower to speed up and harder to push away. Above 1 they sink, below 1 they rise."},
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
 };
 
@@ -1111,6 +1111,7 @@ static const SettingGroup GROUPS[] = {
         {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
         {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."},
         {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."},
+        {"Bodies sink", offsetof(Params, sink), 0, 5, "%.1f", "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises."},
         {"Grip", offsetof(Params, grip), 0, 40, "%.1f", "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."}}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])

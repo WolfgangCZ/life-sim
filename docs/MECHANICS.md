@@ -88,7 +88,7 @@ build, and lets the creature store 15 more energy in its reserve.
 | Cell | Rule | Upkeep per second |
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
-| **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it | 0.06 |
+| **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it. Weighs 1.5 | 0.01, the rest of its cost is the digesting |
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
@@ -107,7 +107,9 @@ Consequences nobody programmed:
 
 - Crowded leaves drain their tile and starve each other, which limits plant growth.
 - A thruster away from the centre of mass makes the body spin.
-- Weight makes a body slower to speed up and harder to push away, but not slower at drifting with the water.
+- The sinking water above the floor slows to nothing, so it carries floating creatures down but never quite to the food.
+  Mouths sink the rest of the way and can live there without light.
+- Weight makes a body slower to speed up and harder to push away, and lets it sink.
 - A mouth behind other cells gets nothing: the body pushes the food away first.
 
 ## Connections
@@ -299,6 +301,8 @@ Consequences nobody programmed:
 - Every creature is a rigid body. Mass, centre of mass and inertia come from its cells.
 - Creatures move only through forces: thrusters, contacts, the flow of the water and small random nudges.
 - The water is thick: without thrust, everything soon drifts at the speed of the water around it.
+- A cell of weight 1 is as heavy as water. Bodies that are heavier on average sink: at weight 2 by 1 unit per second
+  (*setting: Bodies sink*), so a lone mouth by 0.5 and a lone shell by 2. Below 1 they would rise.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
 - Food is solid too, also to other food, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
   creature feels it in return. Newborns need a spot free of food.
@@ -310,7 +314,7 @@ Places where one simple rule stands in for something more complex in nature:
 
 - Light brings no energy of its own; it only sets how fast leaves take it from the water. Heat brings none either.
 - Nothing casts a shadow.
-- Only food sinks. Living creatures have no weight in the water.
+- Sinking depends only on the average weight of the cells, not on size or shape, and it does not turn the body.
 - Creatures do not disturb the flow.
 - A mouth is also the stomach, and swallows instantly.
 - Damage to the DNA only makes cells wear faster. It is not passed on and causes no mutations.

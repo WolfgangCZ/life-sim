@@ -171,6 +171,7 @@ typedef struct {
     float drag;           // how quickly things take on the speed of the water
     float spin_drag;
     float food_sink;      // speed at which food falls through still water
+    float sink;           // the same for a body twice as heavy as water; one as heavy as water floats
     float spike_damage;   // per second and unit of force
     float sight;          // how far an eye sees that covers the largest area in all directions
     float grip;           // force that holds what a grab cell touches, at full strength

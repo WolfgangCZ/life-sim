@@ -292,12 +292,35 @@ static bool check_flow(const Sim *s, char *says, int size) {
 }
 
 static void setup_sinking(Sim *s) {
-    feed(s, 44, 10, 4);
-    PUT("aa", 20, 10, 5);
+    s->params.sink = 1;
+    feed(s, 56, 10, 4);
+    PUT("aa", 8, 10, 5);
+    PUT("Ma", 24, 10, 5);
+    PUT("#a", 40, 10, 5);
 }
 static bool check_sinking(const Sim *s, char *says, int size) {
-    snprintf(says, size, "food is %.1f above the floor, the creature sank by %.1f", s->height - s->food[0].y, body(s, 1)->y - 10);
-    return s->height - s->food[0].y < 0.31f && body(s, 1)->y == 10;
+    float normal = body(s, 1)->y - 10, mouth = body(s, 2)->y - 10, shell = body(s, 3)->y - 10, food = s->food[0].y - 10;
+    snprintf(says, size, "sank by: two neurons %.1f, with a mouth %.1f, with a shell %.1f, food %.1f", normal, mouth, shell, food);
+    return normal == 0 && near_to(mouth, 5, 0.5f) && near_to(shell, 20, 1) && near_to(food, 20, 1);
+}
+
+// Two patches of food on the floor, a mouth above one and a leaf above the other. The last mouth finds nothing.
+static void setup_seabed(Sim *s) {
+    s->params.sink = s->params.upkeep = 1;
+    for (int i = 0; i < 24; i++) {
+        feed(s, 12 + (i % 12) * 0.7f, 62.9f + (i / 12) * 0.7f, 4);
+        feed(s, 44 + (i % 12) * 0.7f, 62.9f + (i / 12) * 0.7f, 4);
+    }
+    PUT("M", 16, 44, 7.5f, .divide_at = 0.75f);
+    PUT("L", 48, 44, 7.5f, .divide_at = 0.75f);
+    PUT("M", 32, 44, 7.5f, .divide_at = 0.75f);
+}
+static bool check_seabed(const Sim *s, char *says, int size) {
+    int mouths = 0;
+    for (int i = 0; i < s->creature_count; i++) mouths += s->plans[i].cells[0].type == CELL_MOUTH && s->bodies[i].x < 28;
+    float hungry = 7.5f - reserve(s, 3), leaf = 7.5f - reserve(s, 2);
+    snprintf(says, size, "one mouth became %d; without food a mouth used %.1f energy, a leaf %.1f", mouths, hungry, leaf);
+    return mouths >= 4 && near_to(body(s, 2)->y, 44, 0.1f) && body(s, 3)->y > 63 && hungry < leaf / 3;
 }
 
 static void setup_pile(Sim *s) {
@@ -591,7 +614,8 @@ const Ground GROUNDS[] = {
     {"Collision", "Two equal creatures run into each other and hold each other in place.", 64, 64, 8, setup_collision, check_collision},
     {"Edges", "The sides are connected. The surface and the floor are solid.", 64, 64, 6, setup_edges, check_edges},
     {"Water flow", "Water above a vent lifts food and creatures. Elsewhere food sinks.", 96, 96, 15, setup_flow, check_flow},
-    {"Sinking", "Food sinks to the floor, creatures do not.", 64, 64, 60, setup_sinking, check_sinking},
+    {"Sinking", "Food sinks, and so do bodies that are heavier than water.", 64, 64, 20, setup_sinking, check_sinking},
+    {"Life on the floor", "A mouth sinks to the food and multiplies. A leaf floats above it.", 64, 64, 90, setup_seabed, check_seabed},
     {"Piles", "Pieces of food rest on each other instead of merging.", 64, 64, 90, setup_pile, check_pile},
     {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
     {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
@@ -621,7 +645,7 @@ double ground_start(Sim *s, const Ground *g) {
     // Everything is off until the setup switches it on
     s->params = sim_normal_params();
     s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
-    s->params.wear = s->params.ageing = s->params.new_life = s->params.heat_reach = 0;
+    s->params.wear = s->params.ageing = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;
