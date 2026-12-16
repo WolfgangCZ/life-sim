@@ -22,7 +22,7 @@ static uint64_t body_key(const BodyPlan *p) {
         for (int k = 0; k < p->count; k++) {
             uint64_t type = p->cells[k].type, setting = 0;
             if (type == CELL_THRUSTER) setting = (p->cells[k].setting + turn) % 4;
-            if (type == CELL_NEURON) setting = p->cells[k].setting;
+            if (type == CELL_NEURON || type == CELL_EYE) setting = p->cells[k].setting;
             key += mix(1 + (uint64_t)(x[k] - x0) + ((uint64_t)(y[k] - y0) << 8) + (type << 16) + (setting << 24));
         }
         if (key < lowest) lowest = key;
@@ -40,7 +40,27 @@ static int bin(float value) {
     return i < 0 ? 0 : i >= CENSUS_BINS ? CENSUS_BINS - 1 : i;
 }
 
-void census_take(Census *c, const Sim *s) {
+static int wires_bar(int wires) { return wires < CENSUS_WIRES ? wires : CENSUS_WIRES; }
+
+static bool passes(const Sim *s, int i, Filter f) {
+    const BodyPlan *p = &s->plans[i];
+    switch (f.kind) {
+        case FILTER_NONE: return true;
+        case FILTER_SIZE: return p->count == f.value;
+        case FILTER_WIRES: return wires_bar(s->wirings[i].count) == f.value;
+        case FILTER_TRAIT: return bin(p->traits[f.trait]) == f.value;
+        default: break;
+    }
+    for (int k = 0; k < p->count; k++) {
+        int type = p->cells[k].type, setting = p->cells[k].setting;
+        if (f.kind == FILTER_CELL && type == f.value) return true;
+        if (f.kind == FILTER_NEURON && type == CELL_NEURON && setting == f.value) return true;
+        if (f.kind == FILTER_EYE && type == CELL_EYE && setting == f.value) return true;
+    }
+    return false;
+}
+
+void census_take(Census *c, const Sim *s, Filter filter) {
     static Kind kinds[MAX_CREATURES];
     memset(c, 0, sizeof *c);
     int n = c->creatures = s->creature_count;
@@ -56,18 +76,18 @@ void census_take(Census *c, const Sim *s) {
             c->cells_by_type[type]++;
             types |= 1u << type;
             if (type == CELL_NEURON) c->neurons[p->cells[k].setting]++;
+            if (type == CELL_EYE) c->eyes[p->cells[k].setting]++;
         }
         for (int t = 0; t < CELL_TYPE_COUNT; t++) c->owners_by_type[t] += types >> t & 1;
         for (int t = 0; t < TRAIT_COUNT; t++) c->by_trait[t][bin(p->traits[t])]++;
-        int wires = s->wirings[i].count;
-        c->by_wires[wires < CENSUS_WIRES ? wires : CENSUS_WIRES]++;
+        c->by_wires[wires_bar(s->wirings[i].count)]++;
         c->by_size[p->count]++;
         c->cells += p->count;
         age += b->age;
         generation += b->generation;
         bits += s->dna[i].length;
         if (b->max_energy > 0) reserve += (double)b->energy / b->max_energy;
-        kinds[i] = (Kind){body_key(p), i, 1};
+        if (passes(s, i, filter)) kinds[c->matching++] = (Kind){body_key(p), i, 1};
     }
     c->avg_cells = (float)c->cells / n;
     c->avg_age = (float)(age / n);
@@ -75,8 +95,8 @@ void census_take(Census *c, const Sim *s) {
     c->avg_dna = (float)(bits / n);
     c->avg_reserve = (float)(reserve / n);
 
-    qsort(kinds, n, sizeof kinds[0], by_key);
-    for (int i = 0; i < n; i++) {
+    qsort(kinds, c->matching, sizeof kinds[0], by_key);
+    for (int i = 0; i < c->matching; i++) {
         if (c->kinds && kinds[c->kinds - 1].key == kinds[i].key) kinds[c->kinds - 1].count++;
         else kinds[c->kinds++] = kinds[i];
     }
@@ -90,10 +110,10 @@ void census_take(Census *c, const Sim *s) {
     }
 }
 
-int census_find(const Sim *s, const BodyPlan *body, uint64_t *rng) {
+int census_find(const Sim *s, const BodyPlan *body, Filter filter, uint64_t *rng) {
     uint64_t key = body_key(body);
     int found = -1, count = 0;
     for (int i = 0; i < s->creature_count; i++)
-        if (s->plans[i].count == body->count && body_key(&s->plans[i]) == key && rnd_int(rng, ++count) == 0) found = i;
+        if (s->plans[i].count == body->count && body_key(&s->plans[i]) == key && passes(s, i, filter) && rnd_int(rng, ++count) == 0) found = i;
     return found;
 }

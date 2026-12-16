@@ -103,7 +103,23 @@ typedef struct {
 } Creature;
 
 // The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
-typedef struct { float of[MAX_BODY_CELLS]; } Signals;
+typedef struct {
+    float of[MAX_BODY_CELLS];
+    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes
+} Signals;
+
+static inline float wire_source(const Signals *s, Wire w) {
+    return w.output == OUTPUT_MAIN ? s->of[w.from] : w.output == OUTPUT_NEAR ? s->nearness[w.from] : s->angle[w.from];
+}
+
+// What an eye can see. Directions are relative to the body, clockwise on the screen, 0 = to the right in its lattice.
+#define VIEW_DIRECTIONS 32
+typedef struct {
+    uint32_t open;  // bit k: nothing of the body is in the way between k and k + 1 parts of a full turn
+    int open_count;
+    float range;
+    float middle, half_width;  // of the open directions, in radians
+} View;
 
 // Food being digested in each mouth
 typedef struct { Energy of[MAX_BODY_CELLS]; } Contents;
@@ -150,6 +166,8 @@ typedef struct {
     float spin_drag;
     float food_sink;      // speed at which food falls through still water
     float spike_damage;   // per second and unit of force
+    float sight;          // how far an eye sees that covers the largest area in all directions
+    float sight_cost;     // energy per second of an eye that covers the largest area
 } Params;
 
 typedef struct {
@@ -160,6 +178,11 @@ typedef struct {
     int water_w, water_h;  // the same in WATER_TILEs
 
     struct Jobs *jobs;
+
+    // Which directions a cell blocks for an eye, by its position relative to the eye (worked out once)
+#define VIEW_REACH (2 * MAX_OFFSET)
+    uint32_t view_blocked[2 * VIEW_REACH + 1][2 * VIEW_REACH + 1];
+    float view_x[VIEW_DIRECTIONS + 1], view_y[VIEW_DIRECTIONS + 1];  // the borders between the directions
 
     uint64_t seed, rng;
     double time;
@@ -232,6 +255,7 @@ SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
 float sim_input(const Sim *s, int creature, int cell);  // what arrives at a cell right now, -1 to 1
+View sim_view(const Sim *s, int creature, int eye);
 
 // For x only: brings a coordinate that left the world by less than its size back in
 static inline float wrap_position(float v, float size) {

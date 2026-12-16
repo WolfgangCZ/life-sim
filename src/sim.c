@@ -29,6 +29,8 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
         "Stores much more energy than other cells, but is heavier. Reports how full the reserve of the creature is."},
     [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
+    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.0f, 1.0f}, 236, 242, 248,
+        "Sees food, creatures or light, but not through its own body. The narrower the view, the farther it sees."},
 };
 
 Params sim_normal_params(void) {
@@ -40,6 +42,7 @@ Params sim_normal_params(void) {
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
         .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .spike_damage = 0.1f,
+        .sight = 12.0f, .sight_cost = 0.06f,
     };
     for (int t = 0; t < CELL_TYPE_COUNT; t++) p.cells[t] = CELL_DEFS[t].normal;
     return p;
@@ -51,6 +54,7 @@ static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 #define SLOW_UPDATE_STEPS 15                 // interval of food decay and water spreading
 #define WATER_STEPS 5                        // interval of moving the dissolved energy
 #define WEAR_STEPS 30                        // interval of wear, healing and growing back
+#define EYE_STEPS 5                          // interval at which eyes look
 #define DIVIDE_STEPS 10                      // interval at which a creature that is ready tries to divide
 
 #define RANDOM_DNA_MIN 128    // length of the DNA of random creatures, in bits
@@ -67,6 +71,7 @@ static const float DAMPING = 3.0f;     // contact energy loss, stops bouncing
 static const float FRICTION = 1.5f;    // resists cells sliding along each other
 static const float FOOD_MASS = 0.25f;  // a cell has 1
 #define FOOD_REACH (0.5f + FOOD_RADIUS)  // a cell and food touch below this distance
+static const float SEEN_HALF = 3.0f;   // an eye that sees this many things reports 0.5
 #define EATEN INT32_MIN                  // owner of food that is gone but not cleaned up yet
 
 // --- Fixed numbers: currents -----------------------------------------------------
@@ -153,6 +158,7 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
         b->com_y += g->cells[i].y * cell->mass;
         mass += cell->mass;
         b->upkeep += cell->upkeep;
+        if (g->cells[i].type == CELL_EYE) b->upkeep += p->sight_cost * g->traits[TRAIT_SIGHT];
     }
     b->com_x /= mass;
     b->com_y /= mass;
@@ -294,6 +300,12 @@ static uint32_t largest_piece(const BodyPlan *g, uint32_t cells) {
     return best;
 }
 
+static void move_signal(Signals *to, int k, const Signals *from, int j) {
+    to->of[k] = from->of[j];
+    to->nearness[k] = from->nearness[j];
+    to->angle[k] = from->angle[j];
+}
+
 // Those of the given wires whose ends are both kept; moved_to says where each cell is now
 static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to) {
     Wiring result = {0};
@@ -304,6 +316,7 @@ static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to)
         wire.to = (uint8_t)moved_to[wire.to];
         result.wires[result.count++] = wire;
         result.connected |= 1u << wire.to;
+        result.read |= 1u << wire.from;
     }
     balance_weights(&result);
     return result;
@@ -326,7 +339,7 @@ static bool lose_cells(Sim *s, int i) {
         BodyCell cell = plan->cells[k];
         if (keep >> k & 1) {
             plan->cells[kept] = cell;
-            s->signals[i].of[kept] = s->signals[i].of[k];
+            move_signal(&s->signals[i], kept, &s->signals[i], k);
             s->contents[i].of[kept] = s->contents[i].of[k];
             s->damage[i].of[kept] = s->damage[i].of[k];
             moved_to[k] = kept++;
@@ -341,7 +354,8 @@ static bool lose_cells(Sim *s, int i) {
     }
     for (int k = kept; k < plan->count; k++) {  // unused places stay empty
         plan->cells[k] = (BodyCell){0};
-        s->signals[i].of[k] = s->damage[i].of[k] = 0;
+        move_signal(&s->signals[i], k, &(Signals){0}, 0);
+        s->damage[i].of[k] = 0;
         s->contents[i].of[k] = 0;
     }
     b->missing += plan->count - kept;
@@ -416,7 +430,7 @@ static void regrow(Sim *s, int i) {
         int from = now_at[k];
         if (from < 0 && k != grown) continue;
         if (from >= 0) {
-            signals.of[count] = s->signals[i].of[from];
+            move_signal(&signals, count, &s->signals[i], from);
             contents.of[count] = s->contents[i].of[from];
             damage.of[count] = s->damage[i].of[from];
         }
@@ -820,7 +834,7 @@ static void gather_inputs(const Wiring *wiring, const Signals *signals, Inputs *
     uint32_t seen = 0;
     for (int i = 0; i < wiring->count; i++) {
         Wire w = wiring->wires[i];
-        float value = signals->of[w.from] * (float)w.weight / WEIGHT_ONE;
+        float value = wire_source(signals, w) * (float)w.weight / WEIGHT_ONE;
         in->sum[w.to] += value;
         if (!(seen >> w.to & 1)) in->first[w.to] = value;
         seen |= 1u << w.to;
@@ -841,6 +855,160 @@ static float neuron_output(int function, float sum, float first) {
         default: break;
     }
     return clampf(result, -1, 1);
+}
+
+// --- Vision ---------------------------------------------------------------
+static int count_bits(uint32_t v) {
+    int n = 0;
+    for (; v; v &= v - 1) n++;
+    return n;
+}
+
+// A direction is blocked if a ray through its middle hits the square of the cell
+static void prepare_views(Sim *s) {
+    for (int k = 0; k <= VIEW_DIRECTIONS; k++) {
+        s->view_x[k] = cosf(TAU * k / VIEW_DIRECTIONS);
+        s->view_y[k] = sinf(TAU * k / VIEW_DIRECTIONS);
+    }
+    for (int y = -VIEW_REACH; y <= VIEW_REACH; y++)
+        for (int x = -VIEW_REACH; x <= VIEW_REACH; x++) {
+            uint32_t blocked = 0;
+            for (int k = 0; k < VIEW_DIRECTIONS && (x || y); k++) {
+                float a = TAU * (k + 0.5f) / VIEW_DIRECTIONS, dx = cosf(a), dy = sinf(a);
+                float x1 = (x - 0.5f) / dx, x2 = (x + 0.5f) / dx, y1 = (y - 0.5f) / dy, y2 = (y + 0.5f) / dy;
+                float enter = fmaxf(fminf(x1, x2), fminf(y1, y2)), leave = fminf(fmaxf(x1, x2), fmaxf(y1, y2));
+                if (enter > 0 && enter < leave) blocked |= 1u << k;
+            }
+            s->view_blocked[y + VIEW_REACH][x + VIEW_REACH] = blocked;
+        }
+}
+
+static float turn_between(float from, float to) {  // the shorter way, -TAU / 2 to TAU / 2
+    float a = to - from;
+    return a > TAU / 2 ? a - TAU : a < -TAU / 2 ? a + TAU : a;
+}
+
+// The area is the same for every view, so a narrow one reaches farther
+static View view_of(const Sim *s, const BodyPlan *plan, int eye) {
+    View v = {0};
+    uint32_t blocked = 0;
+    for (int k = 0; k < plan->count; k++)
+        blocked |= s->view_blocked[plan->cells[k].y - plan->cells[eye].y + VIEW_REACH][plan->cells[k].x - plan->cells[eye].x + VIEW_REACH];
+    v.open = ~blocked;
+    v.open_count = count_bits(v.open);
+    if (v.open_count == 0) return v;
+    v.range = s->params.sight * sqrtf(plan->traits[TRAIT_SIGHT] * VIEW_DIRECTIONS / v.open_count);
+    v.range = fminf(v.range, s->width / 2 - TILE);  // or it would see things twice
+    v.half_width = TAU / 2;
+    if (v.open_count == VIEW_DIRECTIONS) return v;
+
+    float sum_x = 0, sum_y = 0;
+    for (int k = 0; k < VIEW_DIRECTIONS; k++)
+        if (v.open >> k & 1) {
+            sum_x += s->view_x[k] + s->view_x[k + 1];
+            sum_y += s->view_y[k] + s->view_y[k + 1];
+        }
+    if (fabsf(sum_x) + fabsf(sum_y) > 0.01f) v.middle = atan2f(sum_y, sum_x);
+    v.half_width = 0;
+    for (int k = 0; k < VIEW_DIRECTIONS; k++)
+        if (v.open >> k & 1) {
+            float a = TAU * (k + 0.5f) / VIEW_DIRECTIONS;
+            if (a > TAU / 2) a -= TAU;
+            v.half_width = fmaxf(v.half_width, fabsf(turn_between(v.middle, a)) + TAU / 2 / VIEW_DIRECTIONS);
+        }
+    return v;
+}
+
+// Light has no place where it is, so the eye takes samples all over its view
+static void look_for_light(const Sim *s, const Body *b, const View *v, float y, float *sum, float *best, float *dx, float *dy) {
+    *sum = *best = *dx = *dy = 0;
+    for (int k = 0; k < VIEW_DIRECTIONS; k++) {
+        if (!(v->open >> k & 1)) continue;
+        float x_part = (s->view_x[k] + s->view_x[k + 1]) / 2, y_part = (s->view_y[k] + s->view_y[k + 1]) / 2;
+        float down = (x_part * b->si + y_part * b->co) * v->range;
+        for (int ring = 0; ring < 2; ring++) {  // each stands for half of the area
+            float light = sim_light(s, clampf(y + down * (ring ? 0.87f : 0.5f), 0, s->height));
+            *sum += light / (2 * v->open_count);
+            *best = fmaxf(*best, light);
+            *dx += x_part * light;
+            *dy += y_part * light;
+        }
+    }
+}
+
+// Goes through everything in the tiles that the view covers
+static int look_for_things(const Sim *s, int creature, const View *v, bool food, float x, float y, float *nearest, float *dx, float *dy) {
+    const Body *b = &s->bodies[creature];
+    float r = v->range, x0 = -r, x1 = r, y0 = -r, y1 = r;
+    bool all = v->open_count == VIEW_DIRECTIONS;
+    if (!all) {  // the box around the open directions
+        x0 = x1 = y0 = y1 = 0;
+        for (int k = 0; k <= VIEW_DIRECTIONS; k++) {
+            uint32_t beside = v->open >> (k % VIEW_DIRECTIONS) | v->open >> ((k + VIEW_DIRECTIONS - 1) % VIEW_DIRECTIONS);
+            if (!(beside & 1)) continue;
+            float px = (s->view_x[k] * b->co - s->view_y[k] * b->si) * r, py = (s->view_x[k] * b->si + s->view_y[k] * b->co) * r;
+            x0 = fminf(x0, px);
+            x1 = fmaxf(x1, px);
+            y0 = fminf(y0, py);
+            y1 = fmaxf(y1, py);
+        }
+        float bulge = r * 0.02f;  // of the circle between two borders
+        x0 -= bulge;
+        x1 += bulge;
+        y0 -= bulge;
+        y1 += bulge;
+    }
+    int w = s->grid_w, left = (int)floorf((x + x0) / TILE), right = (int)floorf((x + x1) / TILE);
+    int top = clampi((int)floorf((y + y0) / TILE), 0, s->grid_h - 1), bottom = clampi((int)floorf((y + y1) / TILE), 0, s->grid_h - 1);
+    int seen = 0;
+    float best = r * r;
+    for (int ty = top; ty <= bottom; ty++)
+        for (int part = -1; part <= 1; part++) {  // the world itself and its copies to the sides
+            int from = left > part * w ? left - part * w : 0, to = mini(right - part * w, w - 1);
+            if (from > to) continue;
+            const int *start = &s->tile_start[ty * w];
+            float shift = part * s->width - x;
+            for (int j = start[from]; j < start[to + 1]; j++) {
+                int owner = s->sorted_owner[j];
+                if (food ? owner >= 0 || owner == EATEN : owner < 0 || owner == creature) continue;
+                float px = s->sorted_x[j] + shift, py = s->sorted_y[j] - y, d2 = px * px + py * py;
+                if (d2 >= r * r) continue;
+                float bx = px * b->co + py * b->si, by = py * b->co - px * b->si;
+                if (!all) {
+                    float a = atan2f(by, bx) * (VIEW_DIRECTIONS / TAU);
+                    if (!(v->open >> ((int)floorf(a) & (VIEW_DIRECTIONS - 1)) & 1)) continue;
+                }
+                seen++;
+                if (d2 >= best) continue;
+                best = d2;
+                *dx = bx;
+                *dy = by;
+            }
+        }
+    *nearest = sqrtf(best);
+    return seen;
+}
+
+static void look(Sim *s, int creature, int eye, float x, float y, float health) {
+    const BodyPlan *plan = &s->plans[creature];
+    Signals *out = &s->signals[creature];
+    View v = view_of(s, plan, eye);
+    float amount = 0, near_by = 0, dx = 0, dy = 0;
+    if (v.range > 0 && plan->cells[eye].setting == SEES_LIGHT) {
+        float light, best;
+        look_for_light(s, &s->bodies[creature], &v, y, &light, &best, &dx, &dy);
+        amount = light / (1 + light);
+        near_by = best / (1 + best);
+    } else if (v.range > 0) {
+        float nearest;
+        int seen = look_for_things(s, creature, &v, plan->cells[eye].setting == SEES_FOOD, x, y, &nearest, &dx, &dy);
+        amount = seen / (seen + SEEN_HALF);
+        near_by = seen ? 1 - nearest / v.range : 0;
+    }
+    float angle = fabsf(dx) + fabsf(dy) > 1e-4f ? turn_between(v.middle, atan2f(dy, dx)) / v.half_width : 0;
+    out->of[eye] = health * amount;
+    out->nearness[eye] = health * near_by;
+    out->angle[eye] = health * clampf(angle, -1, 1);
 }
 
 // --- Cell behaviour -------------------------------------------------------
@@ -934,6 +1102,9 @@ static void act_chunk(void *context, int begin, int end) {
                 case CELL_SHELL: break;
                 case CELL_SPIKE:  // does its damage in touch_item
                     if (wired) signal[k] = health * fminf(1, touch.pressure / (s->params.thrust + 1e-6f));
+                    break;
+                case CELL_EYE:
+                    if (wired && (s->step + b->id) % EYE_STEPS == 0 && s->wirings[i].read >> k & 1) look(s, i, k, x, y, health);
                     break;
                 case CELL_FAT:
                     if (wired) signal[k] = health * (float)b->energy / (float)b->max_energy;
@@ -1219,6 +1390,7 @@ Sim *sim_create(uint64_t seed, int threads) {
         return NULL;
     }
     memset(s->food_claim, 0xFF, sizeof s->food_claim);  // NO_CLAIM
+    prepare_views(s);
     s->params = sim_normal_params();
     s->width = 640;
     s->height = 400;
@@ -1245,6 +1417,8 @@ float sim_input(const Sim *s, int creature, int cell) {
     gather_inputs(&s->wirings[creature], &s->signals[creature], &in);
     return clampf(in.sum[cell], -1, 1);
 }
+
+View sim_view(const Sim *s, int creature, int eye) { return view_of(s, &s->plans[creature], eye); }
 
 int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }
 

@@ -18,10 +18,10 @@ emerges instead of being scripted, and energy never appears from nowhere.
 | 4 | Damage per cell, spikes | **built** |
 | 5 | Wear instead of an age timer, repair and regrowth | **built** |
 | 6 | Connections between cells, neurons | **built** |
-| 7 | Vision | 6, otherwise nothing can react to it |
+| 7 | Vision | **built** |
 | 8 | Grab cells | 6 to let go again |
 
-Steps 7 and 8 do not depend on each other, so they can be swapped.
+Only step 8 is left.
 
 ## 1 and 2. DNA and division
 
@@ -42,23 +42,8 @@ reports that it hit something, a fat cell how full it is.
 
 ## 7. Vision
 
-- An eye sees in all directions by default. The cells around it block its view.
-- What it can see is worked out once, when the creature is born.
-- **The narrower the view, the farther it sees.** An eye inside a U-shaped pocket may see only 45 degrees,
-  but much farther than an open one.
-- Each eye senses one kind of thing, such as food or other creatures. Which one is part of the DNA.
-- The strength of its output says something about what it sees: how much of it, or how far away it is.
-
-**Suggestions**
-- Keep the visible area the same for every eye. With 45 degrees instead of 360, the range is then
-  about 2.8 times as long, and no shape is simply better than another.
-- Nearer things give a stronger signal and several things add up, up to 1. That covers both "how many"
-  and "how far" with one rule.
-- Direction needs no extra output: a creature with two narrow eyes facing different ways can tell left
-  from right.
-
-**Technical note:** this will be the most expensive mechanic. Eyes can use the collision grid, which already
-holds cells and food. Looking only every few steps, spread over the creatures, keeps it affordable.
+Built, see *Vision* in [MECHANICS.md](MECHANICS.md). Possible later: eyes that tell their own kind from others, and bodies
+that block the view.
 
 ## 8. Grab cells
 
@@ -69,8 +54,7 @@ Possible uses nobody has to program: holding prey, riding along, anchoring in th
 
 ## Open questions
 
-1. **Can an eye tell its own kind from others?** Suggestion: not at first.
-2. **What can grab cells hold besides creatures?** Food exists already. Rocks or the sea floor would be new.
+1. **What can grab cells hold besides creatures?** Food exists already. Rocks or the sea floor would be new.
 
 ## Decided
 

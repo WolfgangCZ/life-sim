@@ -8,11 +8,18 @@
 #define MAX_BODY_CELLS 32
 #define MAX_WIRES 32
 #define MAX_DNA_BITS 1024
+#define MAX_OFFSET 7  // how far cells can be from the first one, in each direction
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
 typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
+
+// What an eye sees
+typedef enum { SEES_FOOD, SEES_CREATURES, SEES_LIGHT, SEES_COUNT } Sees;
+
+// Eyes have several outputs, all other cells only the first
+typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
 
 // Properties of the whole creature, each from 0 to 1
 typedef enum {
@@ -21,6 +28,7 @@ typedef enum {
     TRAIT_HEAL,       // how quickly damaged cells heal
     TRAIT_DNA_REPAIR,  // how much of its ageing it prevents
     TRAIT_REGROW,     // share of the reserve it spends on growing back a lost cell
+    TRAIT_SIGHT,      // how large an area each eye covers
     TRAIT_COUNT
 } Trait;
 
@@ -32,13 +40,14 @@ typedef struct {
 typedef struct {
     int8_t x, y;   // position on the body's own lattice
     uint8_t type;     // CellType
-    uint8_t setting;  // thruster: direction in quarter turns; neuron: NeuronFunction
+    uint8_t setting;  // thruster: direction in quarter turns; neuron: NeuronFunction; eye: Sees
 } BodyCell;
 
 // Carries the output of one cell to the input of another, or of the same
 typedef struct {
     uint8_t from, to;  // indices of cells
     int16_t weight;    // in 1 / WEIGHT_ONE; the sizes of all weights into one cell add up to 1
+    uint8_t output;    // which Output of the first cell it carries
 } Wire;
 #define WEIGHT_ONE 32767
 
@@ -52,6 +61,7 @@ typedef struct {
 typedef struct {
     int count;
     uint32_t connected;  // bit k: something is connected to the input of cell k
+    uint32_t read;       // bit k: something is connected to an output of cell k
     Wire wires[MAX_WIRES];
 } Wiring;
 

@@ -105,7 +105,7 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     for (int t = 0; t < TRAIT_COUNT; t++) ok &= p->traits[t] >= 0 && p->traits[t] <= 1;
     for (int i = 0; ok && i < p->count; i++) {
         bool attached = i == 0;  // to an earlier cell, which makes the whole body connected
-        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : 4);
+        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : p->cells[i].type == CELL_EYE ? SEES_COUNT : 4);
         for (int k = 0; k < i; k++) {
             int distance = abs(p->cells[i].x - p->cells[k].x) + abs(p->cells[i].y - p->cells[k].y);
             attached |= distance == 1;
@@ -117,7 +117,7 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     int sum[MAX_BODY_CELLS] = {0};
     for (int i = 0; ok && i < wiring->count; i++) {
         Wire w = wiring->wires[i];
-        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0;
+        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0 && w.output < (p->cells[w.from].type == CELL_EYE ? OUTPUT_COUNT : 1);
         if (ok) sum[w.to] += abs(w.weight);
     }
     for (int i = 0; ok && i < MAX_BODY_CELLS; i++)
@@ -184,7 +184,8 @@ static void test_dna_write(void) {
         written++;
         bool traits = true;  // rounded
         for (int t = 0; t < TRAIT_COUNT; t++) traits &= fabsf(plan.traits[t] - again.traits[t]) < 0.01f;
-        same += traits && plan.count == again.count && !memcmp(plan.cells, again.cells, sizeof plan.cells) && wiring.count == wiring_again.count && wiring.connected == wiring_again.connected;
+        for (int w = 0; w < wiring.count; w++) traits &= wiring.wires[w].output == wiring_again.wires[w].output;
+        same += traits && plan.count == again.count && !memcmp(plan.cells, again.cells, sizeof plan.cells) && wiring.count == wiring_again.count && wiring.connected == wiring_again.connected && wiring.read == wiring_again.read;
     }
     check(written > 1000 && same == written, "written DNA reads back the same", 0, 0);
 }
@@ -235,7 +236,7 @@ static void test_census(void) {
     sim_reset(s, 5, 640, 400, 1500);
     for (int i = 0; i < 300; i++) sim_step(s);
     static Census c;
-    census_take(&c, s);
+    census_take(&c, s, (Filter){0});
     SimStats st = sim_stats(s);
     int sized = 0, cells = 0, wired = 0;
     for (int n = 1; n <= MAX_BODY_CELLS; n++) sized += c.by_size[n], cells += n * c.by_size[n];
@@ -247,7 +248,7 @@ static void test_census(void) {
     int single[CELL_TYPE_COUNT][8] = {0}, most = 0;
     for (int i = 0; i < s->creature_count; i++) {
         BodyCell cell = s->plans[i].cells[0];
-        bool matters = cell.type == CELL_NEURON;  // not the direction of a thruster
+        bool matters = cell.type == CELL_NEURON || cell.type == CELL_EYE;  // not the direction of a thruster
         if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : 0]++;
     }
     for (int i = 0; i < CELL_TYPE_COUNT * 8; i++)
@@ -256,6 +257,16 @@ static void test_census(void) {
     for (int i = 0; i < c.common_count; i++)
         if (c.common[i].plan.count == 1 && c.common[i].count > found) found = c.common[i].count;
     check(ok && most > 0 && found == most, "statistics agree with a plain count", 640, 400);
+
+    // Every bar must lead to as many creatures as it shows
+    static Census part;
+    bool same = true;
+#define SAME(KIND, VALUE, TRAIT, COUNT) (census_take(&part, s, (Filter){KIND, VALUE, TRAIT}), same &= part.matching == (COUNT))
+    for (int n = 1; n <= 8; n++) SAME(FILTER_SIZE, n, 0, c.by_size[n]);
+    for (int n = 0; n <= CENSUS_WIRES; n++) SAME(FILTER_WIRES, n, 0, c.by_wires[n]);
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) SAME(FILTER_CELL, t, 0, c.owners_by_type[t]);
+    for (int b = 0; b < CENSUS_BINS; b++) SAME(FILTER_TRAIT, b, TRAIT_HEAL, c.by_trait[TRAIT_HEAL][b]);
+    check(same, "filters find what the bars show", 640, 400);
     sim_destroy(s);
 }
 

@@ -16,8 +16,10 @@
 
 #define PANEL_W 270
 #define PAGE_W 792
-#define MECHANICS_H 602
-#define STATISTICS_H 660
+#define MECHANICS_H 650
+#define STATISTICS_H 680
+#define INSPECTOR_W 290
+#define NETWORK_W 400
 #define HISTORY 240
 #define SPECKS 700   // drifting particles that make the flow visible; decoration only
 #define BUBBLES 120
@@ -53,6 +55,7 @@ typedef struct {
     Rectangle page_box;  // area it covers, empty when closed
     Census census;       // renewed once per second while the statistics are open
     double next_census;
+    Filter filter;       // which creatures the most common bodies are about
 
     // Proving grounds run in a world of their own, so that the real one can go on afterwards
     Sim *world, *grounds_sim;  // sim is one of the two; the second is created when first needed
@@ -71,6 +74,8 @@ typedef struct {
     uint32_t selected_id;
     int selected_part;    // index into the body plan of the selected creature
     Rectangle inspector;  // area it covers, empty when closed
+    bool network_open;    // shows the connections of the selected creature as a diagram
+    Rectangle network;
     SimStats stats;  // refreshed a few times per second, not every frame
     double next_stats;
     int history[HISTORY];
@@ -88,6 +93,11 @@ static Color cell_color(int type) {
     const CellDef *d = &CELL_DEFS[type];
     return (Color){d->r, d->g, d->b, 255};
 }
+
+// What an eye sees: also the colour of its pupil and of its view
+static const Color SEES_COLORS[SEES_COUNT] = {
+    [SEES_FOOD] = {255, 150, 60, 255}, [SEES_CREATURES] = {255, 80, 110, 255}, [SEES_LIGHT] = {250, 225, 90, 255}};
+static const char *const SEES_NAMES[SEES_COUNT] = {"food", "creatures", "light"};
 
 static void fit_camera(App *app) {
     float w = (float)GetScreenWidth() - PANEL_W, h = (float)GetScreenHeight();
@@ -163,15 +173,17 @@ static void pick_creature(App *app, Vector2 p) {
 static uint64_t time_seed(void) { return (uint64_t)time(NULL) * 1000003u + (uint64_t)(GetTime() * 1e6); }
 
 // Selects a random creature with this body and moves the view there
-static void visit_body(App *app, const BodyPlan *body) {
+static void visit_body(App *app, const BodyPlan *body, Filter filter) {
     uint64_t rng = time_seed();
-    int i = census_find(app->sim, body, &rng);
+    int i = census_find(app->sim, body, filter, &rng);
     if (i < 0) return;
     const Body *b = &app->sim->bodies[i];
     app->selected_id = b->id;
     app->selected_part = 0;
     app->camera.zoom = fmaxf(app->camera.zoom, 14);
-    app->camera.offset = (Vector2){(PANEL_W + GetScreenWidth()) / 2.0f, GetScreenHeight() / 2.0f};
+    // In the middle of what the inspector and the diagram leave free
+    float right = GetScreenWidth() - INSPECTOR_W - 12.0f - (app->network_open ? NETWORK_W + 8 : 0);
+    app->camera.offset = (Vector2){(PANEL_W + right) / 2, GetScreenHeight() / 2.0f};
     app->camera.target = (Vector2){b->x, b->y};
 }
 
@@ -233,6 +245,7 @@ static bool drag_handles(App *app, Vector2 mouse) {
 static bool mouse_over_ui(const App *app) {
     Vector2 mouse = GetMousePosition();
     return mouse.x < PANEL_W || CheckCollisionPointRec(mouse, app->inspector) ||
+           CheckCollisionPointRec(mouse, app->network) ||
            CheckCollisionPointRec(mouse, app->banner) || CheckCollisionPointRec(mouse, app->page_box);
 }
 
@@ -410,11 +423,34 @@ static void draw_scenery(const App *app, float ox) {
     }
 }
 
+// Everything the eyes of the selected creature can see, the selected eye stronger
+static void draw_views(const App *app, int creature, float ox) {
+    const Sim *s = app->sim;
+    const Body *b = &s->bodies[creature];
+    for (int k = 0; k < b->cell_count; k++) {
+        const BodyCell *cell = &s->plans[creature].cells[k];
+        if (cell->type != CELL_EYE) continue;
+        View v = sim_view(s, creature, k);
+        Color color = SEES_COLORS[cell->setting];
+        float x, y, step = 360.0f / VIEW_DIRECTIONS, alpha = k == app->selected_part ? 0.28f : 0.13f;
+        body_cell_position(b, cell, &x, &y);
+        Vector2 at = {x + ox, y};
+        for (int d = 0; d < VIEW_DIRECTIONS; d++) {
+            if (!(v.open >> d & 1)) continue;
+            float from = b->angle * RAD2DEG + d * step, line = fmaxf(0.08f, 1.5f / app->camera.zoom);
+            DrawCircleSector(at, v.range, from, from + step, 3, Fade(color, alpha));
+            DrawRing(at, v.range - line, v.range, from, from + step, 3, Fade(color, 0.8f));
+        }
+    }
+}
+
 // Draws one copy of the world moved sideways by ox; lo and hi are the visible area
 static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
     const Sim *s = app->sim;
     bool details = app->camera.zoom > 5.0f;
 
+    int sel = find_selected(app);
+    if (sel >= 0) draw_views(app, sel, ox);
     rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the water texture
     rlBegin(RL_QUADS);
     for (int i = 0; i < s->food_count; i++) {
@@ -445,11 +481,17 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
                 rlColor4ub(15, 40, 70, 255);
                 quad(x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si);
             }
+            if (details && g->type == CELL_EYE) {
+                Color pupil = SEES_COLORS[g->setting];
+                rlColor4ub(20, 26, 36, 255);
+                quad(x, y, 0.3f * b->co, 0.3f * b->si);
+                rlColor4ub(pupil.r, pupil.g, pupil.b, 255);
+                quad(x, y, 0.16f * b->co, 0.16f * b->si);
+            }
         }
     }
     rlEnd();
 
-    int sel = find_selected(app);
     if (sel >= 0) {
         const Body *b = &s->bodies[sel];
         float w = fmaxf(0.25f, 2.0f / app->camera.zoom);
@@ -655,7 +697,6 @@ static void draw_panel(App *app) {
 }
 
 // --- Inspector ------------------------------------------------------------
-#define INSPECTOR_W 290
 
 // Draws text broken into lines that fit the width; returns the height used
 static float wrapped_text(const char *text, float x, float y, int width, Color color) {
@@ -690,6 +731,10 @@ static int open_sides(const BodyPlan *g, int part) {
     return open;
 }
 
+static Color signal_color(float value) {
+    return value > 0.01f ? (Color){255, 240, 90, 255} : value < -0.01f ? (Color){255, 80, 80, 255} : (Color){170, 180, 195, 255};
+}
+
 // Where the cells of a body go when it is drawn, not rotated, in the middle of an area
 typedef struct { float left, top, size; } BodyLayout;
 
@@ -713,6 +758,11 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
     if (cell->type == CELL_THRUSTER)
         DrawRectanglePro((Rectangle){r.x + r.width / 2, r.y + r.height / 2, l.size * 0.4f, l.size * 0.4f},
                          (Vector2){l.size * 0.5f, l.size * 0.2f}, cell->setting * 90.0f, (Color){15, 40, 70, 255});
+    if (cell->type == CELL_EYE) {
+        Vector2 middle = {r.x + r.width / 2, r.y + r.height / 2};
+        DrawCircleV(middle, l.size * 0.32f, (Color){20, 26, 36, 255});
+        DrawCircleV(middle, l.size * 0.18f, SEES_COLORS[cell->setting]);
+    }
     return r;
 }
 
@@ -734,8 +784,8 @@ static void draw_body(App *app, const BodyPlan *g, const Wiring *wiring, const S
         const BodyCell *from = &g->cells[w.from], *to = &g->cells[w.to];
         Vector2 a = {l.left + (from->x + 0.5f) * size, l.top + (from->y + 0.5f) * size};
         Vector2 b = {l.left + (to->x + 0.5f) * size, l.top + (to->y + 0.5f) * size};
-        float value = signals->of[w.from] * w.weight / WEIGHT_ONE;
-        Color color = value > 0.01f ? (Color){255, 240, 90, 255} : value < -0.01f ? (Color){255, 80, 80, 255} : (Color){170, 180, 195, 255};
+        float value = wire_source(signals, w) * w.weight / WEIGHT_ONE;
+        Color color = signal_color(value);
         bool own = w.from == app->selected_part || w.to == app->selected_part;
         Color outline = {10, 14, 20, 255};
         if (!own) color.a = outline.a = 130;
@@ -786,6 +836,9 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
                                             100 * fabsf(push), connected ? "" : " (default)"));
     } else if (part->type == CELL_NEURON) {
         info_row(x, y, "Function", FUNCTIONS[part->setting]);
+    } else if (part->type == CELL_EYE) {
+        View v = sim_view(s, creature, app->selected_part);
+        info_row(x, y, "Sees", TextFormat("%s, %.0f degrees, %.0f far", SEES_NAMES[part->setting], v.open_count * 360.0f / VIEW_DIRECTIONS, v.range));
     }
     int in = 0, out = 0;
     for (int i = 0; i < wiring->count; i++) {
@@ -794,14 +847,19 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     }
     info_row(x, y, "Connections", takes_input(part->type) ? TextFormat("%d in, %d out", in, out) : TextFormat("%d out, takes none", out));
     if (in) info_row(x, y, "Receives", TextFormat("%+.2f", sim_input(s, creature, app->selected_part)));
-    if (out) info_row(x, y, "Sends", TextFormat("%+.2f", s->signals[creature].of[app->selected_part]));
+    if (out && part->type == CELL_EYE) {
+        const Signals *signals = &s->signals[creature];
+        int k = app->selected_part;
+        info_row(x, y, part->setting == SEES_LIGHT ? "Light, brightest" : "How much, near", TextFormat("%+.2f, %+.2f", signals->of[k], signals->nearness[k]));
+        info_row(x, y, "Angle", TextFormat("%+.2f", signals->angle[k]));
+    } else if (out) info_row(x, y, "Sends", TextFormat("%+.2f", s->signals[creature].of[app->selected_part]));
 }
 
 static void draw_inspector(App *app) {
     const Sim *s = app->sim;
     int sel = find_selected(app);
     if (sel < 0) {
-        app->inspector = (Rectangle){0};
+        app->inspector = app->network = (Rectangle){0};
         return;
     }
     const Body *b = &s->bodies[sel];
@@ -844,16 +902,122 @@ static void draw_inspector(App *app) {
         y += 16;
     }
     y += 4;
-    bool another = GuiButton((Rectangle){x, y, (float)width, 22}, "Visit another with this body");
+    if (GuiButton((Rectangle){x, y, 124, 22}, app->network_open ? "Hide network" : "Show network")) app->network_open = !app->network_open;
+    bool another = GuiButton((Rectangle){x + 134, y, 124, 22}, "Visit another like it");
     y += 30;
     box.height = y - box.y + 6;
     app->inspector = box;
     if (close || (!app->editing && !app->setup_open && !app->grounds_open && app->page == PAGE_NONE && IsKeyPressed(KEY_ESCAPE))) {
         app->selected_id = 0;
-        app->inspector = (Rectangle){0};
+        app->inspector = app->network = (Rectangle){0};
     } else if (another) {
-        visit_body(app, g);
+        visit_body(app, g, (Filter){0});
     }
+}
+
+// --- Network --------------------------------------------------------------
+// The cells of a creature by what they do with signals: senses on the left, neurons in the middle, thrusters on
+// the right. Eyes have a row for each output. Everything is shown, connected or not.
+typedef struct { Vector2 in, out[OUTPUT_COUNT]; } Ports;
+
+static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, Color color, float phase) {
+    Vector2 c = {a.x + bend, a.y + sag}, d = {b.x - bend, b.y + sag};
+    DrawSplineSegmentBezierCubic(a, c, d, b, thick, color);
+    if (phase >= 0) DrawCircleV(GetSplinePointBezierCubic(a, c, d, b, phase), thick / 2 + 2, color);
+}
+
+static void draw_network(App *app) {
+    static const char *const OUTPUTS[2][OUTPUT_COUNT] = {{"how much", "near", "angle"}, {"light", "brightest", "angle"}};
+    static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide"};
+    static const char *const COLUMNS[3] = {"Senses", "Neurons", "Thrusters"};
+    static const char ARROWS[4] = {'>', 'v', '<', '^'};
+    int sel = find_selected(app);
+    if (!app->network_open || sel < 0) {
+        app->network = (Rectangle){0};
+        return;
+    }
+    const Sim *s = app->sim;
+    const BodyPlan *g = &s->plans[sel];
+    const Wiring *wiring = &s->wirings[sel];
+    const Signals *signals = &s->signals[sel];
+
+    int rows[3] = {0};
+    for (int k = 0; k < g->count; k++) {
+        int type = g->cells[k].type;
+        rows[type == CELL_THRUSTER ? 2 : type == CELL_NEURON ? 1 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
+    }
+    int most = rows[0] > rows[1] ? rows[0] : rows[1];
+    if (rows[2] > most) most = rows[2];
+    float space = GetScreenHeight() - 24.0f - 84, pitch = fminf(26, space / most);
+    float height = fmaxf(most, 4) * pitch;
+    Rectangle box = {app->inspector.x - NETWORK_W - 8, 12, NETWORK_W, height + 84};
+    app->network = box;
+    DrawRectangleRec(box, (Color){26, 31, 40, 245});
+    DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
+    DrawText("Network", (int)box.x + 14, (int)box.y + 10, 20, RAYWHITE);
+    const float lefts[3] = {box.x + 14, box.x + 186, box.x + 312};
+    for (int c = 0; c < 3; c++) DrawText(COLUMNS[c], (int)lefts[c], (int)box.y + 40, 10, DIM_TEXT);
+    float top = box.y + 60;
+
+    // Places first, then wires, then cells on top
+    Ports ports[MAX_BODY_CELLS];
+    float next[3];
+    for (int c = 0; c < 3; c++) next[c] = top + (height - rows[c] * pitch) / 2;
+    uint32_t used = wiring->connected | wiring->read;
+    for (int k = 0; k < g->count; k++) {
+        int type = g->cells[k].type, c = type == CELL_THRUSTER ? 2 : type == CELL_NEURON ? 1 : 0;
+        int outputs = type == CELL_EYE ? OUTPUT_COUNT : 1;
+        float right = lefts[c] + (c == 0 ? 118 : 68);
+        for (int o = 0; o < OUTPUT_COUNT; o++) ports[k].out[o] = (Vector2){right, next[c] + pitch * ((o < outputs ? o : 0) + 0.5f)};
+        ports[k].in = (Vector2){lefts[c] - 4, next[c] + pitch * 0.5f};
+        next[c] += outputs * pitch;
+    }
+    for (int pass = 0; pass < 2; pass++)  // those of the selected part on top
+        for (int w = 0; w < wiring->count; w++) {
+            Wire wire = wiring->wires[w];
+            bool own = wire.from == app->selected_part || wire.to == app->selected_part;
+            if (own != (pass == 1)) continue;
+            float weight = (float)wire.weight / WEIGHT_ONE;
+            Vector2 a = ports[wire.from].out[wire.output], b = ports[wire.to].in;
+            Color color = signal_color(wire_source(signals, wire) * weight);
+            if (!own) color.a = 110;
+            bool back = b.x < a.x;  // leads to the same column or an earlier one: goes around below
+            draw_wire(a, b, back ? 45 : (b.x - a.x) * 0.45f, back ? 48 : 0, 1 + 2.5f * fabsf(weight), color, (float)fmod(GetTime(), 1.0));
+            if (own) {
+                const char *text = TextFormat("%+.2f", weight);
+                int tx = (int)(b.x - MeasureText(text, 10) - 6), ty = (int)(b.y + (a.y - b.y) * 0.12f) - 12;
+                DrawRectangle(tx - 2, ty - 1, MeasureText(text, 10) + 4, 11, (Color){26, 31, 40, 220});
+                DrawText(text, tx, ty, 10, color);
+            }
+        }
+    for (int k = 0; k < g->count; k++) {
+        const BodyCell *cell = &g->cells[k];
+        bool connected = used >> k & 1, selected = k == app->selected_part;
+        int outputs = cell->type == CELL_EYE ? OUTPUT_COUNT : 1;
+        float left = ports[k].in.x + 4, size = fminf(12, pitch - 2);
+        Rectangle area = {left - 3, ports[k].in.y - pitch / 2, ports[k].out[0].x - left + 3, outputs * pitch - 1};
+        bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), area);
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) app->selected_part = k;
+        DrawRectangleRec(area, selected ? (Color){58, 72, 94, 255} : hover ? (Color){44, 54, 70, 255} : (Color){34, 41, 53, 255});
+        float alpha = connected ? 1 : 0.4f;
+        draw_cell((BodyLayout){left - cell->x * size, ports[k].in.y - size / 2 - cell->y * size, size}, cell);
+        if (!connected) DrawRectangleRec((Rectangle){left, ports[k].in.y - size / 2, size, size}, Fade((Color){34, 41, 53, 255}, 0.6f));
+        if (pitch < 11) continue;  // too many for text
+        char name[24];
+        TextCopy(name, cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_THRUSTER ? TextFormat("%c", ARROWS[cell->setting]) : CELL_DEFS[cell->type].name);
+        for (int o = 0; o < outputs; o++) {
+            float y = ports[k].out[o].y - 5;
+            if (cell->type == CELL_EYE) TextCopy(name, OUTPUTS[cell->setting == SEES_LIGHT][o]);
+            DrawText(name, (int)(left + size + 4), (int)y, 10, Fade(DIM_TEXT, alpha));
+            if (wiring->count == 0) continue;  // then nothing is worked out
+            Wire source = {.from = (uint8_t)k, .output = (uint8_t)o};
+            const char *value = cell->type == CELL_EYE && !connected ? "-" : TextFormat("%.2f", wire_source(signals, source));  // such eyes do not look
+            DrawText(value, (int)(ports[k].out[o].x - MeasureText(value, 10) - 4), (int)y, 10, Fade(RAYWHITE, alpha));
+        }
+    }
+    DrawText(wiring->count ? "Yellow is positive, red negative. Click a cell to see its weights."
+                           : "No connections: thrusters use their default push.",
+             (int)box.x + 14, (int)(box.y + box.height - 18), 10, DIM_TEXT);
 }
 
 static void draw_setup(App *app) {
@@ -904,7 +1068,7 @@ static const Setting CELL_SETTINGS[] = {
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
 };
 
-typedef struct { const char *title; Setting settings[6]; } SettingGroup;  // ends at the first one without a name
+typedef struct { const char *title; Setting settings[7]; } SettingGroup;  // ends at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs", {
         {"Pushing", offsetof(Params, push_upkeep), 0, 1, "%.3f", "Energy per second of a thruster at full power, on top of its upkeep."},
@@ -912,18 +1076,20 @@ static const SettingGroup GROUPS[] = {
         {"New cell", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per new cell, when dividing or growing back, on top of building it."},
         {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
         {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
-        {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."}}},
+        {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."},
+        {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."}}},
     {"Wear and damage", {
         {"Wear", offsetof(Params, wear), 0, 0.05f, "%.4f", "Damage every cell takes per second. A normal cell breaks at 1, see Toughness."},
         {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
         {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell in a creature that heals fully."},
         {"DNA repair", offsetof(Params, dna_repair), 0, 1, "%.2f", "Share of the ageing that full DNA repair prevents. At 1, creatures can stay young forever."},
         {"Spike damage", offsetof(Params, spike_damage), 0, 2, "%.2f", "Damage per second and unit of force. A thruster pushes with the force set below."}}},
-    {"Gaining energy", {
+    {"Gaining energy and seeing", {
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
         {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
         {"Digest speed", offsetof(Params, digest_rate), 0, 10, "%.1f", "Energy a mouth digests per second."},
-        {"Mouth size", offsetof(Params, mouth_size), 1, 50, "%.0f", "Energy that fits in a mouth at once."}}},
+        {"Mouth size", offsetof(Params, mouth_size), 1, 50, "%.0f", "Energy that fits in a mouth at once."},
+        {"Sight", offsetof(Params, sight), 0, 40, "%.1f", "How far an eye sees that covers the largest area in all directions. A narrower view reaches farther."}}},
     {"Forces", {
         {"Thrust", offsetof(Params, thrust), 0, 40, "%.1f", "Force of a thruster at full power."},
         {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
@@ -978,7 +1144,7 @@ static void draw_mechanics(App *app) {
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 390 * (i % 2);
-        y = top + 170 * (i / 2);
+        y = top + 194 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         y += 18;
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
@@ -1004,8 +1170,10 @@ static float percent(int part, int whole) { return whole ? 100.0f * part / whole
 
 // Bars from 0 on, with the number above the tallest. Pointing at one writes its value to tip.
 // Without names, bars are numbered from first on; if more is set, the last one stands for all above it too.
-static void draw_bars(Rectangle r, const char *title, const int *counts, int n, const char *const *names, int first,
-                      bool more, const char *what, char *tip) {
+// Returns the bar that was clicked, or -1. The selected one is drawn white.
+static int draw_bars(Rectangle r, const char *title, const int *counts, int n, const char *const *names, int first,
+                      bool more, const char *what, int selected, char *tip) {
+    int clicked = -1;
     DrawText(title, (int)r.x, (int)r.y, 10, RAYWHITE);
     float top = r.y + 30, base = r.y + r.height - 16, step = floorf(r.width / n);
     int tallest = 0, total = 0;
@@ -1022,21 +1190,34 @@ static void draw_bars(Rectangle r, const char *title, const int *counts, int n, 
         bool hover = CheckCollisionPointRec(GetMousePosition(), (Rectangle){x, top - 14, step, base - top + 30});
         // Even a single creature stays visible
         float h = counts[i] ? fmaxf(2, roundf((base - top) * counts[i] / peak)) : 0;
-        DrawRectangleRec((Rectangle){x + 1, base - h, step - 2, h}, hover ? ColorBrightness(CHART, 0.35f) : CHART);
+        DrawRectangleRec((Rectangle){x + 1, base - h, step - 2, h}, i == selected ? RAYWHITE : hover ? ColorBrightness(CHART, 0.35f) : CHART);
         char name[24];
         TextCopy(name, names ? names[i] : TextFormat("%d%s", first + i, more && i == n - 1 ? "+" : ""));
-        if (i % label_every == 0) DrawText(name, (int)(x + (step - MeasureText(name, 10)) / 2), (int)base + 4, 10, DIM_TEXT);
+        float width = (float)MeasureText(name, 10), left = x + (step - width) / 2;
+        if (i % label_every == 0 && left + width < r.x + r.width + 4) DrawText(name, (int)left, (int)base + 4, 10, DIM_TEXT);
         if (i == tallest && counts[i]) {
             const char *value = TextFormat("%d", counts[i]);
             float at = fmaxf(r.x, x + (step - MeasureText(value, 10)) / 2);
             DrawText(value, (int)at, (int)top - 12, 10, DIM_TEXT);
         }
-        if (hover) TextCopy(tip, TextFormat("%s%s: %d, %.1f %%", name, what, counts[i], percent(counts[i], total)));
+        if (!hover) continue;
+        TextCopy(tip, TextFormat("%s%s: %d, %.1f %%", name, what, counts[i], percent(counts[i], total)));
+        if (!GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) clicked = i;
     }
+    return clicked;
 }
 
+// Filters by a clicked bar; clicking it again ends that
+static void choose_filter(App *app, Filter filter) {
+    bool same = app->filter.kind == filter.kind && app->filter.value == filter.value && app->filter.trait == filter.trait;
+    app->filter = same ? (Filter){0} : filter;
+    app->next_census = 0;
+}
+
+static int filtered(const App *app, FilterKind kind) { return app->filter.kind == kind ? app->filter.value : -1; }
+
 static void draw_statistics(App *app) {
-    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow"};
+    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1045,7 +1226,7 @@ static void draw_statistics(App *app) {
     const Sim *s = app->sim;
     const Census *c = &app->census;
     if (GetTime() >= app->next_census) {
-        census_take(&app->census, s);
+        census_take(&app->census, s, app->filter);
         app->next_census = GetTime() + 1;
     }
     Vector2 mouse = GetMousePosition();
@@ -1069,26 +1250,52 @@ static void draw_statistics(App *app) {
         if (c->cells_by_type[t] > most) most = c->cells_by_type[t];
     for (int t = 0; t < CELL_TYPE_COUNT; t++, row += 20) {
         int count = c->cells_by_type[t], owners = c->owners_by_type[t];
+        bool chosen = filtered(app, FILTER_CELL) == t, hover = CheckCollisionPointRec(mouse, (Rectangle){x, row - 4, 364, 20});
+        if (chosen || hover) DrawRectangleRec((Rectangle){x - 6, row - 5, 376, 20}, chosen ? (Color){58, 72, 94, 255} : (Color){36, 43, 54, 255});
         DrawText(CELL_DEFS[t].name, (int)x, (int)row, 10, DIM_TEXT);
         DrawRectangleRec((Rectangle){x + 60, row - 1, count ? fmaxf(2, 150.0f * count / most) : 0, 12}, cell_color(t));
         DrawText(TextFormat("%d", count), (int)x + 226, (int)row, 10, RAYWHITE);
         DrawText(TextFormat("%.1f %%", percent(owners, c->creatures)), (int)x + 280, (int)row, 10, RAYWHITE);
-        if (CheckCollisionPointRec(mouse, (Rectangle){x, row - 4, 364, 20}))
-            TextCopy(tip, TextFormat("%s: %.1f %% of all cells, in %d creatures", CELL_DEFS[t].name, percent(count, c->cells), owners));
+        if (!hover) continue;
+        if (!GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) choose_filter(app, (Filter){FILTER_CELL, t, 0});
+        TextCopy(tip, TextFormat("%s: %.1f %% of all cells, in %d creatures", CELL_DEFS[t].name, percent(count, c->cells), owners));
     }
-    draw_bars((Rectangle){x + 390, y, 370, 160}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false, " cells", tip);
-    y += 182;
+    int bar = draw_bars((Rectangle){x + 390, y, 370, 180}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false,
+                        " cells", app->filter.kind == FILTER_SIZE ? app->filter.value - 1 : -1, tip);
+    if (bar >= 0) choose_filter(app, (Filter){FILTER_SIZE, bar + 1, 0});
+    y += 200;
 
     const float h = 106;
-    draw_bars((Rectangle){x, y, 366, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", tip);
-    draw_bars((Rectangle){x + 390, y, 370, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", tip);
-    y += h + 18;
-    const float w = 136, gap = 20;
-    for (int t = 0; t < TRAIT_COUNT; t++)
-        draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("\"%s\" in %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %", tip);
-    y += h + 18;
+    bar = draw_bars((Rectangle){x, y, 240, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", filtered(app, FILTER_WIRES), tip);
+    if (bar >= 0) choose_filter(app, (Filter){FILTER_WIRES, bar, 0});
+    bar = draw_bars((Rectangle){x + 260, y, 240, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", filtered(app, FILTER_NEURON), tip);
+    if (bar >= 0) choose_filter(app, (Filter){FILTER_NEURON, bar, 0});
+    bar = draw_bars((Rectangle){x + 520, y, 240, h}, "Eyes by what they see", c->eyes, SEES_COUNT, SEES_NAMES, 0, false, "", filtered(app, FILTER_EYE), tip);
+    if (bar >= 0) choose_filter(app, (Filter){FILTER_EYE, bar, 0});
+    y += h + 16;
+    const float gap = 20, w = (760 - gap * (TRAIT_COUNT - 1)) / TRAIT_COUNT;
+    for (int t = 0; t < TRAIT_COUNT; t++) {
+        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("\"%s\" in %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
+                        app->filter.trait == t ? filtered(app, FILTER_TRAIT) : -1, tip);
+        if (bar >= 0) choose_filter(app, (Filter){FILTER_TRAIT, bar, t});
+    }
+    y += h + 16;
 
-    DrawText(TextFormat("Most common of %d different bodies", c->kinds), (int)x, (int)y, 10, RAYWHITE);
+    char about[64] = "";
+    int value = app->filter.value;
+    switch (app->filter.kind) {
+        case FILTER_NONE: break;
+        case FILTER_SIZE: TextCopy(about, TextFormat(" with %d cells", value)); break;
+        case FILTER_CELL: TextCopy(about, TextFormat(" with a cell of type %s", CELL_DEFS[value].name)); break;
+        case FILTER_WIRES: TextCopy(about, TextFormat(" with %d%s connections", value, value == CENSUS_WIRES ? " or more" : "")); break;
+        case FILTER_NEURON: TextCopy(about, TextFormat(" with the neuron function %s", FUNCTIONS[value])); break;
+        case FILTER_EYE: TextCopy(about, TextFormat(" with an eye for %s", SEES_NAMES[value])); break;
+        case FILTER_TRAIT: TextCopy(about, TextFormat(" with \"%s\" at %s %%", TRAIT_NAMES[app->filter.trait], TENTHS[value])); break;
+    }
+    const char *head = app->filter.kind ? TextFormat("Most common of %d different bodies among the %d creatures%s", c->kinds, c->matching, about)
+                                        : TextFormat("Most common of %d different bodies. Click a bar or a cell above to see only those with it.", c->kinds);
+    DrawText(head, (int)x, (int)y, 10, RAYWHITE);
+    if (app->filter.kind && GuiButton((Rectangle){x + 680, y - 5, 80, 18}, "Show all")) choose_filter(app, app->filter);
     y += 18;
     for (int i = 0; i < c->common_count; i++) {
         Rectangle r = {x + 96 * i, y, 88, 88};
@@ -1100,9 +1307,9 @@ static void draw_statistics(App *app) {
         DrawText(text, (int)(r.x + (r.width - MeasureText(text, 10)) / 2), (int)y + 94, 10, RAYWHITE);
         if (!CheckCollisionPointRec(mouse, r)) continue;
         DrawRectangleLinesEx(r, 1, RAYWHITE);
-        TextCopy(tip, TextFormat("%d creatures look like this, %.1f %%. Click to visit one.", c->common[i].count, percent(c->common[i].count, c->creatures)));
+        TextCopy(tip, TextFormat("%d creatures look like this, %.1f %%. Click to visit one.", c->common[i].count, percent(c->common[i].count, c->matching)));
         if (!GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            visit_body(app, plan);
+            visit_body(app, plan, app->filter);
             toggle_page(app, PAGE_STATISTICS);  // it would cover the creature
             return;
         }
@@ -1121,7 +1328,7 @@ static void draw_statistics(App *app) {
 static void draw_ground_banner(App *app) {
     const Ground *g = &GROUNDS[app->ground];
     float w = 560, x = floorf((PANEL_W + GetScreenWidth() - w) / 2);
-    if (app->inspector.height > 0) x = fminf(x, app->inspector.x - w - 12);  // stay clear of the inspector
+    if (app->inspector.height > 0) x = fminf(x, (app->network.width > 0 ? app->network.x : app->inspector.x) - w - 12);  // stay clear of the inspector
     app->banner = (Rectangle){fmaxf(x, PANEL_W + 8), 12, w, 112};
     Rectangle b = app->banner;
     DrawRectangleRec(b, (Color){26, 31, 40, 245});
@@ -1168,6 +1375,7 @@ static void draw_ui(App *app) {
     if (setup || list) GuiLock();
     draw_panel(app);
     draw_inspector(app);
+    draw_network(app);
     if (app->ground >= 0) draw_ground_banner(app);
     if (app->page == PAGE_MECHANICS) draw_mechanics(app);
     else if (app->page == PAGE_STATISTICS) draw_statistics(app);

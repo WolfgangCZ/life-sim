@@ -8,23 +8,28 @@
 // --- Building -------------------------------------------------------------
 // A creature drawn with letters, rows separated by '/', '.' is a gap:
 //   L leaf  M mouth  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
+//   f e l eye (food, creatures, light)
 // Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
 typedef struct {
     const char *shape;
     float x, y, energy;
     float divide_at, push;  // 0 means the default here: 1
     float heal, dna_repair, regrow;
-    struct { int from, to; float weight; } wires[4];  // ends at the first one without a weight
+    float sight;  // 0 means 0.5
+    struct { int from, to; float weight; int output; } wires[4];  // ends at the first one without a weight
 } Spec;
 
 // Creatures are numbered 1, 2, 3... in the order in which they are placed
 static void put(Sim *s, Spec spec) {
-    static const char LETTERS[] = "LM#FS>v<^arctd";
+    static const char LETTERS[] = "LM#FS>v<^arctdfel";
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
-                                    CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON};
-    static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE};
+                                    CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON,
+                                    CELL_EYE, CELL_EYE, CELL_EYE};
+    static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
+                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
-                                [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow}};
+                                [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
+                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -38,7 +43,7 @@ static void put(Sim *s, Spec spec) {
     Wiring wiring = {0};
     for (int i = 0; i < 4 && spec.wires[i].weight != 0; i++)
         wiring.wires[wiring.count++] = (Wire){(uint8_t)spec.wires[i].from, (uint8_t)spec.wires[i].to,
-                                             (int16_t)(spec.wires[i].weight * WEIGHT_ONE)};
+                                             (int16_t)(spec.wires[i].weight * WEIGHT_ONE), (uint8_t)spec.wires[i].output};
     Dna dna = dna_write(&plan, &wiring);
     sim_place(s, &dna, spec.x, spec.y, ENERGY(spec.energy));
 }
@@ -332,6 +337,67 @@ static bool check_neurons(const Sim *s, char *says, int size) {
     return ok;
 }
 
+// --- Vision ---------------------------------------------------------------
+// The neuron hides everything to the right, so the middle of each view is to the left. It reaches 9.8 far.
+static void setup_vision(Sim *s) {
+    s->params.food_sink = 0;
+    PUT("fa", 20, 20, 5, .wires = {{0, 1, 1}});
+    feed(s, 20, 14, 4);  // above, 6 away
+    PUT("fa", 60, 20, 5, .wires = {{0, 1, 1}});
+    feed(s, 66, 20, 4);  // behind its own neuron
+    PUT("ea", 20, 60, 5, .wires = {{0, 1, 1}});
+    feed(s, 20, 54, 4);  // not a creature
+    PUT("F", 15, 60, 5);
+    PUT("fa", 60, 60, 5, .wires = {{0, 1, 1}});
+    for (int i = 0; i < 3; i++) feed(s, 54, 59.0f + i, 4);
+}
+static bool check_vision(const Sim *s, char *says, int size) {
+    const Signals *above = &s->signals[find(s, 1)], *hidden = &s->signals[find(s, 2)], *creature = &s->signals[find(s, 3)], *three = &s->signals[find(s, 5)];
+    snprintf(says, size, "food above: %.2f, near %.2f, angle %.2f; hidden: %.2f; creature: %.2f, near %.2f, angle %.2f; three pieces: %.2f",
+             above->of[0], above->nearness[0], above->angle[0], hidden->of[0], creature->of[0], creature->nearness[0], creature->angle[0], three->of[0]);
+    return near_to(above->of[0], 0.25f, 0.01f) && near_to(above->nearness[0], 1 - 6 / 9.8f, 0.02f) && near_to(above->angle[0], 90 / 135.0f, 0.02f) &&
+           hidden->of[0] == 0 && near_to(creature->of[0], 0.25f, 0.01f) && near_to(creature->nearness[0], 1 - 5 / 9.8f, 0.02f) &&
+           near_to(creature->angle[0], 0, 0.02f) && near_to(three->of[0], 0.5f, 0.01f);
+}
+
+static void setup_narrow(Sim *s) {
+    s->params.food_sink = 0;
+    s->params.upkeep = 1;
+    PUT("fa/aa/aa/aa", 10, 14, 20, .wires = {{0, 1, 1}});
+    feed(s, 10, 34, 4);
+    feed(s, 2, 14, 4);
+    PUT("aaa/af/aaa", 10, 70, 20, .wires = {{4, 0, 1}});
+    feed(s, 31, 71, 4);
+    feed(s, 11, 63, 4);
+}
+static bool check_narrow(const Sim *s, char *says, int size) {
+    View wide = sim_view(s, find(s, 1), 0), narrow = sim_view(s, find(s, 2), 4);
+    float near_cost = 20 - reserve(s, 1), far_cost = 20 - reserve(s, 2);
+    snprintf(says, size, "%.0f degrees reach %.1f, %.0f degrees reach %.1f and see food 20 away, for the same cost: %.2f and %.2f", wide.open_count * 11.25f,
+             wide.range, narrow.open_count * 11.25f, narrow.range, near_cost, far_cost);
+    return narrow.open_count == 4 && wide.open_count >= 16 && near_to(wide.range * wide.range * wide.open_count, narrow.range * narrow.range * 4, 1) &&
+           near_to(signal_of(s, 2, 4), 0.25f, 0.01f) && near_to(s->signals[find(s, 2)].angle[4], 0, 0.02f) && near_to(near_cost, far_cost, 0.01f);
+}
+
+// A light eye finds the way up, a food eye drives a thruster
+static void setup_watching(Sim *s) {
+    s->params.food_sink = 0;
+    s->params.light = 1;
+    s->params.light_depth = 40;
+    PUT("la", 20, 20, 5, .wires = {{0, 1, 1}});
+    PUT("la", 20, 58, 5, .wires = {{0, 1, 1}});
+    PUT("f<", 50, 20, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
+    feed(s, 43, 20, 4);
+    PUT("f<", 50, 50, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
+}
+static bool check_watching(const Sim *s, char *says, int size) {
+    const Signals *lit = &s->signals[find(s, 1)], *dark = &s->signals[find(s, 2)];
+    float moved = 50.5f - body(s, 3)->x, idle = 50.5f - body(s, 4)->x;
+    snprintf(says, size, "light: %.2f at angle %.2f, in the dark %.2f; thruster with food in sight moved %.1f, without %.1f", lit->of[0], lit->angle[0],
+             dark->of[0], moved, idle);
+    return near_to(lit->of[0], 0.33f, 0.05f) && lit->angle[0] > 0.1f && dark->of[0] == 0 && moved > 2 && idle == 0;
+}
+
 // --- Damage ---------------------------------------------------------------
 static void setup_spike(Sim *s) {
     PUT(">S", 10, 12, 5);
@@ -444,6 +510,9 @@ const Ground GROUNDS[] = {
     {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
     {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
     {"Neurons", "Each function turns the input 0.5 into the right output.", 64, 64, 1, setup_neurons, check_neurons},
+    {"Vision", "Eyes report how much they see, how near and where. They do not see through their own body.", 80, 80, 1, setup_vision, check_vision},
+    {"Narrow view", "A narrow view covers the same area for the same cost, so it reaches farther.", 96, 96, 4, setup_narrow, check_narrow},
+    {"Watching", "A light eye knows where up is. A food eye starts the thruster.", 64, 64, 4, setup_watching, check_watching},
     {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
     {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
     {"Ageing", "Without repair the first dies. Healing and DNA repair cost energy and extend life.", 64, 64, 150, setup_ageing, check_ageing},

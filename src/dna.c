@@ -24,14 +24,14 @@
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
 #define WEIGHT_BITS 5
+#define OUTPUT_BITS 2
 
 // The remaining value of KIND_BITS also means a cell
 typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
 
 // What is not listed is 0
-static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f};
+static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f};
 
-#define MAX_OFFSET 7   // body extent on the lattice
 #define MAX_PIECE 64   // longest piece of DNA that a mutation adds or loses, in bits
 
 // --- Bits -----------------------------------------------------------------
@@ -104,7 +104,7 @@ static bool occupied(const BodyPlan *p, int x, int y) {
 static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
     int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
-    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : 4;
+    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? SEES_COUNT : 4;
     if (p->count >= MAX_BODY_CELLS) return;
     int x = 0, y = 0;
     if (p->count > 0) {
@@ -123,12 +123,15 @@ static void read_cell(const Dna *d, int *at, BodyPlan *p) {
 static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     int from = take(d, at, END_BITS), to = take(d, at, END_BITS);
     int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
+    int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT;
     if (p->count == 0 || w->count >= MAX_WIRES) return;
     from = p->count - 1 - from % p->count;
     to = p->count - 1 - to % p->count;
     if (!takes_input(p->cells[to].type)) return;
-    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight};
+    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight,
+                                   (uint8_t)(p->cells[from].type == CELL_EYE ? output : OUTPUT_MAIN)};
     w->connected |= 1u << to;
+    w->read |= 1u << from;
 }
 
 void balance_weights(Wiring *w) {
@@ -196,6 +199,7 @@ Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
         append_bits(&d, plan->count - 1 - w->from, END_BITS);
         append_bits(&d, plan->count - 1 - w->to, END_BITS);
         append_bits(&d, (uint32_t)lroundf(((float)w->weight / WEIGHT_ONE + 1) * most / 2), WEIGHT_BITS);
+        append_bits(&d, w->output, OUTPUT_BITS);
     }
     return d;
 }

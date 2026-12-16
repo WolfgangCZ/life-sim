@@ -90,6 +90,7 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
 | **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 2 | 0.03 |
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
+| **Eye** (white) | Sees food, creatures or light, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
@@ -117,6 +118,7 @@ itself. Signals are numbers from -1 to 1.
 | **Neuron** | the result of its function | any signals |
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
 | **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
+| **Eye** | three outputs, see *Vision* | none |
 | **Shell** | always 0 | none |
 
 - Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
@@ -133,6 +135,37 @@ itself. Signals are numbers from -1 to 1.
 | **Divide** | the first input divided by all others together, or 0 if they add up to 0 |
 
 Results are limited to -1 to 1.
+
+## Vision
+
+Each eye sees one kind of thing, set in the DNA: **food**, **other creatures** or **light**.
+
+**View.** An eye looks in all directions, but not through the cells of its own body. One cell beside it takes away a
+quarter of the view. In a pocket with cells on three sides and at the front corners, 45 degrees are left. Other creatures and
+food do not block the view.
+
+**Range.** The *Sight* trait sets how large an area each eye of the creature covers. The shape of the view does not change the
+area, so a narrow view reaches farther:
+
+    range = 12 x square root of (Sight x 360 / degrees of the view)
+
+With Sight 0.5 that is 8.5 in all directions, or 24 with 45 degrees. An eye costs 0.06 x Sight energy per second on top
+of its upkeep, so equal areas always cost the same.
+
+**Outputs.** Each connection that starts at an eye carries one of three, chosen in its gene:
+
+| Output | Eye for food or creatures | Eye for light |
+|---|---|---|
+| **How much** | n / (n + 3) for n pieces of food or cells of creatures in view, so three give 0.5 | average light in view: light / (1 + light) |
+| **Near** | how near the nearest one is: 1 = here, 0 = at the edge of the view or nothing there | brightest light in view, on the same scale |
+| **Angle** | where the nearest one is: 0 = middle of the view, -1 and 1 = its edges | where the light comes from, in the same way |
+
+- The angle grows clockwise, seen on the screen. For an eye with a free view all around, 0 is the direction that is *right* for the body.
+- If nothing is in view, all three are 0.
+- Eyes look six times per second, and only if something is connected to them.
+- Eyes cannot tell relatives from others, and never see their own body.
+
+Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters.
 
 ## Damage
 
@@ -184,9 +217,9 @@ be read, and unused stretches are raw material for later changes.
 
 | Gene | Contains | Bits, with marker |
 |---|---|---|
-| **Cell** | type, direction it faces or neuron function, and where it is attached: to which of the last 8 cells, and on which side | 18 |
+| **Cell** | type, direction it faces, neuron function or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 18 |
 | **Trait** | which trait, and its value from 0 to 1 | 15 |
-| **Connection** | from which cell, to which cell, and its weight | 21 |
+| **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye | 23 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
   always in one piece.
@@ -199,6 +232,7 @@ be read, and unused stretches are raw material for later changes.
 | **Divide at** | when to divide: 0 as soon as the reserve can pay for the child, 1 only when it is full | 0.75 |
 | **Push** | how hard thrusters push that nothing is connected to | 1 |
 | **Heal**, **DNA repair**, **Regrow** | see *Wear and repair* | 0 |
+| **Sight** | how large an area each eye covers, see *Vision* | 0.5 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
@@ -252,10 +286,10 @@ Places where one simple rule stands in for something more complex in nature:
 - Damage to the DNA only makes cells wear faster. It is not passed on and causes no mutations.
 - Dividing does not split the body: a complete second one appears. The first keeps its age and its DNA.
 - A creature has one reserve for its whole body, not one per cell.
-- Creatures sense only light at their leaves and food at their mouths.
+- Eyes see through other creatures and food.
 - Energy returns from use instead of being lost as heat.
 - Fat always weighs the same, full or empty.
 
 ## Not there yet
 
-Creatures cannot see or hold on to anything.
+Creatures cannot hold on to anything.
