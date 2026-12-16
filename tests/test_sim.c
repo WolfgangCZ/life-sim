@@ -69,6 +69,26 @@ static void test_maps(void) {
     sim_destroy(s);
 }
 
+// A cell that breaks has no health left for a moment. Its signals must stay numbers.
+static void test_broken_neurons(void) {
+    Sim *s = sim_create(1, 1);
+    sim_reset(s, 5, 64, 64, 0);
+    for (int f = 0; f < NEURON_FUNCTION_COUNT; f++) {
+        BodyPlan plan = {.count = 3, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_NEURON, (uint8_t)f}, {2, 0, CELL_THRUSTER, 0}}, .traits = {1, 1}};
+        Wiring wiring = {.count = 2, .wires = {{0, 1, WEIGHT_ONE, 0, 0}, {1, 2, WEIGHT_ONE, 0, 0}}};
+        Dna dna = dna_write(&plan, &wiring);
+        sim_place(s, &dna, 8, 4.0f + 5 * f, ENERGY(10));
+    }
+    bool ok = s->creature_count == NEURON_FUNCTION_COUNT;
+    for (int i = 0; i < s->creature_count; i++) s->damage[i].of[1] = 100;
+    for (int n = 0; n < 5; n++) {
+        sim_step(s);
+        for (int i = 0; i < s->creature_count; i++) ok &= isfinite(s->bodies[i].x) && isfinite(s->bodies[i].vx) && isfinite(s->signals[i].of[1]);
+    }
+    check(ok, "breaking neurons do no harm", 64, 64);
+    sim_destroy(s);
+}
+
 static void test_newcomers(void) {
     Sim *s = sim_create(1, 1);
     long arisen[2];
@@ -461,6 +481,7 @@ int main(void) {
     test_signal_delay();
     test_split();
     test_census();
+    test_broken_neurons();
     test_newcomers();
     test_lineages();
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory

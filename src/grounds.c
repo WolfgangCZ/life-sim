@@ -1074,7 +1074,7 @@ double ground_start(Sim *s, const Ground *g) {
     sim_reset(s, 1, g->width, g->height, 0);
     // Everything is off until the setup switches it on
     s->params = sim_normal_params(WORLD_OCEAN);
-    s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_chance = s->params.nudges = 0;
+    s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_chance = 0;
     s->params.wear = s->params.ageing = s->params.heal_rate = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;

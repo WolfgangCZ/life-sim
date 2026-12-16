@@ -1575,7 +1575,6 @@ static const SettingGroup GROUPS[] = {
         {"Thrust", offsetof(Params, thrust), 0, 40, "%.1f", "Force of a thruster at full power."},
         {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
         {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
-        {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."},
         {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."},
         {"Bodies sink", offsetof(Params, sink), 0, 5, "%.1f", "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises."},
         {"Dividing", offsetof(Params, parting), 0, 40, "%.1f", "Force per touching cell that moves a newborn off its parent. At 0 they stay together until something else parts them."},

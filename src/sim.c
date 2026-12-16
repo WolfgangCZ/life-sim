@@ -45,7 +45,7 @@ Params sim_normal_params(WorldKind world) {
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
         .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
                           [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
-        .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
+        .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
@@ -1157,11 +1157,9 @@ static void move_food_chunk(void *context, int begin, int end) {
 }
 
 static void integrate(const Sim *s, Body *b) {
-    uint64_t rng = creature_rng(s, b);
-    float nudges = s->params.nudges;
-    b->vx += (b->fx * b->inv_mass + rnd_range(&rng, -nudges, nudges)) * SIM_DT;
-    b->vy += (b->fy * b->inv_mass + rnd_range(&rng, -nudges, nudges)) * SIM_DT;
-    b->spin += (b->torque * b->inv_inertia + rnd_range(&rng, -nudges, nudges)) * SIM_DT;
+    b->vx += b->fx * b->inv_mass * SIM_DT;
+    b->vy += b->fy * b->inv_mass * SIM_DT;
+    b->spin += b->torque * b->inv_inertia * SIM_DT;
     float wx, wy;
     water_velocity(s, b->x, b->y, &wx, &wy);
     // A normal cell is as heavy as water. Heavier bodies sink, lighter ones rise.
@@ -1444,7 +1442,7 @@ static void act_chunk(void *context, int begin, int end) {
                     break;
                 }
                 case CELL_NEURON:
-                    if (wired) signal[k] = health * neuron_output(s, b, k, in.sum[k], in.first[k], connected >> k & 1, signal[k] / health);
+                    if (wired) signal[k] = health * neuron_output(s, b, k, in.sum[k], in.first[k], connected >> k & 1, health > 0 ? signal[k] / health : 0);
                     break;
                 case CELL_SHELL: break;
                 case CELL_SPIKE:  // does its damage in touch_item

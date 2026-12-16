@@ -441,7 +441,7 @@ Consequences nobody programmed:
 ## Physics
 
 - Every creature is a rigid body. Mass, centre of mass and inertia come from its cells.
-- Creatures move only through forces: thrusters, contacts, the flow of the water and small random nudges.
+- Creatures move only through forces: thrusters, contacts, sinking and the flow of the water. Without any of them they stay exactly where they are.
 - The water is thick: without thrust, everything soon drifts at the speed of the water around it.
 - A cell of weight 1 is as heavy as water. Bodies that are heavier on average sink: at weight 2 by 1 unit per second
   (*setting: Bodies sink*), so a lone mouth by 0.5, a lone shell by 2 and most

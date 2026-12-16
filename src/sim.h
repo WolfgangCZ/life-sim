@@ -185,7 +185,6 @@ typedef struct {
     float new_life;       // creatures that arise by themselves per minute and 1000 energy in cold water
     float new_life_cells; // the largest of them have this many cells
     float heat_boost;     // how many times more arise at full heat, on top of that
-    float nudges;         // strength of small random pushes, like Brownian motion
 
     CellStats cells[CELL_TYPE_COUNT];
     float push_upkeep;    // energy per second of a thruster at full power, on top of the cell's own
