@@ -88,7 +88,7 @@ build, and lets the creature store 15 more energy in its reserve.
 | Cell | Rule | Upkeep per second |
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
-| **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it. Weighs 1.5 | 0.01, the rest of its cost is the digesting |
+| **Mouth** (orange) | Eats food and creatures, see *Eating*. Holds up to 10 energy and digests 1 per second. Weighs 1.5 | 0.01, plus up to 0.5 while it bites. Digesting costs as well |
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
@@ -96,6 +96,22 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
 | **Eye** (white) | Sees food, creatures or light, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
 | **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
+
+**Eating.** A mouth can eat **food** it finds and **prey**, which it bites off other creatures. How well it does with each is set in the
+DNA: two percentages that always add up to 100, such as 70 % of food and 30 % of prey. That is the share it can use of what it
+eats. The rest dissolves in the water at once. At 0 % it leaves that kind alone. If several mouths touch the same piece of food,
+the closest gets it.
+
+A mouth bites whatever cell of another creature it touches, relatives included. One made only for prey does 0.5 damage per second
+(*setting: Bite*), so a normal cell breaks after 2 s and a shell after 10 s. One made half for prey bites half as hard, and so on.
+What was bitten off goes into the mouth with all it held, and what does not fit becomes food. In the window, the dark red
+middle of a mouth is larger the more it is made for prey.
+
+Biting at full strength costs 0.5 energy per second (*setting: Biting*), for as long as it touches someone. Its input can
+make it bite less hard or not at all, or the *Bite* trait if nothing is connected. Half as hard costs half as much. A full mouth does not bite, and a worn one bites more weakly.
+
+How much prey is worth follows from what it is made of: what its cells cost to build and the reserve they hold. A leaf brings 4
+to 19 energy, fat up to 64, a shell only 2 for five times the biting.
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
@@ -120,7 +136,7 @@ itself. Signals are numbers from -1 to 1.
 | Cell | Output | Input |
 |---|---|---|
 | **Leaf** | how bright it is: light / (1 + light), so 0 in the dark and 0.5 at light 1 | none |
-| **Mouth** | how full it is: 1 when full, falling to 0 while it digests | none |
+| **Mouth** | how full it is: 1 when full, falling to 0 while it digests | how hard to bite; 0 or less does not bite |
 | **Thruster** | how hard it pushes | how hard to push; negative pushes backwards |
 | **Neuron** | the result of its function | any signals |
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
@@ -199,14 +215,14 @@ A grab cell pulls on every cell of another creature and every piece of food it t
   pushes half as hard, and any signal it sends is half as strong. Its upkeep stays the same.
 - Spikes hurt any other creature, including relatives, but never their own body. Two spikes that meet damage
   each other.
-- A broken cell leaves the body and becomes food. The food holds what the cell cost to build, its share of the
+- A broken cell leaves the body and becomes food, or goes into the mouth that bit it off. The food holds what the cell cost to build, its share of the
   creature's reserve, and, for a mouth, what was in it.
 - If the body falls apart, the largest piece lives on, and the cells of the others become food too.
 - Connections of lost cells are gone. A thruster that loses all its inputs goes back to its default push.
 - The DNA is not affected: offspring are complete.
 
-Hurting others costs no energy in itself. What costs is the spike and the pushing. It also brings nothing in
-itself: someone still has to eat the pieces.
+Hurting others with a spike costs no energy in itself. What costs is the spike and the pushing. It also brings nothing in
+itself: someone still has to eat the pieces. Mouths that bite pay for it, and eat what they break.
 
 ## Wear and repair
 
@@ -256,6 +272,7 @@ be read, and unused stretches are raw material for later changes.
 | **Heal**, **DNA repair**, **Regrow** | see *Wear and repair* | 0 |
 | **Sight** | how large an area each eye covers, see *Vision* | 0.5 |
 | **Grip** | how firmly grab cells hold that nothing is connected to | 1 |
+| **Bite** | how hard mouths bite that nothing is connected to | 1 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.

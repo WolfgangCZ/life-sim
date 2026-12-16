@@ -32,8 +32,11 @@
 #define MAX_CELLS (MAX_CREATURES * MAX_BODY_CELLS)
 #define MAX_ITEMS (MAX_CELLS + MAX_FOOD)
 
-#define TOUCH_SHARP 255
+// What a cell does to others that touch it, in one byte: 1 to TOUCH_GRIP is how firmly it holds, the values above up
+// to TOUCH_BITE how hard it bites, TOUCH_SHARP is a spike
 #define TOUCH_GRIP 200
+#define TOUCH_BITE 254
+#define TOUCH_SHARP 255
 
 #define FOOD_RADIUS 0.3f  // cells have 0.5
 
@@ -91,7 +94,7 @@ typedef struct {
     bool reaches_food;
     bool injured;  // a cell broke in this step
     bool wired;  // has connections, so its signals matter
-    bool grabs;  // has grab cells, whose grip is worked out whenever its cells are placed
+    bool acts_on_touch;  // has grab cells or mouths; how firmly they hold or bite is worked out whenever its cells are placed
 } Body;
 
 // What each type of cell cost when the creature was built. It is released again when a cell is lost,
@@ -176,6 +179,8 @@ typedef struct {
     float food_sink;      // speed at which food falls through still water
     float sink;           // the same for a body twice as heavy as water; one as heavy as water floats
     float spike_damage;   // per second and unit of force
+    float bite;           // damage per second to a cell that is bitten
+    float bite_upkeep;    // energy per second of biting at full strength, on top of the cell's own
     float sight;          // how far an eye sees that covers the largest area in all directions
     float grip;           // force that holds what a grab cell touches, at full strength
     float grip_upkeep;    // energy per second of holding at full strength, on top of the cell's own
@@ -212,6 +217,7 @@ typedef struct {
 #undef X
     int order[MAX_CREATURES];
     uint8_t event[MAX_CREATURES];  // what happened to a creature in this step
+    int bitten_by[MAX_CREATURES];   // who bit off what it lost in this step, or -1
 
     // Everything that takes up space: first all cells in creature order, then all food.
     // The owner is the creature, or ~index for food.
@@ -219,7 +225,7 @@ typedef struct {
     float item_x[MAX_ITEMS], item_y[MAX_ITEMS];
     int item_tile[MAX_ITEMS];
     int item_owner[MAX_ITEMS];
-    uint8_t item_touch[MAX_ITEMS];  // what it does to others: TOUCH_SHARP, or how firmly it holds, up to TOUCH_GRIP
+    uint8_t item_touch[MAX_ITEMS];  // what it does to others, see TOUCH_GRIP
     uint8_t item_stripe[MAX_ITEMS];  // which stripe of tile rows it is in
     int items_by_stripe[MAX_ITEMS];
     int stripe_fill[MAX_CHUNKS][MAX_STRIPES];

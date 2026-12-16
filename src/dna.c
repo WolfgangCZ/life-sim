@@ -31,7 +31,7 @@
 typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
 
 // What is not listed is 0
-static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1.0f};
+static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1.0f, [TRAIT_BITE] = 1};
 
 #define MAX_PIECE 64   // longest piece of DNA that a mutation adds or loses, in bits
 
@@ -105,7 +105,7 @@ static bool occupied(const BodyPlan *p, int x, int y) {
 static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
     int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
-    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? SEES_COUNT : 4;
+    setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? SEES_COUNT : type == CELL_MOUTH ? DIET_MAX + 1 : 4;
     if (*at > d->length || p->count >= MAX_BODY_CELLS) return;
     int x = 0, y = 0;
     if (p->count > 0) {

@@ -109,7 +109,7 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     for (int t = 0; t < TRAIT_COUNT; t++) ok &= p->traits[t] >= 0 && p->traits[t] <= 1;
     for (int i = 0; ok && i < p->count; i++) {
         bool attached = i == 0;  // to an earlier cell, which makes the whole body connected
-        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : p->cells[i].type == CELL_EYE ? SEES_COUNT : 4);
+        ok &= p->cells[i].type < CELL_TYPE_COUNT && p->cells[i].setting < (p->cells[i].type == CELL_NEURON ? NEURON_FUNCTION_COUNT : p->cells[i].type == CELL_EYE ? SEES_COUNT : p->cells[i].type == CELL_MOUTH ? DIET_MAX + 1 : 4);
         for (int k = 0; k < i; k++) {
             int distance = abs(p->cells[i].x - p->cells[k].x) + abs(p->cells[i].y - p->cells[k].y);
             attached |= distance == 1;
@@ -237,7 +237,7 @@ static void test_split(void) {
     float x0, y0, x1, y1;
     body_cell_position(&s->bodies[0], &g.cells[5], &x0, &y0);
     SimStats before = sim_stats(s);
-    bool lives = lose_cells(s, 0);
+    bool lives = lose_cells(s, 0, -1);
     SimStats after = sim_stats(s);
     const BodyPlan *p = &s->plans[0];
     const Wiring *r = &s->wirings[0];
@@ -338,7 +338,7 @@ static void test_census(void) {
     for (int i = 0; i < s->creature_count; i++) {
         BodyCell cell = s->plans[i].cells[0];
         bool matters = cell.type == CELL_NEURON || cell.type == CELL_EYE;  // not the direction of a thruster
-        if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : 0]++;
+        if (s->plans[i].count == 1) single[cell.type][matters ? cell.setting : cell.type == CELL_MOUTH ? cell.setting * 3 / (DIET_MAX + 1) : 0]++;
     }
     for (int i = 0; i < CELL_TYPE_COUNT * 8; i++)
         if (single[i / 8][i % 8] > most) most = single[i / 8][i % 8];

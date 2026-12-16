@@ -18,7 +18,7 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
     [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f}, 235, 160,  60,
-        "Takes in food it touches and digests it bit by bit. When full, it cannot eat. Costs little while empty and is heavy enough to sink."},
+        "Eats food it finds and pieces it bites off other creatures. The better it is at one, the worse at the other. When full, it stops eating. Heavy enough to sink."},
     [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.0f, 1.0f},  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
     [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 200, 120, 235,
@@ -43,7 +43,7 @@ Params sim_normal_params(void) {
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
         .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
         .dna_repair = 0.9f, .dna_repair_cost = 0.02f,
-        .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .sink = 1.0f, .spike_damage = 0.1f,
+        .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .food_sink = 1.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
         .sight = 12.0f, .sight_cost = 0.06f,
         .grip = 20.0f, .grip_upkeep = 0.05f,
     };
@@ -212,8 +212,8 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
     b->max_energy = storage(p, g);
     b->push = g->traits[TRAIT_PUSH];
     b->wired = wires > 0;
-    b->grabs = false;
-    for (int i = 0; i < g->count; i++) b->grabs |= g->cells[i].type == CELL_GRAB;
+    b->acts_on_touch = false;
+    for (int i = 0; i < g->count; i++) b->acts_on_touch |= g->cells[i].type == CELL_GRAB || g->cells[i].type == CELL_MOUTH;
     b->upkeep = p->wire_upkeep * wires + p->dna_repair_cost * g->traits[TRAIT_DNA_REPAIR] * g->count;
 
     float mass = 0, inertia = 0;
@@ -312,8 +312,40 @@ static void food_drop(Sim *s, float x, float y, Energy energy) {
     s->food[s->food_count++] = (Food){.x = x, .y = y, .energy = energy};
 }
 
-// Every cell turns into a piece of food; together they hold all of the creature's energy
-static void creature_decompose(Sim *s, int i) {
+// The share of what it eats that a mouth can use, of food it finds or of prey
+static float diet_share(const BodyCell *mouth, bool prey) {
+    return prey ? prey_share(mouth->setting) : 1 - prey_share(mouth->setting);
+}
+
+// Whether the cell is a mouth that can use this and has space for it
+static bool can_eat(const Sim *s, int i, int k, bool prey) {
+    const BodyCell *cell = &s->plans[i].cells[k];
+    return cell->type == CELL_MOUTH && diet_share(cell, prey) > 0 && s->contents[i].of[k] < ENERGY(s->params.mouth_size);
+}
+
+// Takes from what is offered as much as fits into the mouth. Returns what it cannot use; that dissolves in the water.
+static Energy take_in(const Sim *s, Energy *content, float share, Energy *offered) {
+    Energy space = ENERGY(s->params.mouth_size) - *content;
+    Energy taken = mini(*offered, (Energy)((float)space / share)), used = mini((Energy)((float)taken * share), space);
+    *offered -= taken;
+    *content += used;
+    return taken - used;
+}
+
+// What was bitten off goes to the mouths of the biter. Returns what does not fit.
+static Energy swallow(Sim *s, int biter, Energy energy) {
+    if (biter < 0) return energy;
+    for (int k = 0; k < s->plans[biter].count; k++) {
+        if (!can_eat(s, biter, k, true)) continue;
+        const Body *b = &s->bodies[biter];
+        s->water[water_at(s, b->x, b->y)] += take_in(s, &s->contents[biter].of[k], diet_share(&s->plans[biter].cells[k], true), &energy);
+    }
+    return energy;
+}
+
+// Every cell turns into a piece of food; together they hold all of the creature's energy.
+// Whoever bit it to death eats first (-1 = nobody).
+static void creature_decompose(Sim *s, int i, int biter) {
     const Body *b = &s->bodies[i];
     Energy rest = b->energy;
     for (int k = 0; k < b->cell_count; k++) {
@@ -322,7 +354,7 @@ static void creature_decompose(Sim *s, int i) {
         rest -= share;
         float x, y;
         body_cell_position(b, g, &x, &y);
-        food_drop(s, x, y, s->prices[i].of[g->type] + share + s->contents[i].of[k]);
+        food_drop(s, x, y, swallow(s, biter, s->prices[i].of[g->type] + share + s->contents[i].of[k]));
     }
 }
 
@@ -393,8 +425,9 @@ static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to)
 }
 
 // Removes broken cells and whatever is no longer attached to the largest remaining piece. They turn
-// into food and take their share of the reserve along. Returns false if nothing is left.
-static bool lose_cells(Sim *s, int i) {
+// into food and take their share of the reserve along. Broken ones go to the biter first (-1 = nobody).
+// Returns false, and changes nothing, if nothing would be left.
+static bool lose_cells(Sim *s, int i, int biter) {
     Body *b = &s->bodies[i];
     BodyPlan *plan = &s->plans[i];
     uint32_t keep = 0;
@@ -419,7 +452,8 @@ static bool lose_cells(Sim *s, int i) {
         b->energy -= share;
         float x, y;
         body_cell_position(b, &cell, &x, &y);
-        food_drop(s, x, y, s->prices[i].of[cell.type] + share + s->contents[i].of[k]);
+        bool broken = s->damage[i].of[k] >= s->params.cells[cell.type].toughness;
+        food_drop(s, x, y, swallow(s, broken ? biter : -1, s->prices[i].of[cell.type] + share + s->contents[i].of[k]));
         s->cells_lost++;
     }
     for (int k = kept; k < plan->count; k++) {  // unused places stay empty
@@ -557,17 +591,34 @@ static void carry_out_division(Sim *s, int i) {
 // Each chunk of creatures or food first hands its items to stripes of tile rows, then each
 // stripe is sorted on its own. Both passes run in parallel and keep a fixed order.
 
-// How firmly a grab cell holds
-static float grip_of(const Sim *s, int i, int k) {
-    float grip = s->plans[i].traits[TRAIT_GRIP];
+// How strongly a cell acts that has a fixed strength unless something is connected to it, 0 to 1
+static float strength_of(const Sim *s, int i, int k, float strength) {
     // Speed: most creatures have no wires. Asking the body first saves reading their (empty) wiring from memory.
     if (s->bodies[i].wired && s->wirings[i].connected >> k & 1) {
         const Wiring *wiring = &s->wirings[i];
-        grip = 0;
+        strength = 0;
         for (int w = 0; w < wiring->count; w++)
-            if (wiring->wires[w].to == k) grip += wire_source(&s->signals[i], wiring->wires[w]) * (float)wiring->wires[w].weight / WEIGHT_ONE;
+            if (wiring->wires[w].to == k) strength += wire_source(&s->signals[i], wiring->wires[w]) * (float)wiring->wires[w].weight / WEIGHT_ONE;
     }
-    return clampf(grip, 0, 1) * above_zero(1 - s->damage[i].of[k] / s->params.cells[CELL_GRAB].toughness);
+    return clampf(strength, 0, 1) * above_zero(1 - s->damage[i].of[k] / s->params.cells[s->plans[i].cells[k].type].toughness);
+}
+
+// What the cell does to everything that touches it, see TOUCH_GRIP
+static uint8_t touch_of(const Sim *s, int i, int k) {
+    switch (s->plans[i].cells[k].type) {
+        case CELL_SPIKE: return TOUCH_SHARP;
+        case CELL_GRAB: return (uint8_t)(TOUCH_GRIP * strength_of(s, i, k, s->plans[i].traits[TRAIT_GRIP]));
+        case CELL_MOUTH: {
+            if (!can_eat(s, i, k, true)) return 0;
+            int bite = (int)ceilf((TOUCH_BITE - TOUCH_GRIP) * strength_of(s, i, k, s->plans[i].traits[TRAIT_BITE]) * diet_share(&s->plans[i].cells[k], true));
+            return bite > 0 ? (uint8_t)(TOUCH_GRIP + bite) : 0;
+        }
+        default: return 0;
+    }
+}
+
+static float bite_strength(int touch) {
+    return touch > TOUCH_GRIP && touch <= TOUCH_BITE ? (float)(touch - TOUCH_GRIP) / (TOUCH_BITE - TOUCH_GRIP) : 0;
 }
 
 static void count_chunk_cells(void *context, int begin, int end) {
@@ -588,9 +639,10 @@ static void place_chunk_cells(void *context, int begin, int end) {
         // Speed: see FETCH. Only bodies of this chunk are looked at, others are being written by other threads.
         int later = i + FETCH_AHEAD_PLACE;
         FETCH(&s->plans[later]);
-        if (later < end && s->bodies[later].grabs) {  // what grip_of reads
+        if (later < end && s->bodies[later].acts_on_touch) {  // what touch_of reads
             FETCH(s->plans[later].traits);
             FETCH(&s->damage[later]);
+            FETCH(&s->contents[later]);
             if (s->bodies[later].wired) fetch_wiring(s, later);
         }
         b->first_cell = n;
@@ -603,7 +655,7 @@ static void place_chunk_cells(void *context, int begin, int end) {
             s->item_y[n] = y;
             s->item_tile[n] = ty * s->grid_w + mini((int)x / TILE, s->grid_w - 1);
             s->item_owner[n] = i;
-            s->item_touch[n] = cells[k].type == CELL_SPIKE ? TOUCH_SHARP : cells[k].type == CELL_GRAB ? (uint8_t)(TOUCH_GRIP * grip_of(s, i, k)) : 0;
+            s->item_touch[n] = touch_of(s, i, k);
             s->item_stripe[n] = (uint8_t)(ty / STRIPE_ROWS);
             count[ty / STRIPE_ROWS]++;
         }
@@ -747,8 +799,8 @@ typedef struct { float pull, friction; } Hold;
 // Both sides work out the same. Two that hold each other are not stronger than one.
 static Hold hold_between(const Sim *s, int a, int b) {
     if ((a | b) == 0) return (Hold){0};  // nearly always
-    if (a == TOUCH_SHARP) a = 0;
-    if (b == TOUCH_SHARP) b = 0;
+    if (a > TOUCH_GRIP) a = 0;
+    if (b > TOUCH_GRIP) b = 0;
     float strength = (float)(a > b ? a : b) / TOUCH_GRIP;
     return (Hold){strength * s->params.grip, strength * GRIP_FRICTION};
 }
@@ -774,10 +826,11 @@ static void claim_food(Sim *s, int food, int creature, float d2) {
 typedef struct {
     int creature, cell;
     float x, y;
-    bool bites;
+    bool eats;       // takes in food
     int touch;       // like Sim.item_touch
     float pressure;  // result: force between it and other creatures
     bool touches;    // result: whether there is anything
+    bool meets;      // result: whether there is another creature
 } Toucher;
 
 // (inline only so that compilers do not complain: here just the tests use it, see act_chunk)
@@ -803,11 +856,15 @@ static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx,
                       (b->vy + b->spin * brx) - (a->vy + a->spin * arx), hold, &fx, &fy);
         apply_force(a, arx, ary, fx, fy);
         t->pressure += pressure;
-        t->touches = true;
-        if (other_touch == TOUCH_SHARP) {
+        t->touches = t->meets = true;
+        if (other_touch > TOUCH_GRIP) {
+            bool bitten = other_touch != TOUCH_SHARP;
             float *damage = &s->damage[t->creature].of[t->cell];
-            *damage += pressure * s->params.spike_damage * SIM_DT;
-            if (*damage >= s->params.cells[s->plans[t->creature].cells[t->cell].type].toughness) a->injured = true;
+            *damage += (bitten ? bite_strength(other_touch) * s->params.bite : pressure * s->params.spike_damage) * SIM_DT;
+            if (*damage >= s->params.cells[s->plans[t->creature].cells[t->cell].type].toughness) {
+                a->injured = true;
+                if (bitten) s->bitten_by[t->creature] = other;
+            }
         }
         return;
     }
@@ -819,7 +876,7 @@ static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx,
     contact_force(dx, dy, d2, FOOD_REACH, f->vx - (a->vx - a->spin * ry), f->vy - (a->vy + a->spin * rx), hold, &fx, &fy);
     t->touches = true;
     apply_force(a, rx, ry, fx, fy);
-    if (t->bites) claim_food(s, ~other, t->creature, d2);
+    if (t->eats) claim_food(s, ~other, t->creature, d2);
 }
 
 // The surface and the floor are solid, and can be held. They do not give way, so that can be firmer.
@@ -1177,25 +1234,6 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
 }
 
 // --- Cell behaviour -------------------------------------------------------
-// Several mouths may touch the same food. All of them claim it first, then the closest one
-// eats it. Uses the grid, which still has the positions from the start of the step.
-// A mouth also takes what another mouth of its creature has claimed, anywhere in the 3 x 3 tiles around it.
-static void eat_claimed_food(Sim *s, int creature, float x, float y, Energy *content) {
-    Range ranges[9];
-    int n = nearby(s, x, y, TILE, ranges);
-    for (int r = 0; r < n; r++)
-        for (int j = ranges[r].from; j < ranges[r].to; j++) {
-            if (s->sorted_owner[j] >= 0 || s->sorted_owner[j] == EATEN) continue;
-            int i = ~s->sorted_owner[j];
-            uint64_t claim = s->food_claim[i];
-            if (claim == NO_CLAIM || (uint32_t)claim != (uint32_t)creature) continue;
-            Energy bite = mini(ENERGY(s->params.mouth_size) - *content, s->food[i].energy);
-            s->food[i].energy -= bite;
-            *content += bite;
-            s->food_claim[i] = NO_CLAIM;
-        }
-}
-
 // Changes to the water that a thread has collected for one tile and not handed in yet.
 // Speed: handing in is an atomic operation. That is slow, and it stops the processor from working on
 // several cells at the same time. The cells of a creature and of its neighbours mostly lie in the same
@@ -1218,6 +1256,23 @@ ALWAYS_INLINE void change_water_tile(Sim *s, WaterNote *note, int tile, Energy c
 
 ALWAYS_INLINE void change_water(Sim *s, WaterNote *note, float x, float y, Energy change) {
     change_water_tile(s, note, water_at(s, x, y), change);
+}
+
+// Several mouths may touch the same food. All of them claim it first, then the closest one
+// eats it. Uses the grid, which still has the positions from the start of the step.
+// A mouth also takes what another mouth of its creature has claimed, anywhere in the 3 x 3 tiles around it.
+static void eat_claimed_food(Sim *s, int creature, float x, float y, Energy *content, float share, WaterNote *water) {
+    Range ranges[9];
+    int n = nearby(s, x, y, TILE, ranges);
+    for (int r = 0; r < n; r++)
+        for (int j = ranges[r].from; j < ranges[r].to; j++) {
+            if (s->sorted_owner[j] >= 0 || s->sorted_owner[j] == EATEN) continue;
+            int i = ~s->sorted_owner[j];
+            uint64_t claim = s->food_claim[i];
+            if (claim == NO_CLAIM || (uint32_t)claim != (uint32_t)creature) continue;
+            change_water(s, water, x, y, take_in(s, content, share, &s->food[i].energy));
+            s->food_claim[i] = NO_CLAIM;
+        }
 }
 
 // First half of a step: reads other creatures and food, changes only its own creature
@@ -1254,6 +1309,7 @@ static void act_chunk(void *context, int begin, int end) {
         change_water(s, &water, b->x, b->y, used);
 
         b->reaches_food = b->injured = false;
+        s->bitten_by[i] = -1;
         b->effort = 0;
         int first = b->first_cell, count = b->cell_count;
         for (int k = 0; k < count; k++) {
@@ -1262,7 +1318,7 @@ static void act_chunk(void *context, int begin, int end) {
             float x = s->item_x[first + k], y = s->item_y[first + k];
             Toucher touch = {.creature = i, .cell = k, .x = x, .y = y, .touch = s->item_touch[first + k]};
             touch_edges(s, b, &touch);
-            touch.bites = cells[k].type == CELL_MOUTH && s->contents[i].of[k] < mouth_full;
+            touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_MAX && s->contents[i].of[k] < mouth_full;
             touch_neighbours(s, &touch);
             // A damaged cell does less, and its signal is weaker
             float health = above_zero(1 - damage[k] * per_damage[cells[k].type]);
@@ -1281,6 +1337,7 @@ static void act_chunk(void *context, int begin, int end) {
                 }
                 case CELL_MOUTH: {  // what it touches is taken in later, see touch_item and finish_chunk
                     Energy *content = &s->contents[i].of[k];
+                    if (touch.meets) b->effort += s->params.bite_upkeep * bite_strength(touch.touch);
                     Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * health * SIM_DT)), b->max_energy - b->energy);
                     Energy cost = (Energy)((float)digested * s->params.digest_cost);
                     *content -= digested;
@@ -1356,10 +1413,9 @@ static void finish_chunk(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         if (b->reaches_food) {
-            const BodyCell *cells = s->plans[i].cells;
             for (int k = 0; k < b->cell_count; k++)
-                if (cells[k].type == CELL_MOUTH && s->contents[i].of[k] < ENERGY(s->params.mouth_size))
-                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k]);
+                if (can_eat(s, i, k, false))
+                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k], diet_share(&s->plans[i].cells[k], false), &water);
         }
         b->age += SIM_DT;
         if (b->energy <= 0) {
@@ -1575,14 +1631,21 @@ void sim_step(Sim *s) {
     for (int i = 0; i < count; i++)
         if (s->event[i] == EVENT_BIRTH) carry_out_division(s, i);
         else if (s->event[i] == EVENT_REGROW) regrow(s, i);
-        else if (s->event[i] == EVENT_INJURY && !lose_cells(s, i)) s->event[i] = EVENT_KILLED;
-        else if (s->event[i] == EVENT_WORN && !lose_cells(s, i)) s->event[i] = EVENT_AGED;
+        else if (s->event[i] == EVENT_WORN && !lose_cells(s, i, -1)) s->event[i] = EVENT_AGED;
+        else if (s->event[i] == EVENT_INJURY) {
+            // Those that die in this step do not eat any more
+            int biter = s->bitten_by[i];
+            if (biter >= 0 && s->event[biter] >= EVENT_STARVED) biter = -1;
+            if (lose_cells(s, i, biter)) continue;
+            s->event[i] = EVENT_KILLED;
+            creature_decompose(s, i, biter);
+        }
     for (int i = count - 1; i >= 0; i--)  // backwards: the creature moved into the gap is already done
         if (s->event[i] >= EVENT_STARVED) {
             if (s->event[i] == EVENT_STARVED) s->starved++;
             else if (s->event[i] == EVENT_AGED) s->aged++;
             else s->killed++;
-            creature_decompose(s, i);
+            if (s->event[i] != EVENT_KILLED) creature_decompose(s, i, -1);
             creature_remove(s, i);
             s->deaths++;
         }

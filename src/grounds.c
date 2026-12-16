@@ -7,7 +7,7 @@
 
 // --- Building -------------------------------------------------------------
 // A creature drawn with letters, rows separated by '/', '.' is a gap:
-//   L leaf  M mouth  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
+//   L leaf  M mouth for food, H for prey, B for both  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
 //   f e l eye (food, creatures, light)  g grab
 // Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
 typedef struct {
@@ -16,21 +16,22 @@ typedef struct {
     float divide_at, push;  // 0 means the default here: 1
     float heal, dna_repair, regrow;
     float sight;  // 0 means 0.5
+    float bite;   // 0 means 1
     bool limp;    // grab cells do not hold unless something is connected
     struct { int from, to; float weight; int output; } wires[4];  // ends at the first one without a weight
 } Spec;
 
 // Creatures are numbered 1, 2, 3... in the order in which they are placed
 static void put(Sim *s, Spec spec) {
-    static const char LETTERS[] = "LM#FS>v<^arctdfelg";
+    static const char LETTERS[] = "LM#FS>v<^arctdfelgHB";
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
                                     CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON,
-                                    CELL_EYE, CELL_EYE, CELL_EYE, CELL_GRAB};
+                                    CELL_EYE, CELL_EYE, CELL_EYE, CELL_GRAB, CELL_MOUTH, CELL_MOUTH};
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
-                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT, 0};
+                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT, 0, DIET_MAX, DIET_MAX / 2};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
                                 [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
-                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp}};
+                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -531,6 +532,74 @@ static bool check_split(const Sim *s, char *says, int size) {
     return body(s, 2)->cell_count == 2 && s->food_count == 3 && near_to(food_energy(s), 24, 0.1f) && near_to(reserve(s, 2), 8, 0.1f);
 }
 
+// The thrusters keep both together. Only mouths that eat creatures bite.
+static void setup_hunt(Sim *s) {
+    s->params.upkeep = 1;
+    PUT(">H", 8, 8, 10, .push = 0.1f);
+    PUT("L", 10.5f, 8, 6);
+    PUT(">H", 8, 24, 10, .push = 0.1f);
+    PUT("#a", 10.5f, 24, 6);
+    PUT(">M", 8, 40, 10, .push = 0.1f);
+    PUT("L", 10.5f, 40, 6);
+    PUT("H", 8, 56, 10);
+    feed(s, 8.75f, 56, 4);
+}
+static bool check_hunt(const Sim *s, char *says, int size) {
+    float gain = reserve(s, 1) + in_mouth(s, 1, 1) - 10, shell = reserve(s, 3) + in_mouth(s, 3, 1) - 10;
+    snprintf(says, size, "biting a leaf: %+.1f energy, a shell: %+.1f (damage %.1f of 5), the other mouth: leaf %s; loose food left: %.0f of 4",
+             gain, shell, damage_of(s, 4, 0), alive(s, 6) ? "unhurt" : "dead", food_energy(s));
+    return !alive(s, 2) && gain > 6 && body(s, 4)->cell_count == 2 && damage_of(s, 4, 0) > 1 && shell < -1 && alive(s, 6) &&
+           damage_of(s, 6, 0) == 0 && near_to(food_energy(s), 4, 0.01f);
+}
+
+// The same food and the same leaf for a mouth made for food, for both and for creatures
+static void setup_diet(Sim *s) {
+    static const char *const FINDS[3] = {"M", "B", "H"}, *const HUNTS[3] = {">M", ">B", ">H"};
+    for (int i = 0; i < 3; i++) {
+        PUT(FINDS[i], 12, 12 + 20.0f * i, 5);
+        feed(s, 12.75f, 12 + 20.0f * i, 4);
+        PUT(HUNTS[i], 40, 12 + 20.0f * i, 5, .push = 0.1f);
+        PUT("L", 41.98f, 12 + 20.0f * i, 4);
+    }
+    s->params.digest_cost = 0;
+}
+static bool check_diet(const Sim *s, char *says, int size) {
+    float food[3], prey[3];
+    for (int i = 0; i < 3; i++) {
+        food[i] = reserve(s, 3 * i + 1) + in_mouth(s, 3 * i + 1, 0) - 5;
+        prey[i] = reserve(s, 3 * i + 2) + in_mouth(s, 3 * i + 2, 1) - 5;
+    }
+    snprintf(says, size, "from 4 food and a leaf with 8: made for food %.1f and %.1f, for both %.1f and %.1f, for creatures %.1f and %.1f",
+             food[0], prey[0], food[1], prey[1], food[2], prey[2]);
+    return near_to(food[0], 4, 0.01f) && near_to(food[1], 2, 0.1f) && food[2] == 0 && prey[0] == 0 && near_to(prey[1], 4, 0.2f) && near_to(prey[2], 8, 0.01f);
+}
+
+static void setup_bite_size(Sim *s) {
+    PUT(">H", 8, 16, 10, .push = 0.1f);
+    PUT("L", 9.98f, 16, 6);
+    PUT(">H", 8, 44, 10, .push = 0.1f);
+    PUT("LLL", 9.98f, 44, 18);
+}
+static bool check_bite_size(const Sim *s, char *says, int size) {
+    snprintf(says, size, "after one bite each: single leaf %s, %d of 3 leaves live on; eaten %.1f and %.1f", alive(s, 2) ? "alive" : "dead",
+             body(s, 4)->cell_count, in_mouth(s, 1, 1) + reserve(s, 1) - 10, in_mouth(s, 3, 1) + reserve(s, 3) - 10);
+    return !alive(s, 2) && body(s, 4)->cell_count == 2;
+}
+
+// Cos without input is always 1: the weight decides whether the mouth bites
+static void setup_bite_control(Sim *s) {
+    PUT(">H/.c", 8, 12, 10, .push = 0.1f, .bite = 0.01f, .wires = {{2, 1, 1}});
+    PUT("L", 9.98f, 12, 6);
+    PUT(">H/.c", 8, 32, 10, .push = 0.1f, .wires = {{2, 1, -1}});
+    PUT("L", 9.98f, 32, 6);
+    PUT(">H", 8, 52, 10, .push = 0.1f, .bite = 0.5f);
+    PUT("L", 9.98f, 52, 6);
+}
+static bool check_bite_control(const Sim *s, char *says, int size) {
+    snprintf(says, size, "damage with input 1: %.2f, input -1: %.2f, without input at half strength: %.2f", damage_of(s, 2, 0), damage_of(s, 4, 0), damage_of(s, 6, 0));
+    return damage_of(s, 2, 0) > 0.5f && damage_of(s, 4, 0) == 0 && near_to(damage_of(s, 6, 0) * 2, damage_of(s, 2, 0), 0.15f);
+}
+
 // --- Wear and repair ------------------------------------------------------
 static void setup_ageing(Sim *s) {
     Params normal = sim_normal_params();
@@ -628,6 +697,10 @@ const Ground GROUNDS[] = {
     {"Holding on", "Grab cells carry food and hold on to the floor.", 64, 64, 4, setup_anchor, check_anchor},
     {"Letting go", "The input decides whether a grab cell holds.", 64, 64, 4, setup_release, check_release},
     {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
+    {"Hunting", "A mouth for creatures bites a leaf to death and eats it. A shell costs more than it brings.", 64, 64, 6, setup_hunt, check_hunt},
+    {"Diet", "A mouth for both gets half of each. The others get all of one and nothing of the other.", 64, 64, 8, setup_diet, check_diet},
+    {"Safety in size", "A bite kills a single cell, but a larger body lives on.", 64, 64, 3, setup_bite_size, check_bite_size},
+    {"Biting on command", "An input or the trait decides how hard a mouth bites.", 64, 64, 2, setup_bite_control, check_bite_control},
     {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
     {"Ageing", "Without repair the first dies. Healing and DNA repair cost energy and extend life.", 64, 64, 150, setup_ageing, check_ageing},
     {"Worn cells", "Cells that are half broken do half as much.", 64, 64, 5, setup_worn, check_worn},

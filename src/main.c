@@ -107,6 +107,8 @@ static Color cell_color(int type) {
 static const Color SEES_COLORS[SEES_COUNT] = {
     [SEES_FOOD] = {255, 150, 60, 255}, [SEES_CREATURES] = {255, 80, 110, 255}, [SEES_LIGHT] = {250, 225, 90, 255}};
 static const char *const SEES_NAMES[SEES_COUNT] = {"food", "creatures", "light"};
+static const Color JAWS = {110, 12, 24, 255};  // in the middle of mouths that bite, larger the more they are made for it
+static float jaws_size(const BodyCell *mouth) { return 0.6f * sqrtf(prey_share(mouth->setting)); }
 
 static void fit_camera(App *app) {
     float w = (float)GetScreenWidth() - PANEL_W, h = (float)GetScreenHeight();
@@ -499,6 +501,11 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
                 rlColor4ub(5, 60, 66, 255);
                 quad(x, y, 0.22f * b->co, 0.22f * b->si);
             }
+            if (details && g->type == CELL_MOUTH && g->setting > 0) {
+                rlColor4ub(JAWS.r, JAWS.g, JAWS.b, 255);
+                float half = jaws_size(g) / 2;
+                quad(x, y, half * b->co, half * b->si);
+            }
             if (details && g->type == CELL_EYE) {
                 Color pupil = SEES_COLORS[g->setting];
                 rlColor4ub(20, 26, 36, 255);
@@ -779,6 +786,10 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
                          (Vector2){l.size * 0.5f, l.size * 0.2f}, cell->setting * 90.0f, (Color){15, 40, 70, 255});
     if (cell->type == CELL_GRAB)
         DrawRectangleRec((Rectangle){r.x + r.width * 0.28f, r.y + r.height * 0.28f, r.width * 0.44f, r.height * 0.44f}, (Color){5, 60, 66, 255});
+    if (cell->type == CELL_MOUTH && cell->setting > 0) {
+        float size = jaws_size(cell) * r.width;
+        DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, JAWS);
+    }
     if (cell->type == CELL_EYE) {
         Vector2 middle = {r.x + r.width / 2, r.y + r.height / 2};
         DrawCircleV(middle, l.size * 0.32f, (Color){20, 26, 36, 255});
@@ -848,6 +859,12 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
         info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
+        info_row(x, y, "Can use", TextFormat("%.0f %% of food, %.0f %% of prey", 100 - 100 * prey_share(part->setting), 100 * prey_share(part->setting)));
+        if (part->setting > 0) {
+            bool connected = wiring->connected >> app->selected_part & 1;
+            float bite = connected ? fmaxf(0, sim_input(s, creature, app->selected_part)) : g->traits[TRAIT_BITE];
+            info_row(x, y, "Bites", TextFormat("at %.0f %%%s", 100 * bite, connected ? "" : " (default)"));
+        }
         info_row(x, y, "Digesting", TextFormat("%.1f of %.0f energy", energy_value(s->contents[creature].of[app->selected_part]), s->params.mouth_size));
         info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
     } else if (part->type == CELL_THRUSTER) {
@@ -969,7 +986,7 @@ static void draw_network(App *app) {
     int rows[3] = {0};
     for (int k = 0; k < g->count; k++) {
         int type = g->cells[k].type;
-        rows[type == CELL_THRUSTER || type == CELL_GRAB ? 2 : type == CELL_NEURON ? 1 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
+        rows[type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
     }
     int most = rows[0] > rows[1] ? rows[0] : rows[1];
     if (rows[2] > most) most = rows[2];
@@ -990,7 +1007,7 @@ static void draw_network(App *app) {
     for (int c = 0; c < 3; c++) next[c] = top + (height - rows[c] * pitch) / 2;
     uint32_t used = wiring->connected | wiring->read;
     for (int k = 0; k < g->count; k++) {
-        int type = g->cells[k].type, c = type == CELL_THRUSTER || type == CELL_GRAB ? 2 : type == CELL_NEURON ? 1 : 0;
+        int type = g->cells[k].type, c = type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0;
         int outputs = type == CELL_EYE ? OUTPUT_COUNT : 1;
         float right = lefts[c] + (c == 0 ? 118 : 68);
         for (int o = 0; o < OUTPUT_COUNT; o++) ports[k].out[o] = (Vector2){right, next[c] + pitch * ((o < outputs ? o : 0) + 0.5f)};
@@ -1029,7 +1046,7 @@ static void draw_network(App *app) {
         if (!connected) DrawRectangleRec((Rectangle){left, ports[k].in.y - size / 2, size, size}, Fade((Color){34, 41, 53, 255}, 0.6f));
         if (pitch < 11) continue;  // too many for text
         char name[24];
-        TextCopy(name, cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_THRUSTER ? TextFormat("%c", ARROWS[cell->setting]) : CELL_DEFS[cell->type].name);
+        TextCopy(name, cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_THRUSTER ? TextFormat("%c", ARROWS[cell->setting]) : cell->type == CELL_MOUTH ? "Bite" : CELL_DEFS[cell->type].name);
         for (int o = 0; o < outputs; o++) {
             float y = ports[k].out[o].y - 5;
             if (cell->type == CELL_EYE) TextCopy(name, OUTPUTS[cell->setting == SEES_LIGHT][o]);
@@ -1102,6 +1119,7 @@ static const SettingGroup GROUPS[] = {
         {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
         {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."},
         {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
+        {"Biting", offsetof(Params, bite_upkeep), 0, 5, "%.2f", "Energy per second of a mouth that bites a creature at full strength."},
         {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."}}},
     {"New life, wear and damage", {
         {"New life", offsetof(Params, new_life), 0, 1, "%.3f", "Single cells that arise per minute for every 1000 energy in cold water. The water pays for them."},
@@ -1118,6 +1136,7 @@ static const SettingGroup GROUPS[] = {
         {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
         {"Digest speed", offsetof(Params, digest_rate), 0, 10, "%.1f", "Energy a mouth digests per second."},
         {"Mouth size", offsetof(Params, mouth_size), 1, 50, "%.0f", "Energy that fits in a mouth at once."},
+        {"Bite", offsetof(Params, bite), 0, 5, "%.2f", "Damage per second to a cell that is bitten. A normal cell breaks at 1, see Toughness."},
         {"Sight", offsetof(Params, sight), 0, 40, "%.1f", "How far an eye sees that covers the largest area in all directions. A narrower view reaches farther."}}},
     {"Forces", {
         {"Thrust", offsetof(Params, thrust), 0, 40, "%.1f", "Force of a thruster at full power."},
@@ -1175,13 +1194,14 @@ static void draw_mechanics(App *app) {
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 390 * (i % 2);
-        y = top + 212 * (i / 2);
+        y = top + 200 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         y += 18;
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
             const Setting *g = &GROUPS[i].settings[k];
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 250, 22})) help = g->help;
             slider_row(app, left, &y, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
+            y -= 2;  // closer together than elsewhere
         }
     }
     DrawText(help, (int)x, (int)(box->y + box->height - 24), 10, (Color){151, 232, 255, 255});
@@ -1259,7 +1279,7 @@ static void draw_tip(const App *app, const char *tip) {
 }
 
 static void draw_statistics(App *app) {
-    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip"};
+    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip", "Bite"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1308,16 +1328,19 @@ static void draw_statistics(App *app) {
     y += 218;
 
     const float h = 98;
-    bar = draw_bars((Rectangle){x, y, 240, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", filtered(app, FILTER_WIRES), tip);
+    const float quarter = 175, next = quarter + 20;
+    bar = draw_bars((Rectangle){x, y, quarter, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", filtered(app, FILTER_WIRES), tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_WIRES, bar, 0});
-    bar = draw_bars((Rectangle){x + 260, y, 240, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", filtered(app, FILTER_NEURON), tip);
+    bar = draw_bars((Rectangle){x + next, y, quarter, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", filtered(app, FILTER_NEURON), tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_NEURON, bar, 0});
-    bar = draw_bars((Rectangle){x + 520, y, 240, h}, "Eyes by what they see", c->eyes, SEES_COUNT, SEES_NAMES, 0, false, "", filtered(app, FILTER_EYE), tip);
+    bar = draw_bars((Rectangle){x + 2 * next, y, quarter, h}, "Eyes by what they see", c->eyes, SEES_COUNT, SEES_NAMES, 0, false, "", filtered(app, FILTER_EYE), tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_EYE, bar, 0});
+    bar = draw_bars((Rectangle){x + 3 * next, y, quarter, h}, "Mouths made for prey, %", c->mouths, CENSUS_BINS, TENTHS, 0, false, " %", filtered(app, FILTER_MOUTH), tip);
+    if (bar >= 0) choose_filter(app, (Filter){FILTER_MOUTH, bar, 0});
     y += h + 16;
     const float gap = 20, w = (760 - gap * (TRAIT_COUNT - 1)) / TRAIT_COUNT;
     for (int t = 0; t < TRAIT_COUNT; t++) {
-        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("\"%s\" in %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
+        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("%s, %%", TRAIT_NAMES[t]), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
                         app->filter.trait == t ? filtered(app, FILTER_TRAIT) : -1, tip);
         if (bar >= 0) choose_filter(app, (Filter){FILTER_TRAIT, bar, t});
     }
@@ -1332,6 +1355,7 @@ static void draw_statistics(App *app) {
         case FILTER_WIRES: TextCopy(about, TextFormat(" with %d%s connections", value, value == CENSUS_WIRES ? " or more" : "")); break;
         case FILTER_NEURON: TextCopy(about, TextFormat(" with the neuron function %s", FUNCTIONS[value])); break;
         case FILTER_EYE: TextCopy(about, TextFormat(" with an eye for %s", SEES_NAMES[value])); break;
+        case FILTER_MOUTH: TextCopy(about, TextFormat(" with a mouth made %s %% for prey", TENTHS[value])); break;
         case FILTER_TRAIT: TextCopy(about, TextFormat(" with \"%s\" at %s %%", TRAIT_NAMES[app->filter.trait], TENTHS[value])); break;
         case FILTER_LINEAGE: TextCopy(about, TextFormat(" of lineage #%d", value)); break;
     }

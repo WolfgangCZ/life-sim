@@ -9,10 +9,10 @@
 #define CENSUS_BINS 10
 
 // Picks creatures that have something in common, such as 3 connections
-typedef enum { FILTER_NONE, FILTER_SIZE, FILTER_CELL, FILTER_WIRES, FILTER_NEURON, FILTER_EYE, FILTER_TRAIT, FILTER_LINEAGE } FilterKind;
+typedef enum { FILTER_NONE, FILTER_SIZE, FILTER_CELL, FILTER_WIRES, FILTER_NEURON, FILTER_EYE, FILTER_MOUTH, FILTER_TRAIT, FILTER_LINEAGE } FilterKind;
 typedef struct {
     FilterKind kind;
-    int value;  // size, type of cell, bar in by_wires, NeuronFunction, Sees, bar in by_trait or id of a lineage
+    int value;  // size, type of cell, bar in by_wires, NeuronFunction, Sees, bar in mouths or by_trait or id of a lineage
     int trait;  // for FILTER_TRAIT
 } Filter;
 
@@ -23,6 +23,7 @@ typedef struct {
     int owners_by_type[CELL_TYPE_COUNT];    // creatures with at least one such cell
     int neurons[NEURON_FUNCTION_COUNT];
     int eyes[SEES_COUNT];
+    int mouths[CENSUS_BINS];                // by how much they are made for prey
     int by_wires[CENSUS_WIRES + 1];         // creatures with this many connections, the last: or more
     int by_trait[TRAIT_COUNT][CENSUS_BINS];  // creatures by the value of a trait, 0 to 1
     float avg_cells, avg_dna, avg_age, avg_generation;
