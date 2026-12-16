@@ -8,6 +8,8 @@ emerges instead of being scripted, and energy never appears from nowhere.
 
 **Suggestion** marks additions that are not decided.
 
+What could make the simulation faster, on the processor and on the graphics card, is planned in [SPEED.md](SPEED.md).
+
 ## Overview
 
 | Step | What | Needs |

@@ -3,6 +3,7 @@
 Artificial life simulation in C11 with raylib and raygui. Creatures are rigid bodies
 built from square cells, move freely (no grid), and each cell type has its own mechanic.
 How the world works is described in [docs/MECHANICS.md](docs/MECHANICS.md).
+Where the time goes, what was tried for speed and what could come next is in [docs/SPEED.md](docs/SPEED.md).
 What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS.md once they are built.
 
 ## Core rules
