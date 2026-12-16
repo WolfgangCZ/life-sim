@@ -116,26 +116,15 @@ Ordered by what they would bring to the large world on all cores.
 
 ## Graphics card
 
-1. **Built: squares as a list.** Each cell and each piece of food is five numbers (centre, half an axis, colour);
-   a small program on the card works out the four corners. If the card cannot do it, raylib draws them as before.
-2. **Suggestion: let the card work out where the cells are.** Send each body's position and angle once, and per
-   cell only its place in the body and its type. The 3.7 ms of filling the list become a plain copy, and
-   item 6 above is not needed.
-3. **Not recommended now: the simulation itself on the card.**
-   - *What could move:* placing, sorting, the search for contacts, forces and moving, as a compute shader over
-     the same grid. That is about 60 % of a step. Wiring, eyes, births from DNA, lost cells and deaths are
-     irregular and partly one after another on purpose; they would stay on the processor.
-   - *What it costs:* the processor needs the results of every step (energy, damage, who touched whom), and
-     the card needs the births and deaths. Carrying 10 to 40 MB there and back takes an estimated 1 to 3 ms
-     per step, as long as the whole step takes today.
-   - *What it breaks:* cards and drivers round differently, so the same seed would no longer give the same
-     world on every machine, and never the same as the processor version. The core would need OpenGL 4.3
-     (raylib has to be built for it) behind an interface that keeps `sim.c` free of raylib.
-   - *What it would bring here:* this machine's graphics share the memory of the processor, which is already
-     what limits the step. Even with a separate card and the moved 60 % for free, the step could get at most
-     2.5 times faster, and realistically less than 1.5 times after the transfers.
-   - *When to look again:* when worlds of more than a million cells are the goal and a separate graphics card
-     is the target. Until then the first two steps for the processor bring more for far less.
+The full plan is in [GPU.md](GPU.md). In short:
+
+- **Built: squares as a list.** Each cell and each piece of food is five numbers (centre, half an axis, colour);
+  a small program on the card works out the four corners.
+- **Next for drawing:** fill that list on all cores (item 6 above), then measure how busy the card itself is.
+- **The simulation stays on the processor for now.** This machine's graphics share the memory that already
+  limits a step. Moving only the search for contacts makes a step at most 2.2 times faster on any card; moving
+  everything a creature does could bring more, but every mechanic would then be written twice. An experiment
+  of a day or two decides whether a separate card is worth it.
 
 ## How to measure
 
