@@ -47,5 +47,5 @@ How the world works is described in [docs/MECHANICS.md](docs/MECHANICS.md).
 
 ## Adding a cell type
 
-Extend `CellType`, add a row to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
+Extend `CellType`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
 and describe it in `docs/MECHANICS.md`.

@@ -48,7 +48,7 @@ A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 t
 | Cell | Rule | Upkeep per second |
 |---|---|---|
 | **Leaf** (green) | Takes 1.2 % of the energy in the ground tile under it per second (*slider: Light*) | 0.06 |
-| **Mouth** (orange) | Eats food within 1 unit of its centre. If several mouths reach the same piece, the closest gets it | 0.06 |
+| **Mouth** (orange) | Eats food it touches. If several mouths touch the same piece, the closest gets it | 0.06 |
 | **Thruster** (blue) | Always pushes the body in the direction it faces | 0.15 |
 
 Upkeep is scaled by the *Upkeep slider*. Energy spent on it returns to the ground under the creature.
@@ -57,6 +57,7 @@ Consequences nobody programmed:
 
 - Crowded leaves drain their tile and starve each other, which limits plant growth.
 - A thruster away from the centre of mass makes the body spin.
+- A mouth behind other cells gets nothing: the body pushes the food away first.
 
 ## Life cycle
 
@@ -74,6 +75,8 @@ Consequences nobody programmed:
 - Creatures move only through forces: thrusters, contacts and small random nudges.
 - The world behaves like a thick fluid, so movement and spinning die out without thrust.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
+- Food is solid too, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
+  creature feels it in return. Newborns need a spot free of food.
 - One step is 1/30 s.
 
 ## Shortcuts
@@ -82,6 +85,7 @@ Places where one simple rule stands in for something more complex in nature:
 
 - Light and nutrients are one thing: the light slider only sets how fast leaves work.
 - Eating is instant and has no losses.
+- Pieces of food do not collide with each other.
 - Old age is a fixed timer, not accumulated damage.
 - Offspring appear fully grown.
 - Thrusters cannot be switched off, and creatures sense nothing.

@@ -14,9 +14,12 @@
 
 const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     //                  name      mass  build  upkeep  color
-    [CELL_LEAF]     = {"Leaf",     1.0f, 4.0f, 0.06f,  70, 200,  90},
-    [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 235, 160,  60},
-    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.15f,  90, 190, 250},
+    [CELL_LEAF]     = {"Leaf",     1.0f, 4.0f, 0.06f,  70, 200,  90,
+        "Takes energy from the ground below it. Crowded leaves drain the same spot and all get less."},
+    [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 235, 160,  60,
+        "Eats food it touches. Useless if other cells are in the way."},
+    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.15f,  90, 190, 250,
+        "Always pushes the body, away from its dark nozzle. Off-centre, it makes the body spin."},
 };
 
 // --- Tuning: life ---------------------------------------------------------
@@ -26,7 +29,6 @@ static const float LEAF_RATE = 0.012f;       // share of the tile's energy a lea
 static const float ENERGY_PER_CELL = 10.0f;  // storage capacity
 static const float CHILD_ENERGY = 2.0f;      // starting energy per child cell
 static const float PARENT_RESERVE = 1.0f;    // parent keeps this much per cell
-static const float BITE_RANGE = 1.0f;
 static const float FOOD_HALF_LIFE = 120.0f;  // seconds
 static const float FOOD_MIN = 0.3f;          // smaller crumbs go straight to the ground
 #define SLOW_UPDATE_STEPS 15                 // interval of food decay and ground spreading
@@ -46,6 +48,9 @@ static const float JITTER = 3.0f;      // small random nudges, like Brownian mot
 static const float STIFFNESS = 120.0f; // contact spring
 static const float DAMPING = 3.0f;     // contact energy loss, stops bouncing
 static const float FRICTION = 1.5f;    // resists cells sliding along each other
+static const float FOOD_MASS = 0.25f;  // a cell has 1
+#define FOOD_REACH (0.5f + FOOD_RADIUS)  // a cell and food touch below this distance
+#define EATEN INT32_MIN                  // owner of food that is gone but not cleaned up yet
 
 // --- Random ---------------------------------------------------------------
 static uint64_t mix(uint64_t z) {
@@ -75,8 +80,28 @@ static int tile_at(const Sim *s, float x, float y) {
 static int ground_at(const Sim *s, float x, float y) {
     return mini((int)y / GROUND_TILE, s->ground_h - 1) * s->ground_w + mini((int)x / GROUND_TILE, s->ground_w - 1);
 }
-// Tile row/column of a coordinate that may be up to one tile below zero (gives -1)
-static int tile_floor(float v) { return (int)(v / TILE + 1.0f) - 1; }
+
+// A run of sorted items near a position. The shift is added to distances across an edge.
+typedef struct { int from, to; float shift_x, shift_y; } Range;
+
+// Finds all items within 1 TILE of a position: the 3 x 3 tiles around it. Returns the number of ranges.
+static int nearby(const Sim *s, float x, float y, Range out[9]) {
+    int w = s->grid_w, h = s->grid_h, n = 0;
+    int tx = mini((int)x / TILE, w - 1), ty = mini((int)y / TILE, h - 1);
+    for (int ny = ty - 1; ny <= ty + 1; ny++) {
+        float shift_y = ny < 0 ? -s->height : ny >= h ? s->height : 0;
+        const int *start = &s->tile_start[wrap_index(ny, h) * w];
+        if (tx > 0 && tx < w - 1) {  // three tiles in a row are contiguous in memory
+            out[n++] = (Range){start[tx - 1], start[tx + 2], 0, shift_y};
+            continue;
+        }
+        for (int nx = tx - 1; nx <= tx + 1; nx++) {
+            int t = wrap_index(nx, w);
+            out[n++] = (Range){start[t], start[t + 1], nx < 0 ? -s->width : nx >= w ? s->width : 0, shift_y};
+        }
+    }
+    return n;
+}
 
 // --- Genome ---------------------------------------------------------------
 static const int DX[4] = {1, 0, -1, 0};
@@ -230,9 +255,7 @@ static void food_drop(Sim *s, float x, float y, Energy energy) {
         s->ground[ground_at(s, x, y)] += energy;
         return;
     }
-    int t = tile_at(s, x, y);
-    s->food[s->food_count] = (Food){x, y, energy, s->food_head[t]};
-    s->food_head[t] = s->food_count++;
+    s->food[s->food_count++] = (Food){.x = x, .y = y, .energy = energy};
 }
 
 // Every cell turns into a piece of food; together they hold all of the creature's energy
@@ -255,15 +278,12 @@ static bool space_is_free(const Sim *s, const Body *b, const Genome *g) {
         body_cell_position(b, &g->cells[i], &x, &y);
         x = wrap_position(x, s->width);
         y = wrap_position(y, s->height);
-        int tx1 = tile_floor(x + 1), ty1 = tile_floor(y + 1);
-        for (int ty = tile_floor(y - 1); ty <= ty1; ty++)
-            for (int tx = tile_floor(x - 1); tx <= tx1; tx++) {
-                int t = wrap_index(ty, s->grid_h) * s->grid_w + wrap_index(tx, s->grid_w);
-                for (int j = s->tile_start[t]; j < s->tile_start[t + 1]; j++) {
-                    float dx = wrap_delta(s->sorted_x[j] - x, s->width);
-                    float dy = wrap_delta(s->sorted_y[j] - y, s->height);
-                    if (dx * dx + dy * dy < 1.0f) return false;
-                }
+        Range ranges[9];
+        int n = nearby(s, x, y, ranges);
+        for (int r = 0; r < n; r++)
+            for (int j = ranges[r].from; j < ranges[r].to; j++) {
+                float dx = s->sorted_x[j] - x + ranges[r].shift_x, dy = s->sorted_y[j] - y + ranges[r].shift_y;
+                if (dx * dx + dy * dy < 1.0f && s->sorted_owner[j] != EATEN) return false;
             }
     }
     return true;
@@ -293,20 +313,20 @@ static void give_birth(Sim *s, int i) {
 }
 
 // --- Spatial index ---------------------------------------------------------
-// Cells are sorted by tile, so that neighbours in the world are neighbours in memory.
-// Each chunk of creatures first hands its cells to stripes of tile rows, then each
+// Cells and food are sorted by tile, so that neighbours in the world are neighbours in memory.
+// Each chunk of creatures or food first hands its items to stripes of tile rows, then each
 // stripe is sorted on its own. Both passes run in parallel and keep a fixed order.
 
 static void count_chunk_cells(void *context, int begin, int end) {
     Sim *s = context;
     int n = 0;
     for (int i = begin; i < end; i++) n += s->bodies[i].cell_count;
-    s->chunk_first_cell[begin / CHUNK + 1] = n;
+    s->chunk_first_item[begin / CHUNK + 1] = n;
 }
 
 static void place_chunk_cells(void *context, int begin, int end) {
     Sim *s = context;
-    int n = s->chunk_first_cell[begin / CHUNK];
+    int n = s->chunk_first_item[begin / CHUNK];
     int *count = s->stripe_fill[begin / CHUNK];
     memset(count, 0, sizeof s->stripe_fill[0]);
     for (int i = begin; i < end; i++) {
@@ -319,22 +339,38 @@ static void place_chunk_cells(void *context, int begin, int end) {
             x = wrap_position(x, s->width);
             y = wrap_position(y, s->height);
             int ty = mini((int)y / TILE, s->grid_h - 1);
-            s->cell_x[n] = x;
-            s->cell_y[n] = y;
-            s->cell_tile[n] = ty * s->grid_w + mini((int)x / TILE, s->grid_w - 1);
-            s->cell_owner[n] = i;
+            s->item_x[n] = x;
+            s->item_y[n] = y;
+            s->item_tile[n] = ty * s->grid_w + mini((int)x / TILE, s->grid_w - 1);
+            s->item_owner[n] = i;
             count[ty / STRIPE_ROWS]++;
         }
     }
 }
 
+static void place_chunk_food(void *context, int begin, int end) {
+    Sim *s = context;
+    int chunk = (s->creature_count + CHUNK - 1) / CHUNK + begin / CHUNK;
+    int *count = s->stripe_fill[chunk];
+    memset(count, 0, sizeof s->stripe_fill[0]);
+    for (int i = begin; i < end; i++) {
+        const Food *f = &s->food[i];
+        int n = s->cell_count + i, t = tile_at(s, f->x, f->y);
+        s->item_x[n] = f->x;
+        s->item_y[n] = f->y;
+        s->item_tile[n] = t;
+        s->item_owner[n] = f->energy > 0 ? ~i : EATEN;
+        count[t / s->grid_w / STRIPE_ROWS]++;
+    }
+}
+
 static void hand_to_stripes(void *context, int begin, int end) {
     Sim *s = context;
-    int chunk = begin / CHUNK, tiles_per_stripe = STRIPE_ROWS * s->grid_w;
+    int chunk = begin, tiles_per_stripe = STRIPE_ROWS * s->grid_w;
     int *fill = s->stripe_fill[chunk];
     (void)end;
-    for (int n = s->chunk_first_cell[chunk]; n < s->chunk_first_cell[chunk + 1]; n++)
-        s->cells_by_stripe[fill[s->cell_tile[n] / tiles_per_stripe]++] = n;
+    for (int n = s->chunk_first_item[chunk]; n < s->chunk_first_item[chunk + 1]; n++)
+        s->items_by_stripe[fill[s->item_tile[n] / tiles_per_stripe]++] = n;
 }
 
 static void sort_stripe(void *context, int begin, int end) {
@@ -346,34 +382,39 @@ static void sort_stripe(void *context, int begin, int end) {
     int *start = s->tile_start;
 
     memset(start + first, 0, sizeof(int) * (last - first));
-    for (int k = from; k < to; k++) start[s->cell_tile[s->cells_by_stripe[k]]]++;
+    for (int k = from; k < to; k++) start[s->item_tile[s->items_by_stripe[k]]]++;
     for (int t = first, at = from; t < last; t++) {
         int count = start[t];
         start[t] = at;
         at += count;
     }
     for (int k = from; k < to; k++) {
-        int n = s->cells_by_stripe[k];
-        int at = start[s->cell_tile[n]]++;
-        s->sorted_x[at] = s->cell_x[n];
-        s->sorted_y[at] = s->cell_y[n];
-        s->sorted_owner[at] = s->cell_owner[n];
+        int n = s->items_by_stripe[k];
+        int at = start[s->item_tile[n]]++;
+        s->sorted_x[at] = s->item_x[n];
+        s->sorted_y[at] = s->item_y[n];
+        s->sorted_owner[at] = s->item_owner[n];
     }
     // Filling moved every start to the start of the next tile: shift back by one
     memmove(start + first + 1, start + first, sizeof(int) * (last - first - 1));
     start[first] = from;
 }
 
-static void index_cells(Sim *s) {
-    int chunks = (s->creature_count + CHUNK - 1) / CHUNK;
+static void index_items(Sim *s) {
+    int creature_chunks = (s->creature_count + CHUNK - 1) / CHUNK;
+    int chunks = creature_chunks + (s->food_count + CHUNK - 1) / CHUNK;
     int stripes = (s->grid_h + STRIPE_ROWS - 1) / STRIPE_ROWS;
+    int *first = s->chunk_first_item;
 
     jobs_run(s->jobs, s->creature_count, CHUNK, count_chunk_cells, s);
-    s->chunk_first_cell[0] = 0;
-    for (int c = 0; c < chunks; c++) s->chunk_first_cell[c + 1] += s->chunk_first_cell[c];
-    s->cell_count = s->chunk_first_cell[chunks];
+    first[0] = 0;
+    for (int c = 0; c < creature_chunks; c++) first[c + 1] += first[c];
+    s->cell_count = first[creature_chunks];
+    s->item_count = s->cell_count + s->food_count;
+    for (int c = creature_chunks; c < chunks; c++) first[c + 1] = mini(first[c] + CHUNK, s->item_count);
 
     jobs_run(s->jobs, s->creature_count, CHUNK, place_chunk_cells, s);
+    jobs_run(s->jobs, s->food_count, CHUNK, place_chunk_food, s);
     int at = 0;
     for (int r = 0; r < stripes; r++) {
         s->stripe_start[r] = at;
@@ -386,7 +427,7 @@ static void index_cells(Sim *s) {
     s->stripe_start[stripes] = at;
     s->tile_start[s->grid_w * s->grid_h] = at;
 
-    jobs_run(s->jobs, s->creature_count, CHUNK, hand_to_stripes, s);
+    jobs_run(s->jobs, chunks, 1, hand_to_stripes, s);
     jobs_run(s->jobs, stripes, 1, sort_stripe, s);
 }
 
@@ -434,72 +475,118 @@ static void apply_force(Body *b, float rx, float ry, float fx, float fy) {
     b->torque += rx * fy - ry * fx;
 }
 
-// Cells touch as discs of diameter 1: spring, damping and friction at the contact.
-// Applies only the force on a. The other creature computes the opposite force for
-// itself, so threads never write to the same creature.
-static void contact(const Sim *s, Body *a, const Body *b, float ax, float ay, float dx, float dy, float d2) {
+// Things touch as discs: spring, damping and friction at the contact. Computes the force on
+// the first disc; (dx, dy) and (rvx, rvy) are the position and velocity of the second one
+// relative to it. The other side computes the exact opposite for itself, so threads never
+// write to the same creature or food.
+static void contact_force(float dx, float dy, float d2, float reach, float rvx, float rvy, float *fx, float *fy) {
     float d = sqrtf(d2), nx = dx / d, ny = dy / d;
-    float px = ax + dx * 0.5f, py = ay + dy * 0.5f;
-    float arx = wrap_delta(px - a->x, s->width), ary = wrap_delta(py - a->y, s->height);
-    float brx = wrap_delta(px - b->x, s->width), bry = wrap_delta(py - b->y, s->height);
-    float rvx = (b->vx - b->spin * bry) - (a->vx - a->spin * ary);
-    float rvy = (b->vy + b->spin * brx) - (a->vy + a->spin * arx);
     float vn = rvx * nx + rvy * ny;
     float vt = -rvx * ny + rvy * nx;
-    float fn = fmaxf(0.0f, STIFFNESS * (1.0f - d) - DAMPING * vn);  // contacts never pull
+    float fn = fmaxf(0.0f, STIFFNESS * (reach - d) - DAMPING * vn);  // contacts never pull
     float ft = -FRICTION * vt;
-    apply_force(a, arx, ary, ny * ft - nx * fn, -ny * fn - nx * ft);
+    *fx = ny * ft - nx * fn;
+    *fy = -ny * fn - nx * ft;
 }
 
-// Tests a cell at (x, y) against the sorted cells [from, to). Across an edge of the world the
-// distance is corrected by the shift. Adding it to the difference, not to a position, rounds the
-// same way seen from both cells, so they always agree whether they touch.
-static void touch_range(const Sim *s, int owner, float x, float y, float shift_x, float shift_y, int from, int to) {
-    for (int j = from; j < to; j++) {
-        float dx = s->sorted_x[j] - x + shift_x, dy = s->sorted_y[j] - y + shift_y;
-        float d2 = dx * dx + dy * dy;
-        if (d2 >= 1.0f || s->sorted_owner[j] == owner || d2 < 1e-8f) continue;
-        contact(s, &s->bodies[owner], &s->bodies[s->sorted_owner[j]], x, y, dx, dy, d2);
+// Closest mouth wins the food, see eat_claimed_food
+static void claim_food(Sim *s, int food, int creature, float d2) {
+    atomic_min_u64(&s->food_claim[food], (uint64_t)(d2 * 1e6f) << 32 | (uint32_t)creature);
+    s->bodies[creature].reaches_food = true;
+}
+
+// A cell of a creature at (x, y) meets another item, which is less than 1 away
+static void touch_item(Sim *s, int creature, float x, float y, bool bites, int other, float dx, float dy, float d2) {
+    if (other == EATEN || d2 < 1e-8f) return;
+    Body *a = &s->bodies[creature];
+    float fx, fy;
+    if (other >= 0) {
+        const Body *b = &s->bodies[other];
+        float px = x + dx * 0.5f, py = y + dy * 0.5f;
+        float arx = wrap_delta(px - a->x, s->width), ary = wrap_delta(py - a->y, s->height);
+        float brx = wrap_delta(px - b->x, s->width), bry = wrap_delta(py - b->y, s->height);
+        contact_force(dx, dy, d2, 1.0f, (b->vx - b->spin * bry) - (a->vx - a->spin * ary),
+                      (b->vy + b->spin * brx) - (a->vy + a->spin * arx), &fx, &fy);
+        apply_force(a, arx, ary, fx, fy);
+        return;
     }
+    if (d2 >= FOOD_REACH * FOOD_REACH) return;
+    const Food *f = &s->food[~other];
+    float to_contact = 0.5f / FOOD_REACH;
+    float rx = wrap_delta(x + dx * to_contact - a->x, s->width), ry = wrap_delta(y + dy * to_contact - a->y, s->height);
+    contact_force(dx, dy, d2, FOOD_REACH, f->vx - (a->vx - a->spin * ry), f->vy - (a->vy + a->spin * rx), &fx, &fy);
+    apply_force(a, rx, ry, fx, fy);
+    if (bites) claim_food(s, ~other, creature, d2);
 }
 
-// The same for three neighbouring tiles of one row, testing four cells at once. Hits past the
-// end must be dropped: when tiles are empty, those cells can be real neighbours from the next
-// row and would count twice.
-static void touch_row(const Sim *s, int owner, float x, float y, float shift_y, int from, int to) {
+// Finds everything a cell touches, testing four items at once where possible
+static void touch_neighbours(Sim *s, int creature, float x, float y, bool bites) {
+    Range ranges[9];
+    int n = nearby(s, x, y, ranges);
+    for (int r = 0; r < n; r++) {
+        Range range = ranges[r];
 #ifdef USE_SSE2
-    __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), shift4 = _mm_set1_ps(shift_y), one = _mm_set1_ps(1.0f);
-    __m128i owner4 = _mm_set1_epi32(owner);
-    for (int j = from; j < to; j += 4) {
-        __m128 dx = _mm_sub_ps(_mm_loadu_ps(&s->sorted_x[j]), x4);
-        __m128 dy = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_y[j]), y4), shift4);
-        __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), one);
-        __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), owner4);
-        int hits = _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(own), near4));
-        if (to - j < 4) hits &= (1 << (to - j)) - 1;
-        for (int k = 0; hits; k++, hits >>= 1)
-            if (hits & 1) touch_range(s, owner, x, y, 0, shift_y, j + k, j + k + 1);
-    }
+        __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), one = _mm_set1_ps(1.0f);
+        __m128 shift_x4 = _mm_set1_ps(range.shift_x), shift_y4 = _mm_set1_ps(range.shift_y);
+        __m128i creature4 = _mm_set1_epi32(creature);
+        for (int j = range.from; j < range.to; j += 4) {
+            __m128 dx = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_x[j]), x4), shift_x4);
+            __m128 dy = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_y[j]), y4), shift_y4);
+            __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), one);
+            __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), creature4);
+            int hits = _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(own), near4));
+            // Items past the end can be real neighbours from the next row and would count twice
+            if (range.to - j < 4) hits &= (1 << (range.to - j)) - 1;
+            for (int k = j; hits; k++, hits >>= 1) {
+                if (!(hits & 1)) continue;
+                float hx = s->sorted_x[k] - x + range.shift_x, hy = s->sorted_y[k] - y + range.shift_y;
+                touch_item(s, creature, x, y, bites, s->sorted_owner[k], hx, hy, hx * hx + hy * hy);
+            }
+        }
 #else
-    touch_range(s, owner, x, y, 0, shift_y, from, to);
+        for (int j = range.from; j < range.to; j++) {
+            float dx = s->sorted_x[j] - x + range.shift_x, dy = s->sorted_y[j] - y + range.shift_y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < 1.0f && s->sorted_owner[j] != creature)
+                touch_item(s, creature, x, y, bites, s->sorted_owner[j], dx, dy, d2);
+        }
 #endif
+    }
 }
 
-static void touch_neighbours(const Sim *s, int owner, float x, float y) {
-    int w = s->grid_w, h = s->grid_h;
-    int tx = mini((int)x / TILE, w - 1), ty = mini((int)y / TILE, h - 1);
-    for (int ny = ty - 1; ny <= ty + 1; ny++) {
-        float shift_y = ny < 0 ? -s->height : ny >= h ? s->height : 0;
-        const int *start = &s->tile_start[wrap_index(ny, h) * w];
-        if (tx > 0 && tx < w - 1) {  // three tiles in a row are contiguous in memory
-            touch_row(s, owner, x, y, shift_y, start[tx - 1], start[tx + 2]);
-            continue;
+// Force of all touching cells on a piece of food. Pieces of food do not touch each other.
+static void push_food(const Sim *s, const Food *f, float *fx, float *fy) {
+    Range ranges[9];
+    int n = nearby(s, f->x, f->y, ranges);
+    *fx = *fy = 0;
+    for (int r = 0; r < n; r++)
+        for (int j = ranges[r].from; j < ranges[r].to; j++) {
+            float dx = s->sorted_x[j] - f->x + ranges[r].shift_x, dy = s->sorted_y[j] - f->y + ranges[r].shift_y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= FOOD_REACH * FOOD_REACH || s->sorted_owner[j] < 0 || d2 < 1e-8f) continue;
+            const Body *b = &s->bodies[s->sorted_owner[j]];
+            float to_contact = 0.5f / FOOD_REACH;
+            float rx = wrap_delta(s->sorted_x[j] - dx * to_contact - b->x, s->width);
+            float ry = wrap_delta(s->sorted_y[j] - dy * to_contact - b->y, s->height);
+            float x, y;
+            contact_force(dx, dy, d2, FOOD_REACH, (b->vx - b->spin * ry) - f->vx, (b->vy + b->spin * rx) - f->vy, &x, &y);
+            *fx += x;
+            *fy += y;
         }
-        for (int nx = tx - 1; nx <= tx + 1; nx++) {
-            float shift_x = nx < 0 ? -s->width : nx >= w ? s->width : 0;
-            int t = wrap_index(nx, w);
-            touch_range(s, owner, x, y, shift_x, shift_y, start[t], start[t + 1]);
-        }
+}
+
+// Runs when creatures are done looking at food, but before they move themselves
+static void move_food_chunk(void *context, int begin, int end) {
+    Sim *s = context;
+    for (int i = begin; i < end; i++) {
+        Food *f = &s->food[i];
+        if (f->energy == 0) continue;
+        float fx, fy;
+        push_food(s, f, &fx, &fy);
+        f->vx = (f->vx + fx / FOOD_MASS * SIM_DT) * (1.0f - DRAG * SIM_DT);
+        f->vy = (f->vy + fy / FOOD_MASS * SIM_DT) * (1.0f - DRAG * SIM_DT);
+        f->x = wrap_position(f->x + f->vx * SIM_DT, s->width);
+        f->y = wrap_position(f->y + f->vy * SIM_DT, s->height);
     }
 }
 
@@ -521,41 +608,22 @@ static void integrate(const Sim *s, Body *b) {
 }
 
 // --- Cell behaviour -------------------------------------------------------
-// Several mouths may reach the same food. All of them claim it first, then the closest
-// one eats it. Returns whether any food is in reach.
-static bool claim_food(Sim *s, int creature, float x, float y) {
-    bool found = false;
-    int tx1 = tile_floor(x + BITE_RANGE), ty1 = tile_floor(y + BITE_RANGE);
-    for (int ty = tile_floor(y - BITE_RANGE); ty <= ty1; ty++)
-        for (int tx = tile_floor(x - BITE_RANGE); tx <= tx1; tx++) {
-            int t = wrap_index(ty, s->grid_h) * s->grid_w + wrap_index(tx, s->grid_w);
-            for (int j = s->food_head[t]; j >= 0; j = s->food[j].next) {
-                const Food *f = &s->food[j];
-                float dx = wrap_delta(f->x - x, s->width), dy = wrap_delta(f->y - y, s->height);
-                float d2 = dx * dx + dy * dy;
-                if (d2 > BITE_RANGE * BITE_RANGE || f->energy == 0) continue;
-                atomic_min_u64(&s->food_claim[j], (uint64_t)(d2 * 1e6f) << 32 | (uint32_t)creature);
-                found = true;
-            }
-        }
-    return found;
-}
-
+// Several mouths may touch the same food. All of them claim it first, then the closest one
+// eats it. Uses the grid, which still has the positions from the start of the step.
 static void eat_claimed_food(Sim *s, int creature, float x, float y) {
     Body *b = &s->bodies[creature];
-    int tx1 = tile_floor(x + BITE_RANGE), ty1 = tile_floor(y + BITE_RANGE);
-    for (int ty = tile_floor(y - BITE_RANGE); ty <= ty1; ty++)
-        for (int tx = tile_floor(x - BITE_RANGE); tx <= tx1; tx++) {
-            int t = wrap_index(ty, s->grid_h) * s->grid_w + wrap_index(tx, s->grid_w);
-            for (int j = s->food_head[t]; j >= 0; j = s->food[j].next) {
-                uint64_t claim = s->food_claim[j];
-                if (claim == NO_CLAIM || (uint32_t)claim != (uint32_t)creature) continue;
-                Food *f = &s->food[j];
-                Energy bite = mini(b->max_energy - b->energy, f->energy);
-                f->energy -= bite;
-                b->energy += bite;
-                s->food_claim[j] = NO_CLAIM;
-            }
+    Range ranges[9];
+    int n = nearby(s, x, y, ranges);
+    for (int r = 0; r < n; r++)
+        for (int j = ranges[r].from; j < ranges[r].to; j++) {
+            if (s->sorted_owner[j] >= 0 || s->sorted_owner[j] == EATEN) continue;
+            int i = ~s->sorted_owner[j];
+            uint64_t claim = s->food_claim[i];
+            if (claim == NO_CLAIM || (uint32_t)claim != (uint32_t)creature) continue;
+            Energy bite = mini(b->max_energy - b->energy, s->food[i].energy);
+            s->food[i].energy -= bite;
+            b->energy += bite;
+            s->food_claim[i] = NO_CLAIM;
         }
 }
 
@@ -563,7 +631,7 @@ static void change_ground(Sim *s, float x, float y, Energy change) {
     atomic_add_i32(&s->ground_change[ground_at(s, x, y)], change);
 }
 
-// First half of a step: reads other creatures, changes only its own
+// First half of a step: reads other creatures and food, changes only its own creature
 static void act_chunk(void *context, int begin, int end) {
     Sim *s = context;
     float leaf_share = LEAF_RATE * s->params.light * SIM_DT;
@@ -581,8 +649,8 @@ static void act_chunk(void *context, int begin, int end) {
         bool hungry = b->energy < b->max_energy;
         b->reaches_food = false;
         for (int k = 0; k < b->cell_count; k++) {
-            float x = s->cell_x[b->first_cell + k], y = s->cell_y[b->first_cell + k];
-            touch_neighbours(s, i, x, y);
+            float x = s->item_x[b->first_cell + k], y = s->item_y[b->first_cell + k];
+            touch_neighbours(s, i, x, y, hungry && genes[k].type == CELL_MOUTH);
             switch (genes[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the ground as it was at the start of the step
@@ -592,9 +660,7 @@ static void act_chunk(void *context, int begin, int end) {
                     change_ground(s, x, y, -taken);
                     break;
                 }
-                case CELL_MOUTH:
-                    if (hungry && claim_food(s, i, x, y)) b->reaches_food = true;
-                    break;
+                case CELL_MOUTH: break;  // eats what it touches, see touch_item
                 case CELL_THRUSTER: {
                     float dx = (float)DX[genes[k].dir], dy = (float)DY[genes[k].dir];
                     apply_force(b, wrap_delta(x - b->x, s->width), wrap_delta(y - b->y, s->height),
@@ -615,7 +681,7 @@ static void finish_chunk(void *context, int begin, int end) {
             const Gene *genes = s->genomes[i].cells;
             for (int k = 0; k < b->cell_count; k++)
                 if (genes[k].type == CELL_MOUTH)
-                    eat_claimed_food(s, i, s->cell_x[b->first_cell + k], s->cell_y[b->first_cell + k]);
+                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k]);
         }
         b->age += SIM_DT;
         if (b->energy <= 0 || b->age > b->max_age) {
@@ -638,11 +704,10 @@ static void apply_ground_change(void *context, int begin, int end) {
     }
 }
 
-// Food does not move, so it only needs occasional decay, cleanup and re-indexing
+// Occasional decay and cleanup
 static void update_food(Sim *s) {
     float keep = powf(0.5f, SLOW_UPDATE_STEPS * SIM_DT / FOOD_HALF_LIFE);
     int kept = 0;
-    memset(s->food_head, -1, sizeof(int) * s->grid_w * s->grid_h);
     for (int i = 0; i < s->food_count; i++) {
         Food f = s->food[i];
         Energy left = (Energy)((float)f.energy * keep);
@@ -650,9 +715,6 @@ static void update_food(Sim *s) {
         s->ground[ground_at(s, f.x, f.y)] += f.energy - left;  // rotting feeds the ground
         if (left == 0) continue;
         f.energy = left;
-        int t = tile_at(s, f.x, f.y);
-        f.next = s->food_head[t];
-        s->food_head[t] = kept;
         s->food[kept++] = f;
     }
     s->food_count = kept;
@@ -684,8 +746,9 @@ void sim_step(Sim *s) {
     if (s->step % REORDER_STEPS == 0) reorder_creatures(s);
 
     int count = s->creature_count;  // newborns join from the next step
-    index_cells(s);
+    index_items(s);
     jobs_run(s->jobs, count, CHUNK / 4, act_chunk, s);
+    jobs_run(s->jobs, s->food_count, CHUNK, move_food_chunk, s);
     jobs_run(s->jobs, count, CHUNK / 4, finish_chunk, s);
     jobs_run(s->jobs, s->ground_w * s->ground_h, 8192, apply_ground_change, s);
 
@@ -749,7 +812,6 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->next_id = 0;
     s->births = s->deaths = 0;
     s->creature_count = s->cell_count = s->food_count = 0;
-    memset(s->food_head, -1, sizeof s->food_head);
     for (int i = 0; i < s->ground_w * s->ground_h; i++) s->ground[i] = ENERGY(GROUND_START);
     sim_spawn_random(s, creature_count);
 }
@@ -784,6 +846,11 @@ void sim_destroy(Sim *s) {
     free(s->spare_genomes);
     free(s->spare_eggs);
     free(s);
+}
+
+float sim_leaf_income(const Sim *s, float x, float y) {
+    Energy ground = s->ground[ground_at(s, wrap_position(x, s->width), wrap_position(y, s->height))];
+    return energy_value(ground) * LEAF_RATE * s->params.light;
 }
 
 int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }

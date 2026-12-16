@@ -37,6 +37,8 @@ typedef struct {
     bool edit_fresh;  // the first key replaces the old number
 
     uint32_t selected_id;
+    int selected_part;    // index into the genome of the selected creature
+    Rectangle inspector;  // area it covers, empty when closed
     SimStats stats;  // refreshed a few times per second, not every frame
     double next_stats;
     int history[HISTORY];
@@ -107,6 +109,7 @@ static void pick_creature(App *app, Vector2 p) {
             if (d < best) {
                 best = d;
                 app->selected_id = b->id;
+                app->selected_part = k;
             }
         }
     }
@@ -119,6 +122,11 @@ static void open_setup(App *app) {
     app->setup_open = true;
 }
 
+static bool mouse_over_ui(const App *app) {
+    Vector2 mouse = GetMousePosition();
+    return mouse.x < PANEL_W || CheckCollisionPointRec(mouse, app->inspector);
+}
+
 static void handle_input(App *app) {
     if (IsWindowResized()) fit_camera(app);
     if (app->setup_open) return;
@@ -129,7 +137,7 @@ static void handle_input(App *app) {
     }
 
     Vector2 mouse = GetMousePosition();
-    if (mouse.x < PANEL_W) return;
+    if (mouse_over_ui(app)) return;
 
     float wheel = GetMouseWheelMove();
     if (wheel != 0) {
@@ -195,12 +203,13 @@ static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2
 
     rlSetTexture(rlGetTextureIdDefault());  // plain colours, not the ground texture
     rlBegin(RL_QUADS);
-    rlColor4ub(140, 112, 92, 255);
     for (int i = 0; i < s->food_count; i++) {
         const Food *f = &s->food[i];
         float x = f->x + ox, y = f->y + oy;
         if (f->energy <= 0 || x < lo.x || y < lo.y || x > hi.x || y > hi.y) continue;
-        quad(x, y, 0.12f + 0.04f * fminf(energy_value(f->energy), 5.0f), 0);
+        float rich = 0.5f + 0.1f * fminf(energy_value(f->energy), 5.0f);  // rotten food is darker
+        rlColor4ub((unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255);
+        quad(x, y, FOOD_RADIUS * 0.9f, 0);
     }
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
@@ -232,6 +241,9 @@ static void draw_objects(const App *app, float ox, float oy, Vector2 lo, Vector2
         const Body *b = &s->bodies[sel];
         float w = fmaxf(0.25f, 2.0f / app->camera.zoom);
         DrawRing((Vector2){b->x + ox, b->y + oy}, b->radius + 0.5f, b->radius + 0.5f + w, 0, 360, 48, RAYWHITE);
+        float x, y;
+        body_cell_position(b, &s->genomes[sel].cells[app->selected_part], &x, &y);
+        DrawRectanglePro((Rectangle){x + ox, y + oy, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
     }
 }
 
@@ -383,20 +395,143 @@ static void draw_panel(App *app) {
     draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 80});
     y += 94;
 
-    int sel = find_selected(app);
-    if (sel >= 0) {
-        const Body *b = &s->bodies[sel];
-        text_row(&y, "Selected", TextFormat("#%u", b->id));
-        text_row(&y, "Generation", TextFormat("%d", b->generation));
-        text_row(&y, "Cells", TextFormat("%d", b->cell_count));
-        text_row(&y, "Energy", TextFormat("%.1f / %.1f", energy_value(b->energy), energy_value(b->max_energy)));
-        text_row(&y, "Reproduces at", TextFormat("%.1f", energy_value(b->birth_energy)));
-        text_row(&y, "Age", TextFormat("%.0f / %.0f s", b->age, b->max_age));
-    } else {
-        DrawText("Click a creature to inspect it", 16, (int)y, 10, DIM_TEXT);
-    }
+    DrawText("Click a creature to inspect it", 16, (int)y, 10, DIM_TEXT);
     DrawText("Wheel zoom, right-drag pan, F fit", 16, GetScreenHeight() - 36, 10, DIM_TEXT);
     DrawText("Space pause, R restart", 16, GetScreenHeight() - 20, 10, DIM_TEXT);
+}
+
+// --- Inspector ------------------------------------------------------------
+#define INSPECTOR_W 290
+
+// Draws text broken into lines that fit the width; returns the height used
+static float wrapped_text(const char *text, float x, float y, int width, Color color) {
+    char line[128] = "";
+    float top = y;
+    while (*text) {
+        int word = (int)strcspn(text, " ");
+        const char *longer = TextFormat(line[0] ? "%s %.*s" : "%s%.*s", line, word, text);
+        if (line[0] && MeasureText(longer, 10) > width) {
+            DrawText(line, (int)x, (int)y, 10, color);
+            y += 14;
+            longer = TextFormat("%.*s", word, text);
+        }
+        TextCopy(line, longer);
+        text += word;
+        if (*text == ' ') text++;
+    }
+    DrawText(line, (int)x, (int)y, 10, color);
+    return y + 14 - top;
+}
+
+static void info_row(float x, float *y, const char *label, const char *value) {
+    DrawText(label, (int)x, (int)*y, 10, DIM_TEXT);
+    DrawText(value, (int)x + 110, (int)*y, 10, RAYWHITE);
+    *y += 16;
+}
+
+static int open_sides(const Genome *g, int part) {
+    int open = 4;
+    for (int i = 0; i < g->count; i++)
+        if (abs(g->cells[i].x - g->cells[part].x) + abs(g->cells[i].y - g->cells[part].y) == 1) open--;
+    return open;
+}
+
+// The whole body, not rotated. Clicking a part selects it.
+static void draw_body(App *app, const Genome *g, Rectangle area) {
+    int x0 = g->cells[0].x, x1 = x0, y0 = g->cells[0].y, y1 = y0;
+    for (int i = 1; i < g->count; i++) {
+        if (g->cells[i].x < x0) x0 = g->cells[i].x;
+        if (g->cells[i].x > x1) x1 = g->cells[i].x;
+        if (g->cells[i].y < y0) y0 = g->cells[i].y;
+        if (g->cells[i].y > y1) y1 = g->cells[i].y;
+    }
+    int w = x1 - x0 + 1, h = y1 - y0 + 1;
+    float size = floorf(fminf(40, fminf((area.width - 16) / w, (area.height - 16) / h)));
+    float left = floorf(area.x + (area.width - w * size) / 2), top = floorf(area.y + (area.height - h * size) / 2);
+
+    DrawRectangleRec(area, (Color){16, 22, 30, 255});
+    for (int i = 0; i < g->count; i++) {
+        Rectangle r = {left + (g->cells[i].x - x0) * size, top + (g->cells[i].y - y0) * size, size - 1, size - 1};
+        bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), r);
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) app->selected_part = i;
+        DrawRectangleRec(r, cell_color(g->cells[i].type));
+        if (g->cells[i].type == CELL_THRUSTER)
+            DrawRectanglePro((Rectangle){r.x + r.width / 2, r.y + r.height / 2, size * 0.4f, size * 0.4f},
+                             (Vector2){size * 0.5f, size * 0.2f}, g->cells[i].dir * 90.0f, (Color){15, 40, 70, 255});
+        if (i == app->selected_part) DrawRectangleLinesEx(r, 3, RAYWHITE);
+        else if (hover) DrawRectangleLinesEx(r, 1, RAYWHITE);
+    }
+}
+
+static void draw_part_details(const App *app, int creature, float x, float *y) {
+    static const char *DIRECTIONS[4] = {"right", "down", "left", "up"};
+    const Sim *s = app->sim;
+    const Genome *g = &s->genomes[creature];
+    const Gene *part = &g->cells[app->selected_part];
+    const CellDef *def = &CELL_DEFS[part->type];
+
+    DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
+    *y += 18;
+    info_row(x, y, "Costs", TextFormat("%.2f energy/s", def->upkeep * s->params.upkeep));
+    if (part->type == CELL_LEAF) {
+        float px, py;
+        body_cell_position(&s->bodies[creature], part, &px, &py);
+        info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
+    } else if (part->type == CELL_MOUTH) {
+        info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
+    } else if (part->type == CELL_THRUSTER) {
+        info_row(x, y, "Pushes", TextFormat("%s, as drawn above", DIRECTIONS[part->dir]));
+    }
+}
+
+static void draw_inspector(App *app) {
+    const Sim *s = app->sim;
+    int sel = find_selected(app);
+    if (sel < 0) {
+        app->inspector = (Rectangle){0};
+        return;
+    }
+    const Body *b = &s->bodies[sel];
+    const Genome *g = &s->genomes[sel];
+    // The height depends on the content, so the background uses the one from the last frame
+    Rectangle box = {(float)(GetScreenWidth() - INSPECTOR_W - 12), 12, INSPECTOR_W, app->inspector.height};
+    float x = box.x + 16, y = box.y + 14;
+    int width = INSPECTOR_W - 32;
+    DrawRectangleRec(box, (Color){26, 31, 40, 245});
+    DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
+
+    DrawText(TextFormat("Creature #%u", b->id), (int)x, (int)y, 20, RAYWHITE);
+    bool close = GuiButton((Rectangle){box.x + box.width - 38, y - 2, 24, 22}, "x");
+    y += 32;
+    info_row(x, &y, "Generation", TextFormat("%d", b->generation));
+    info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
+    info_row(x, &y, "Reproduces at", TextFormat("%.1f", energy_value(b->birth_energy)));
+    info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", b->upkeep * s->params.upkeep));
+    info_row(x, &y, "Age", TextFormat("%.0f of %.0f s", b->age, b->max_age));
+    y += 6;
+
+    draw_body(app, g, (Rectangle){x, y, (float)width, 170});
+    y += 182;
+    draw_part_details(app, sel, x, &y);
+    y += 8;
+
+    DrawLine((int)x, (int)y, (int)x + width, (int)y, (Color){60, 70, 86, 255});
+    y += 12;
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) {
+        int count = 0;
+        for (int k = 0; k < g->count; k++) count += g->cells[k].type == t;
+        if (count == 0) continue;
+        DrawRectangle((int)x, (int)y, 10, 10, cell_color(t));
+        DrawText(TextFormat("%s x %d", CELL_DEFS[t].name, count), (int)x + 18, (int)y, 10, RAYWHITE);
+        y += 16;
+        y += wrapped_text(CELL_DEFS[t].description, x + 18, y, width - 18, DIM_TEXT) + 8;
+    }
+    box.height = y - box.y + 6;
+    app->inspector = box;
+    if (close || (!app->editing && !app->setup_open && IsKeyPressed(KEY_ESCAPE))) {
+        app->selected_id = 0;
+        app->inspector = (Rectangle){0};
+    }
 }
 
 static void draw_setup(App *app) {
@@ -468,6 +603,7 @@ int main(int argc, char **argv) {
         draw_world(&app);
         if (app.setup_open) GuiLock();
         draw_panel(&app);
+        draw_inspector(&app);
         GuiUnlock();
         if (app.setup_open) draw_setup(&app);
         EndDrawing();

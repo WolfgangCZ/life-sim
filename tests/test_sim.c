@@ -11,20 +11,44 @@ static void check(bool ok, const char *what, int width, int height) {
     printf("%s  %4d x %-4d  %s\n", ok ? "ok  " : "FAIL", width, height, what);
 }
 
-// Force on creature i from testing every cell in the world, without the grid
-static Body touch_everything(const Sim *s, int i) {
-    Body a = s->bodies[i];
-    a.fx = a.fy = a.torque = 0;
-    for (int k = a.first_cell; k < a.first_cell + a.cell_count; k++)
-        for (int j = 0; j < s->cell_count; j++) {
-            if (s->cell_owner[j] == i) continue;
-            float dx = wrap_delta(s->cell_x[j] - s->cell_x[k], s->width);
-            float dy = wrap_delta(s->cell_y[j] - s->cell_y[k], s->height);
+// Force on creature i from testing every item in the world, without the grid
+static Body touch_everything(Sim *s, int i) {
+    Body saved = s->bodies[i];
+    Body *a = &s->bodies[i];
+    a->fx = a->fy = a->torque = 0;
+    for (int k = a->first_cell; k < a->first_cell + a->cell_count; k++)
+        for (int j = 0; j < s->item_count; j++) {
+            if (s->item_owner[j] == i) continue;
+            float dx = wrap_delta(s->item_x[j] - s->item_x[k], s->width);
+            float dy = wrap_delta(s->item_y[j] - s->item_y[k], s->height);
             float d2 = dx * dx + dy * dy;
-            if (d2 < 1.0f && d2 >= 1e-8f)
-                contact(s, &a, &s->bodies[s->cell_owner[j]], s->cell_x[k], s->cell_y[k], dx, dy, d2);
+            if (d2 < 1.0f) touch_item(s, i, s->item_x[k], s->item_y[k], false, s->item_owner[j], dx, dy, d2);
         }
-    return a;
+    Body result = *a;
+    *a = saved;
+    return result;
+}
+
+// Food pushed against a body must only be eaten if a mouth is on that side
+static void test_mouth_side(int mouth_first) {
+    Sim *s = sim_create(1, 1);
+    Genome g = {.count = 2, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_LEAF, 0}}};
+    g.cells[mouth_first ? 0 : 1].type = CELL_MOUTH;
+    Body b = body_make(&s->rng, &g, 100, 100, ENERGY(10), 0);
+    b.angle = b.si = 0;
+    b.co = 1;
+    creature_add(s, &b, &g);
+    s->bodies[0].birth_energy = s->bodies[0].max_energy = ENERGY(1000);
+    food_drop(s, 98, 100, ENERGY(5));  // left of the first cell
+    for (int i = 0; i < 60; i++) {
+        s->bodies[0].vx = -4;  // drive into it
+        s->bodies[0].vy = s->bodies[0].spin = 0;
+        sim_step(s);
+    }
+    bool eaten = s->food_count == 0 || s->food[0].energy == 0;
+    check(eaten == (mouth_first != 0), mouth_first ? "mouth in front eats" : "mouth behind does not eat", 640, 400);
+    check(eaten || s->food[0].x < 97, eaten ? "food is gone" : "food is pushed ahead", 640, 400);
+    sim_destroy(s);
 }
 
 static void test_world(int width, int height, int steps) {
@@ -48,20 +72,27 @@ static void test_world(int width, int height, int steps) {
     double expected = (double)GROUND_START * s->ground_w * s->ground_h;
     check(st.energy_living + st.energy_food + st.energy_ground == expected, "energy total unchanged", width, height);
 
-    index_cells(s);
+    index_items(s);
     float worst = 0;
     double net_x = 0, net_y = 0;
     for (int i = 0; i < s->creature_count; i++) {
         Body *b = &s->bodies[i];
         b->fx = b->fy = b->torque = 0;
         for (int k = b->first_cell; k < b->first_cell + b->cell_count; k++)
-            touch_neighbours(s, i, s->cell_x[k], s->cell_y[k]);
+            touch_neighbours(s, i, s->item_x[k], s->item_y[k], false);
         Body expected_body = touch_everything(s, i);
         worst = fmaxf(worst, fabsf(b->fx - expected_body.fx));
         worst = fmaxf(worst, fabsf(b->fy - expected_body.fy));
         worst = fmaxf(worst, fabsf(b->torque - expected_body.torque));
         net_x += b->fx;
         net_y += b->fy;
+    }
+    for (int i = 0; i < s->food_count; i++) {
+        float fx, fy;
+        if (s->food[i].energy == 0) continue;
+        push_food(s, &s->food[i], &fx, &fy);
+        net_x += fx;
+        net_y += fy;
     }
     check(worst < 0.01f, "grid collisions match testing every pair", width, height);
     check(fabs(net_x) < 0.01 && fabs(net_y) < 0.01, "contact forces cancel out", width, height);
@@ -70,6 +101,8 @@ static void test_world(int width, int height, int steps) {
 }
 
 int main(void) {
+    test_mouth_side(1);
+    test_mouth_side(0);
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory
     test_world(64, 64, 3000);
     test_world(68, 1200, 600);

@@ -31,5 +31,5 @@ Then run `bin\life_sim.exe`.
 | R | New world |
 | F | Fit the world to the window |
 | Wheel, right-drag | Zoom, pan |
-| Click | Inspect a creature |
+| Click a creature | Inspect it and its parts; Escape closes the inspector |
 | Click a number | Type an exact value |
