@@ -308,6 +308,13 @@ Consequences nobody programmed:
   creature feels it in return. Newborns need a spot free of food.
 - One step is 1/30 s.
 
+## Lineages
+
+A lineage is everyone who descends from the same first ancestor: a creature that was there at the start, or a single cell
+that arose from the water. A child always belongs to the lineage of its parent, however much it mutates. The game only
+counts lineages, they have no effect on anything. The Lineages window (key L) ranks them by how many are alive now, by how
+long they have lasted, and by how many were ever alive at once. For the last two it also remembers the best 8 extinct ones.
+
 ## Shortcuts
 
 Places where one simple rule stands in for something more complex in nature:

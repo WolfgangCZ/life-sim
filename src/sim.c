@@ -215,7 +215,8 @@ static void plan_divisions(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) plan_division(context, i);
 }
 
-static void creature_add(Sim *s, const Creature *c) {
+// A child belongs to the lineage of its parent. Without one (-1) a new lineage begins.
+static void creature_add(Sim *s, const Creature *c, int parent) {
     int i = s->creature_count++;
     s->bodies[i] = c->body;
     s->bodies[i].id = ++s->next_id;
@@ -226,10 +227,13 @@ static void creature_add(Sim *s, const Creature *c) {
     s->signals[i] = (Signals){0};
     s->contents[i] = (Contents){0};
     s->damage[i] = (Damage){0};
+    if (parent < 0) s->lineage_of[i] = lineage_begin(s->lineages, &c->plan, s->time);
+    else lineage_birth(s->lineages, s->lineage_of[i] = s->lineage_of[parent], c->body.generation);
     plan_division(s, i);
 }
 
 static void creature_remove(Sim *s, int i) {
+    lineage_death(s->lineages, s->lineage_of[i], s->time);
     int last = --s->creature_count;
     if (i == last) return;
 #define X(type, name) s->name[i] = s->name[last];
@@ -483,7 +487,7 @@ static void carry_out_division(Sim *s, int i) {
     s->water[water_at(s, p->x, p->y)] += used;
     p->conceived++;
     plan_division(s, i);
-    creature_add(s, &child);
+    creature_add(s, &child, i);
     s->births++;
 }
 
@@ -1361,7 +1365,7 @@ static bool create_from_water(Sim *s, Creature *c, float x, float y, bool needs_
     c->body = body_make(&s->params, &s->rng, &c->plan, c->wiring.count, x, y, energy, 0);
     if (needs_space && !space_is_free(s, &c->body, &c->plan)) return false;
     if (!water_take(s, x, y, build_cost(&c->prices, &c->plan) + energy)) return false;
-    creature_add(s, c);
+    creature_add(s, c, -1);
     return true;
 }
 
@@ -1430,6 +1434,7 @@ void sim_step(Sim *s) {
             s->deaths++;
         }
     if (s->step % SLOW_UPDATE_STEPS == 0) let_life_arise(s);
+    lineages_sample(s->lineages, s->step, s->creature_count);
     s->step++;
     s->time += SIM_DT;
 }
@@ -1458,7 +1463,7 @@ bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy) {
     b->x = wrap_position(x + b->com_x, s->width);
     b->y = y + b->com_y;
     b->energy = mini(energy, b->max_energy);
-    creature_add(s, &c);
+    creature_add(s, &c, -1);
     return true;
 }
 
@@ -1481,6 +1486,7 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->next_id = 0;
     s->arisen = s->births = s->deaths = s->cells_lost = s->starved = s->aged = s->killed = 0;
     s->creature_count = s->cell_count = s->food_count = 0;
+    lineages_reset(s->lineages);
     for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] = ENERGY(WATER_START);
     update_flow(s);
     sim_spawn_random(s, creature_count);
@@ -1490,7 +1496,8 @@ Sim *sim_create(uint64_t seed, int threads) {
     Sim *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->jobs = jobs_create(threads);
-    bool ready = s->jobs != NULL;
+    s->lineages = lineages_create(MAX_CREATURES);
+    bool ready = s->jobs != NULL && s->lineages != NULL;
 #define X(type, name) \
     s->name = calloc(MAX_CREATURES, sizeof(type)); \
     s->spare_##name = calloc(MAX_CREATURES, sizeof(type)); \
@@ -1513,6 +1520,7 @@ Sim *sim_create(uint64_t seed, int threads) {
 void sim_destroy(Sim *s) {
     if (!s) return;
     jobs_destroy(s->jobs);
+    lineages_destroy(s->lineages);
 #define X(type, name) free(s->name); free(s->spare_##name);
     CREATURE_ARRAYS(X)
 #undef X

@@ -48,6 +48,7 @@ static bool passes(const Sim *s, int i, Filter f) {
         case FILTER_NONE: return true;
         case FILTER_SIZE: return p->count == f.value;
         case FILTER_WIRES: return wires_bar(s->wirings[i].count) == f.value;
+        case FILTER_LINEAGE: return (int)s->lineages->slots[s->lineage_of[i]].id == f.value;
         case FILTER_TRAIT: return bin(p->traits[f.trait]) == f.value;
         default: break;
     }

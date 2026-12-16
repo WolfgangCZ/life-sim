@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "dna.h"
+#include "lineage.h"
 
 // The world is a vertical slice of an ocean: y = 0 is the surface, y = height the floor. Left and
 // right are connected. The size is chosen at reset.
@@ -131,7 +132,8 @@ typedef struct { float of[MAX_BODY_CELLS]; } Damage;  // a cell breaks when it r
 
 // Everything stored per creature, each kind in its own array: X(type, name)
 #define CREATURE_ARRAYS(X) X(Body, bodies) X(BodyPlan, plans) X(Dna, dna) X(Wiring, wirings) \
-    X(Signals, signals) X(Contents, contents) X(Damage, damage) X(Prices, prices)
+    X(Signals, signals) X(Contents, contents) X(Damage, damage) X(Prices, prices) \
+    X(int, lineage_of)  // index into lineages->slots
 
 typedef struct {
     float x, y, vx, vy;
@@ -187,6 +189,7 @@ typedef struct {
     int water_w, water_h;  // the same in WATER_TILEs
 
     struct Jobs *jobs;
+    Lineages *lineages;
 
     // Which directions a cell blocks for an eye, by its position relative to the eye (worked out once)
 #define VIEW_REACH (2 * MAX_OFFSET)

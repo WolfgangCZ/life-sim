@@ -231,7 +231,7 @@ static void test_split(void) {
     Wiring w = {.count = 3, .connected = 1u << 4 | 1u << 5, .wires = {{0, 4, WEIGHT_ONE / 2}, {3, 4, -WEIGHT_ONE / 2}, {4, 5, WEIGHT_ONE}}};
     Body b = body_make(&s->params, &s->rng, &g, 3, 300, 200, ENERGY(25), 0);
     b.spin = 1;
-    creature_add(s, &(Creature){.body = b, .plan = g, .wiring = w, .prices = prices_now(&s->params)});
+    creature_add(s, &(Creature){.body = b, .plan = g, .wiring = w, .prices = prices_now(&s->params)}, -1);
     s->contents[0].of[1] = ENERGY(3);
     s->damage[0].of[2] = 5;
     float x0, y0, x1, y1;
@@ -246,6 +246,77 @@ static void test_split(void) {
     check(fabsf(x0 - x1) < 1e-3f && fabsf(y0 - y1) < 1e-3f, "surviving cells stay in place", 640, 400);
     check(r->count == 2 && r->wires[0].from == 0 && r->wires[0].to == 1 && r->wires[0].weight == -WEIGHT_ONE && r->wires[1].from == 1 && r->wires[1].to == 2, "their wires survive, with balanced weights", 640, 400);
     check(before.energy_living + before.energy_food + before.energy_water == after.energy_living + after.energy_food + after.energy_water && s->bodies[0].energy <= s->bodies[0].max_energy, "splitting keeps all energy", 640, 400);
+    sim_destroy(s);
+}
+
+static bool near_time(double a, double b) { return fabs(a - b) < 0.1; }
+
+static void test_lineages(void) {
+    Sim *s = sim_create(5, 0);
+    s->params.new_life = 1;  // many lineages begin and end
+    sim_reset(s, 5, 640, 400, 1500);
+    static uint32_t line_of[4000000];  // by id of the creature, 0 = not seen yet
+    static int living[MAX_CREATURES];
+    const Lineages *l = s->lineages;
+    double longest = 0;
+    bool counts = true, stays = true, founders = true;
+    for (int step = 0; step < 6000; step++) {
+        sim_step(s);
+        if (step % 30) continue;
+        memset(living, 0, sizeof living);
+        for (int i = 0; i < s->creature_count; i++) {
+            const Body *b = &s->bodies[i];
+            const Lineage *line = &l->slots[s->lineage_of[i]];
+            living[s->lineage_of[i]]++;
+            if (line_of[b->id]) stays &= line_of[b->id] == line->id;
+            line_of[b->id] = line->id;
+            stays &= line->id > 0 && b->generation <= line->generations && b->age <= lineage_duration(line, s->time) + 0.1;
+        }
+        int alive = 0;
+        for (int k = 0; k < l->slot_count; k++) {
+            counts &= living[k] == (l->slots[k].id ? l->slots[k].living : 0);
+            alive += l->slots[k].id > 0;
+        }
+        counts &= alive == lineages_living(l);
+        founders &= s->births + l->count == s->next_id;  // everyone is either born or begins a lineage
+    }
+    check(counts, "every living creature is counted in its lineage", 640, 400);
+    check(stays, "creatures stay in their lineage", 640, 400);
+    check(founders, "children never begin a new lineage", 640, 400);
+
+    const Lineage *best[4];
+    bool sorted = true;
+    for (int order = 0; order < LINEAGE_ORDERS; order++) {
+        int n = lineages_rank(l, order, s->time, best, 4);
+        sorted &= n == 4;
+        for (int i = 1; i < n; i++) {
+            const Lineage *a = best[i - 1], *b = best[i];
+            sorted &= order == LINEAGE_BY_LIVING ? a->living >= b->living : order == LINEAGE_BY_PEAK ? a->peak >= b->peak
+                    : lineage_duration(a, s->time) >= lineage_duration(b, s->time);
+        }
+        if (order == LINEAGE_BY_DURATION) longest = lineage_duration(best[0], s->time);
+    }
+    check(sorted && near_time(longest, s->time), "lineages are ranked, the longest is as old as the world", 640, 400);
+    sim_destroy(s);
+
+    // One dies out, and is remembered
+    s = sim_create(1, 1);
+    sim_reset(s, 1, 64, 64, 0);
+    s->params.new_life = 0;
+    BodyPlan plan = {.count = 1, .cells = {{0, 0, CELL_LEAF, 0}}, .traits = {1}};
+    Wiring none = {0};
+    Dna dna = dna_write(&plan, &none);
+    s->params.light = 0;
+    s->params.upkeep = 10;
+    sim_place(s, &dna, 32, 32, ENERGY(3));
+    int steps = 0;
+    for (; s->creature_count && steps < 3000; steps++) sim_step(s);
+    int n = lineages_rank(s->lineages, LINEAGE_BY_DURATION, s->time + 100, best, 4);
+    bool gone = n == 1 && best[0]->living == 0 && best[0]->id == 1 && near_time(lineage_duration(best[0], s->time + 100), steps * SIM_DT);
+    for (int i = 0; i < 100000; i++) sim_step(s);
+    const Lineages *e = s->lineages;
+    check(gone && lineages_living(e) == 0 && e->sample_count <= LINEAGE_SAMPLES && (uint64_t)(e->sample_count - 1) * e->sample_steps < s->step &&
+          (uint64_t)e->sample_count * e->sample_steps >= s->step, "an extinct lineage is remembered, the history covers all time", 64, 64);
     sim_destroy(s);
 }
 
@@ -296,6 +367,7 @@ int main(void) {
     test_signal_delay();
     test_split();
     test_census();
+    test_lineages();
     // Narrow and sparse worlds matter: there, neighbouring rows are close together in memory
     puts("Whole worlds");
     test_world(64, 64, 600);

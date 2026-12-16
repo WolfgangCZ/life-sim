@@ -33,6 +33,7 @@ Then run `bin\life_sim.exe`.
 | R | New world |
 | M | Mechanics: change all costs, rates and forces while it runs |
 | S | Statistics: numbers of cells, sizes, connections, the most common bodies (click a bar to see only bodies with it, click a body to visit one) |
+| L | Lineages: which families of creatures dominate, how long they last, and how that changed over time |
 | G | Proving grounds: small worlds that show and check one mechanic each |
 | F | Fit the world to the window |
 | Wheel, right-drag | Zoom, pan |

@@ -70,5 +70,6 @@ Numbers that can be tuned are fields of `Params` with their normal value in `sim
 constants in the code. Add each to the tables of the Mechanics window (`CELL_SETTINGS`, `GROUPS` in `main.c`).
 
 Statistics about all creatures belong in `src/census.c`, which only runs while its window is open.
+`src/lineage.c` counts families of creatures at every birth and death, so `sim.c` must report each one to it.
 
 A new property of the whole creature is a `Trait` in `dna.h` with a default in `dna.c`.

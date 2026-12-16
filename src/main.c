@@ -18,6 +18,9 @@
 #define PAGE_W 792
 #define MECHANICS_H 694
 #define STATISTICS_H 684
+#define LINEAGES_H 690
+#define LINEAGE_ROWS 9
+#define CHART_LINES 6  // lineages with a colour of their own
 #define INSPECTOR_W 290
 #define NETWORK_W 400
 #define HISTORY 240
@@ -28,7 +31,7 @@
 enum { DRAG_LIGHT = -2, DRAG_NONE = -1 };
 
 // Windows beside the panel, one at a time. The world keeps running.
-typedef enum { PAGE_NONE, PAGE_MECHANICS, PAGE_STATISTICS } Page;
+typedef enum { PAGE_NONE, PAGE_MECHANICS, PAGE_STATISTICS, PAGE_LINEAGES } Page;
 
 static const Color DIM_TEXT = {150, 160, 175, 255};
 static const Color CHART = {57, 135, 229, 255};  // all bars have the same colour; only cell types have their own
@@ -56,6 +59,12 @@ typedef struct {
     Census census;       // renewed once per second while the statistics are open
     double next_census;
     Filter filter;       // which creatures the most common bodies are about
+
+    LineageOrder lineage_order;
+    uint32_t chart_lines[CHART_LINES];  // ids of the lineages shown in the chart, by colour
+    struct { uint32_t id; BodyPlan plan; } looks[LINEAGE_ROWS];
+    int look_row;
+    double next_look;
 
     // Proving grounds run in a world of their own, so that the real one can go on afterwards
     Sim *world, *grounds_sim;  // sim is one of the two; the second is created when first needed
@@ -121,6 +130,9 @@ static void show_world(App *app) {
     }
     app->selected_id = 0;
     app->next_stats = app->next_census = 0;
+    memset(app->chart_lines, 0, sizeof app->chart_lines);  // they belong to the other world
+    memset(app->looks, 0, sizeof app->looks);
+    if (app->filter.kind == FILTER_LINEAGE) app->filter = (Filter){0};
 }
 
 static void restart(App *app, uint64_t seed) {
@@ -258,7 +270,7 @@ static void toggle_turbo(App *app) {
 static void toggle_page(App *app, Page page) {
     app->editing = NULL;
     app->page = app->page == page ? PAGE_NONE : page;
-    float h = page == PAGE_MECHANICS ? MECHANICS_H : STATISTICS_H;
+    float h = page == PAGE_MECHANICS ? MECHANICS_H : page == PAGE_STATISTICS ? STATISTICS_H : LINEAGES_H;
     app->page_box = app->page == PAGE_NONE ? (Rectangle){0} : (Rectangle){PANEL_W + 12, 12, PAGE_W, h};
     app->next_census = 0;
 }
@@ -273,6 +285,7 @@ static void handle_input(App *app) {
         if (IsKeyPressed(KEY_G)) app->grounds_open = true;
         if (IsKeyPressed(KEY_M)) toggle_page(app, PAGE_MECHANICS);
         if (IsKeyPressed(KEY_S)) toggle_page(app, PAGE_STATISTICS);
+        if (IsKeyPressed(KEY_L)) toggle_page(app, PAGE_LINEAGES);
         if (IsKeyPressed(KEY_F)) fit_camera(app);
     }
 
@@ -693,10 +706,11 @@ static void draw_panel(App *app) {
 
     DrawText("Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
     float bottom = (float)GetScreenHeight();
-    if (GuiButton((Rectangle){16, bottom - 86, 76, 24}, "Mechanics")) toggle_page(app, PAGE_MECHANICS);
-    if (GuiButton((Rectangle){97, bottom - 86, 76, 24}, "Statistics")) toggle_page(app, PAGE_STATISTICS);
-    if (GuiButton((Rectangle){178, bottom - 86, 76, 24}, "Grounds")) app->grounds_open = true;
-    DrawText("Keys: M mechanics, S statistics, G grounds", 16, (int)bottom - 52, 10, DIM_TEXT);
+    if (GuiButton((Rectangle){16, bottom - 86, 57, 24}, "Mechanics")) toggle_page(app, PAGE_MECHANICS);
+    if (GuiButton((Rectangle){76, bottom - 86, 57, 24}, "Statistics")) toggle_page(app, PAGE_STATISTICS);
+    if (GuiButton((Rectangle){136, bottom - 86, 57, 24}, "Lineages")) toggle_page(app, PAGE_LINEAGES);
+    if (GuiButton((Rectangle){196, bottom - 86, 58, 24}, "Grounds")) app->grounds_open = true;
+    DrawText("M mechanics, S statistics, L lineages, G grounds", 16, (int)bottom - 52, 10, DIM_TEXT);
     DrawText("Space pause, T turbo, R restart, F fit view", 16, (int)bottom - 36, 10, DIM_TEXT);
     DrawText("Wheel to zoom, right-drag to pan", 16, (int)bottom - 20, 10, DIM_TEXT);
 }
@@ -885,7 +899,7 @@ static void draw_inspector(App *app) {
     DrawText(TextFormat("Creature #%u", b->id), (int)x, (int)y, 20, RAYWHITE);
     bool close = GuiButton((Rectangle){box.x + box.width - 38, y - 2, 24, 22}, "x");
     y += 32;
-    info_row(x, &y, "Generation", TextFormat("%d", b->generation));
+    info_row(x, &y, "Lineage", TextFormat("#%u, generation %d", s->lineages->slots[s->lineage_of[sel]].id, b->generation));
     info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
     info_row(x, &y, "Divides at", TextFormat("%.1f energy", energy_value(b->divide_at)));
     info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", (b->upkeep + b->effort) * s->params.upkeep));
@@ -1233,6 +1247,17 @@ static void choose_filter(App *app, Filter filter) {
 
 static int filtered(const App *app, FilterKind kind) { return app->filter.kind == kind ? app->filter.value : -1; }
 
+// Text beside the mouse, over everything else on the page
+static void draw_tip(const App *app, const char *tip) {
+    if (!tip[0]) return;
+    Vector2 mouse = GetMousePosition();
+    int width = MeasureText(tip, 10) + 16;
+    int left = (int)fminf(mouse.x + 14, app->page_box.x + app->page_box.width - width - 4), at = (int)mouse.y - 28;
+    DrawRectangle(left, at, width, 22, (Color){10, 14, 20, 255});
+    DrawRectangleLines(left, at, width, 22, (Color){90, 102, 122, 255});
+    DrawText(tip, left + 8, at + 6, 10, RAYWHITE);
+}
+
 static void draw_statistics(App *app) {
     static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
@@ -1308,6 +1333,7 @@ static void draw_statistics(App *app) {
         case FILTER_NEURON: TextCopy(about, TextFormat(" with the neuron function %s", FUNCTIONS[value])); break;
         case FILTER_EYE: TextCopy(about, TextFormat(" with an eye for %s", SEES_NAMES[value])); break;
         case FILTER_TRAIT: TextCopy(about, TextFormat(" with \"%s\" at %s %%", TRAIT_NAMES[app->filter.trait], TENTHS[value])); break;
+        case FILTER_LINEAGE: TextCopy(about, TextFormat(" of lineage #%d", value)); break;
     }
     const char *head = app->filter.kind ? TextFormat("Most common of %d different bodies among the %d creatures%s", c->kinds, c->matching, about)
                                         : TextFormat("Most common of %d different bodies. Click a bar or a cell above to see only those with it.", c->kinds);
@@ -1332,13 +1358,198 @@ static void draw_statistics(App *app) {
         }
     }
 
-    if (tip[0]) {
-        int width = MeasureText(tip, 10) + 16;
-        int left = (int)fminf(mouse.x + 14, app->page_box.x + app->page_box.width - width - 4), at = (int)mouse.y - 28;
-        DrawRectangle(left, at, width, 22, (Color){10, 14, 20, 255});
-        DrawRectangleLines(left, at, width, 22, (Color){90, 102, 122, 255});
-        DrawText(tip, left + 8, at + 6, 10, RAYWHITE);
+    draw_tip(app, tip);
+}
+
+// --- Lineages ---------------------------------------------------------------
+// In the order in which they are stacked in the chart
+static const Color LINEAGE_COLORS[CHART_LINES] = {
+    {51, 140, 237, 255}, {231, 102, 36, 255}, {0, 168, 136, 255}, {210, 142, 5, 255}, {226, 77, 139, 255}, {10, 172, 35, 255}};
+static const Color OTHER_LINEAGES = {72, 82, 98, 255};
+
+static int sample_living(const LineageSample *sample, uint32_t id) {
+    for (int i = 0; i < LINEAGE_TOP; i++)
+        if (sample->top[i].id == id) return sample->top[i].living;
+    return 0;
+}
+
+static int chart_line(const App *app, uint32_t id) {
+    for (int i = 0; i < CHART_LINES; i++)
+        if (id && app->chart_lines[i] == id) return i;
+    return -1;
+}
+
+// Chooses the lineages with the largest share over the whole time. Those already shown keep their colour.
+static void choose_chart_lines(App *app) {
+    static struct { uint32_t id; float share; } sums[LINEAGE_SAMPLES * LINEAGE_TOP];
+    const Lineages *l = app->sim->lineages;
+    int count = 0;
+    for (int i = 0; i < l->sample_count; i++)
+        for (int k = 0; k < LINEAGE_TOP && l->history[i].top[k].id; k++) {
+            int at = 0;
+            while (at < count && sums[at].id != l->history[i].top[k].id) at++;
+            if (at == count) sums[count++].id = l->history[i].top[k].id, sums[at].share = 0;
+            sums[at].share += (float)l->history[i].top[k].living / l->history[i].creatures;
+        }
+    uint32_t chosen[CHART_LINES] = {0};
+    for (int n = 0; n < CHART_LINES && n < count; n++) {
+        int best = n;
+        for (int i = n + 1; i < count; i++)
+            if (sums[i].share > sums[best].share) best = i;
+        chosen[n] = sums[best].id;
+        sums[best] = sums[n];
     }
+    for (int i = 0; i < CHART_LINES; i++) {
+        bool stays = false;
+        for (int n = 0; n < CHART_LINES; n++)
+            if (chosen[n] && chosen[n] == app->chart_lines[i]) stays = true, chosen[n] = 0;
+        if (!stays) app->chart_lines[i] = 0;
+    }
+    for (int n = 0; n < CHART_LINES; n++)
+        for (int i = 0; i < CHART_LINES && chosen[n]; i++)
+            if (!app->chart_lines[i]) app->chart_lines[i] = chosen[n], chosen[n] = 0;
+}
+
+// Share of all creatures over time, stacked
+static void draw_lineage_chart(App *app, Rectangle r, char *tip) {
+    const Lineages *l = app->sim->lineages;
+    choose_chart_lines(app);
+    DrawRectangleRec(r, (Color){16, 22, 30, 255});
+    if (l->sample_count < 2) return;
+    Vector2 mouse = GetMousePosition();
+    double interval = l->sample_steps * (double)SIM_DT;
+    for (int px = 0; px < (int)r.width; px++) {
+        float at = px * (l->sample_count - 1) / (r.width - 1);
+        int i = (int)at < l->sample_count - 1 ? (int)at : l->sample_count - 2;
+        const LineageSample *a = &l->history[i], *b = a + 1;
+        float part = at - i, base = r.y + r.height, left = a->creatures || b->creatures ? r.height : 0;
+        bool hover = mouse.y >= r.y && mouse.y < r.y + r.height && (int)mouse.x == (int)r.x + px;
+        for (int k = 0; k <= CHART_LINES; k++) {
+            uint32_t id = k < CHART_LINES ? app->chart_lines[k] : 0;
+            if (k < CHART_LINES && !id) continue;
+            float share_a = a->creatures ? (float)sample_living(a, id) / a->creatures : 0;
+            float share_b = b->creatures ? (float)sample_living(b, id) / b->creatures : 0;
+            float share = share_a + (share_b - share_a) * part, h = k < CHART_LINES ? share * r.height : left;
+            float top = base - h;
+            if (h <= 0) continue;
+            DrawRectangleRec((Rectangle){r.x + px, top, 1, h}, k < CHART_LINES ? LINEAGE_COLORS[k] : OTHER_LINEAGES);
+            if (k < CHART_LINES) DrawRectangleRec((Rectangle){r.x + px, top, 1, fminf(1, h)}, (Color){16, 22, 30, 255});
+            if (hover && mouse.y >= top && mouse.y < base)
+                TextCopy(tip, k < CHART_LINES ? TextFormat("After %.0f s: lineage #%u had %.1f %% of all creatures", at * interval, id, 100 * share)
+                                              : TextFormat("After %.0f s: all other lineages together had %.1f %%", at * interval, 100 * h / r.height));
+            base = top;
+            left -= h;
+        }
+        if (hover) DrawRectangleRec((Rectangle){r.x + px, r.y, 1, r.height}, RAYWHITE);
+    }
+    // Names at the right end, where there is space
+    const LineageSample *last = &l->history[l->sample_count - 1];
+    float base = r.y + r.height;
+    for (int k = 0; k < CHART_LINES && last->creatures; k++) {
+        float h = r.height * sample_living(last, app->chart_lines[k]) / last->creatures;
+        const char *name = TextFormat("#%u", app->chart_lines[k]);
+        if (app->chart_lines[k] && h >= 14) {
+            int width = MeasureText(name, 10), x = (int)(r.x + r.width) - width - 8, y = (int)(base - h / 2) - 5;
+            DrawRectangle(x - 4, y - 2, width + 8, 14, (Color){16, 22, 30, 210});
+            DrawText(name, x, y, 10, RAYWHITE);
+        }
+        base -= h;
+    }
+    DrawText("0 s", (int)r.x, (int)(r.y + r.height) + 4, 10, DIM_TEXT);
+    const char *end = TextFormat("%.0f s", (l->sample_count - 1) * interval);
+    DrawText(end, (int)(r.x + r.width) - MeasureText(end, 10), (int)(r.y + r.height) + 4, 10, DIM_TEXT);
+}
+
+// The most common body of a lineage in a row of the table. Searching all creatures takes time,
+// so only one row is renewed at a time.
+static void update_looks(App *app, const Lineage **rows, int count) {
+    static Census c;
+    int row = -1;
+    for (int i = 0; i < count && row < 0; i++)
+        if (rows[i]->living && app->looks[i].id != rows[i]->id) row = i;
+    if (row < 0 && GetTime() >= app->next_look) {
+        app->next_look = GetTime() + 0.15;
+        row = app->look_row = (app->look_row + 1) % LINEAGE_ROWS;
+    }
+    if (row < 0 || row >= count || !rows[row]->living) return;
+    census_take(&c, app->sim, (Filter){FILTER_LINEAGE, (int)rows[row]->id, 0});
+    app->looks[row].id = rows[row]->id;
+    app->looks[row].plan = c.common[0].plan;
+}
+
+static void draw_small_body(const BodyPlan *plan, Rectangle r) {
+    DrawRectangleRec(r, (Color){16, 22, 30, 255});
+    BodyLayout l = fit_body(plan, r, 6, 12);
+    for (int k = 0; k < plan->count; k++) draw_cell(l, &plan->cells[k]);
+}
+
+static void draw_lineages(App *app) {
+    static const char *const ORDERS[LINEAGE_ORDERS] = {"Largest now", "Lasted longest", "Largest ever"};
+    static const struct { const char *name; int x; } COLUMNS[] = {
+        {"Lineage", 0}, {"first", 84}, {"now", 138}, {"alive", 200}, {"share", 260}, {"most at once", 322}, {"lasted", 408}, {"generations", 480}, {"ever born", 562}};
+    float x, y;
+    if (!begin_page(app, "Lineages", &x, &y)) return;
+    const Sim *s = app->sim;
+    const Lineages *l = s->lineages;
+    Vector2 mouse = GetMousePosition();
+    bool click = !GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    char tip[160] = "";
+
+    DrawText(TextFormat("A lineage is everyone who descends from the same first ancestor. %d of %u lineages are still alive.", lineages_living(l), l->count),
+             (int)x, (int)y, 10, DIM_TEXT);
+    y += 22;
+    DrawText("Share of all creatures over time. Grey: all other lineages.", (int)x, (int)y, 10, RAYWHITE);
+    y += 16;
+    draw_lineage_chart(app, (Rectangle){x, y, 760, 136}, tip);
+    y += 164;
+
+    for (int i = 0; i < LINEAGE_ORDERS; i++) {
+        bool chosen = app->lineage_order == (LineageOrder)i;
+        GuiToggle((Rectangle){x + 110 * i, y, 104, 20}, ORDERS[i], &chosen);
+        if (chosen) app->lineage_order = (LineageOrder)i;
+    }
+    y += 30;
+    for (int i = 0; i < (int)(sizeof COLUMNS / sizeof COLUMNS[0]); i++) DrawText(COLUMNS[i].name, (int)x + COLUMNS[i].x, (int)y, 10, DIM_TEXT);
+    y += 16;
+
+    const Lineage *rows[LINEAGE_ROWS];
+    int count = lineages_rank(l, app->lineage_order, s->time, rows, LINEAGE_ROWS);
+    update_looks(app, rows, count);
+    for (int i = 0; i < count; i++, y += 43) {
+        const Lineage *line = rows[i];
+        int at = (int)y + 15, shown = chart_line(app, line->id);
+        Color ink = line->living ? RAYWHITE : DIM_TEXT;
+        if (shown >= 0) DrawRectangle((int)x, at, 10, 10, LINEAGE_COLORS[shown]);
+        DrawText(TextFormat("#%u", line->id), (int)x + 16, at, 10, ink);
+        draw_small_body(&line->first, (Rectangle){x + 84, y, 40, 40});
+        Rectangle now = {x + 138, y, 40, 40};
+        if (!line->living) DrawText("extinct", (int)now.x, at, 10, DIM_TEXT);
+        else if (app->looks[i].id == line->id && app->looks[i].plan.count > 0) {
+            draw_small_body(&app->looks[i].plan, now);
+            if (CheckCollisionPointRec(mouse, now)) {
+                DrawRectangleLinesEx(now, 1, RAYWHITE);
+                TextCopy(tip, "The most common body of this lineage now. Click to visit one.");
+                if (click) {
+                    visit_body(app, &app->looks[i].plan, (Filter){FILTER_LINEAGE, (int)line->id, 0});
+                    toggle_page(app, PAGE_LINEAGES);  // it would cover the creature
+                    return;
+                }
+            }
+        }
+        const char *values[] = {TextFormat("%d", line->living), TextFormat("%.1f %%", percent(line->living, s->creature_count))};
+        DrawText(values[0], (int)x + 200, at, 10, ink);
+        DrawText(values[1], (int)x + 260, at, 10, ink);
+        DrawText(TextFormat("%d", line->peak), (int)x + 322, at, 10, ink);
+        DrawText(TextFormat("%.0f s", lineage_duration(line, s->time)), (int)x + 408, at, 10, ink);
+        DrawText(TextFormat("%d", line->generations), (int)x + 480, at, 10, ink);
+        DrawText(TextFormat("%d", line->members), (int)x + 562, at, 10, ink);
+        if (line->living && GuiButton((Rectangle){x + 680, y + 10, 80, 20}, "All bodies")) {
+            app->filter = (Filter){FILTER_LINEAGE, (int)line->id, 0};
+            toggle_page(app, PAGE_STATISTICS);
+            return;
+        }
+    }
+    draw_tip(app, tip);
 }
 
 // --- Proving grounds --------------------------------------------------------
@@ -1397,6 +1608,7 @@ static void draw_ui(App *app) {
     if (app->ground >= 0) draw_ground_banner(app);
     if (app->page == PAGE_MECHANICS) draw_mechanics(app);
     else if (app->page == PAGE_STATISTICS) draw_statistics(app);
+    else if (app->page == PAGE_LINEAGES) draw_lineages(app);
     GuiUnlock();
     if (setup) draw_setup(app);
     else if (list) draw_grounds_list(app);

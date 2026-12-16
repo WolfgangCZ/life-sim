@@ -9,10 +9,10 @@
 #define CENSUS_BINS 10
 
 // Picks creatures that have something in common, such as 3 connections
-typedef enum { FILTER_NONE, FILTER_SIZE, FILTER_CELL, FILTER_WIRES, FILTER_NEURON, FILTER_EYE, FILTER_TRAIT } FilterKind;
+typedef enum { FILTER_NONE, FILTER_SIZE, FILTER_CELL, FILTER_WIRES, FILTER_NEURON, FILTER_EYE, FILTER_TRAIT, FILTER_LINEAGE } FilterKind;
 typedef struct {
     FilterKind kind;
-    int value;  // size, type of cell, bar in by_wires, NeuronFunction, Sees or bar in by_trait
+    int value;  // size, type of cell, bar in by_wires, NeuronFunction, Sees, bar in by_trait or id of a lineage
     int trait;  // for FILTER_TRAIT
 } Filter;
 

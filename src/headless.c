@@ -36,6 +36,18 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 30; i++) sim_step(s);
     }
     printf("births %ld, deaths %ld, cells lost %ld\n", s->births, s->deaths, s->cells_lost);
+
+    static const char *const TITLES[LINEAGE_ORDERS] = {"Largest lineages now", "Longest", "Largest ever"};
+    printf("%u lineages so far, %d alive\n", s->lineages->count, lineages_living(s->lineages));
+    for (int order = 0; order < LINEAGE_ORDERS; order++) {
+        const Lineage *best[3];
+        int n = lineages_rank(s->lineages, order, s->time, best, 3);
+        printf("%s:", TITLES[order]);
+        for (int i = 0; i < n; i++)
+            printf("  #%u: %d alive, %d at most, lasted %.0f s, %d generations;", best[i]->id, best[i]->living, best[i]->peak,
+                   lineage_duration(best[i], s->time), best[i]->generations);
+        printf("\n");
+    }
     sim_destroy(s);
     return 0;
 }
