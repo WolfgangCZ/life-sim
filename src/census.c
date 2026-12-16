@@ -89,3 +89,11 @@ void census_take(Census *c, const Sim *s) {
         kinds[best].count = 0;
     }
 }
+
+int census_find(const Sim *s, const BodyPlan *body, uint64_t *rng) {
+    uint64_t key = body_key(body);
+    int found = -1, count = 0;
+    for (int i = 0; i < s->creature_count; i++)
+        if (s->plans[i].count == body->count && body_key(&s->plans[i]) == key && rnd_int(rng, ++count) == 0) found = i;
+    return found;
+}

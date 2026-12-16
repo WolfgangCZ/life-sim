@@ -162,6 +162,19 @@ static void pick_creature(App *app, Vector2 p) {
 
 static uint64_t time_seed(void) { return (uint64_t)time(NULL) * 1000003u + (uint64_t)(GetTime() * 1e6); }
 
+// Selects a random creature with this body and moves the view there
+static void visit_body(App *app, const BodyPlan *body) {
+    uint64_t rng = time_seed();
+    int i = census_find(app->sim, body, &rng);
+    if (i < 0) return;
+    const Body *b = &app->sim->bodies[i];
+    app->selected_id = b->id;
+    app->selected_part = 0;
+    app->camera.zoom = fmaxf(app->camera.zoom, 14);
+    app->camera.offset = (Vector2){(PANEL_W + GetScreenWidth()) / 2.0f, GetScreenHeight() / 2.0f};
+    app->camera.target = (Vector2){b->x, b->y};
+}
+
 static void start_ground(App *app, int ground) {
     if (!app->grounds_sim) app->grounds_sim = sim_create(1, 1);  // tiny worlds gain nothing from more threads
     if (!app->grounds_sim) return;
@@ -830,11 +843,16 @@ static void draw_inspector(App *app) {
         DrawText(TextFormat("%s x %d", CELL_DEFS[t].name, count), (int)x + 18, (int)y, 10, RAYWHITE);
         y += 16;
     }
+    y += 4;
+    bool another = GuiButton((Rectangle){x, y, (float)width, 22}, "Visit another with this body");
+    y += 30;
     box.height = y - box.y + 6;
     app->inspector = box;
     if (close || (!app->editing && !app->setup_open && !app->grounds_open && app->page == PAGE_NONE && IsKeyPressed(KEY_ESCAPE))) {
         app->selected_id = 0;
         app->inspector = (Rectangle){0};
+    } else if (another) {
+        visit_body(app, g);
     }
 }
 
@@ -1080,8 +1098,14 @@ static void draw_statistics(App *app) {
         for (int k = 0; k < plan->count; k++) draw_cell(l, &plan->cells[k]);
         const char *text = TextFormat("%d", c->common[i].count);
         DrawText(text, (int)(r.x + (r.width - MeasureText(text, 10)) / 2), (int)y + 94, 10, RAYWHITE);
-        if (CheckCollisionPointRec(mouse, r))
-            TextCopy(tip, TextFormat("%d creatures look like this, %.1f %%", c->common[i].count, percent(c->common[i].count, c->creatures)));
+        if (!CheckCollisionPointRec(mouse, r)) continue;
+        DrawRectangleLinesEx(r, 1, RAYWHITE);
+        TextCopy(tip, TextFormat("%d creatures look like this, %.1f %%. Click to visit one.", c->common[i].count, percent(c->common[i].count, c->creatures)));
+        if (!GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            visit_body(app, plan);
+            toggle_page(app, PAGE_STATISTICS);  // it would cover the creature
+            return;
+        }
     }
 
     if (tip[0]) {

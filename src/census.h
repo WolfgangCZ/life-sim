@@ -27,4 +27,7 @@ typedef struct {
 // Linear apart from sorting the bodies. Not for several threads at once.
 void census_take(Census *c, const Sim *s);
 
+// A random one of the creatures with this body, or -1 if there is none any more
+int census_find(const Sim *s, const BodyPlan *body, uint64_t *rng);
+
 #endif
