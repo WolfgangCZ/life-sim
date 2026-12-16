@@ -16,8 +16,8 @@
 
 #define PANEL_W 270
 #define PAGE_W 792
-#define MECHANICS_H 650
-#define STATISTICS_H 680
+#define MECHANICS_H 694
+#define STATISTICS_H 684
 #define INSPECTOR_W 290
 #define NETWORK_W 400
 #define HISTORY 240
@@ -223,7 +223,7 @@ static bool drag_handles(App *app, Vector2 mouse) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         for (int i = DRAG_LIGHT; i < VENTS; i++) {
             if (i == DRAG_NONE) continue;
-            if (i >= 0 && s->params.flow == 0) continue;  // not shown
+            if (i >= 0 && s->params.flow == 0 && s->params.heat_reach == 0) continue;  // not shown
             Vector2 handle = i == DRAG_LIGHT ? light_handle(s) : vent_handle(s, i);
             float reach = fmaxf(12 / app->camera.zoom, i == DRAG_LIGHT ? 0 : 5);
             if (hypotf(wrap_delta(mouse.x - handle.x, s->width), mouse.y - handle.y) < reach) app->drag = i;
@@ -347,7 +347,8 @@ static void update_water_texture(const App *app) {
         float l = fminf(sim_light(s, (y + 0.5f) * WATER_TILE) / 1.5f, 1.3f);
         for (int x = 0; x < s->water_w; x++, i++) {
             float rich = fminf(energy_value(s->water[i]) / 64.0f, 1.0f);  // dissolved energy looks greenish
-            pixels[i] = (Color){(unsigned char)(5 + 14 * l + 10 * rich), (unsigned char)(16 - 8 * depth + 62 * l + 34 * rich),
+            float heat = fminf(s->heat[i], 1);
+            pixels[i] = (Color){(unsigned char)(5 + 14 * l + 10 * rich + 85 * heat), (unsigned char)(16 - 8 * depth + 62 * l + 34 * rich + 14 * heat),
                                 (unsigned char)(38 - 16 * depth + 84 * l + 16 * rich), 255};
         }
     }
@@ -412,7 +413,7 @@ static void draw_scenery(const App *app, float ox) {
         float r = fmaxf(0.35f + 0.08f * (i % 5), 1.2f * px);
         DrawCircleLinesV((Vector2){p->x + ox, p->y}, r, (Color){190, 230, 240, 150});
     }
-    for (int i = 0; i < VENTS && s->params.flow > 0; i++) {  // without flow they would only hide the floor
+    for (int i = 0; i < VENTS && (s->params.flow > 0 || s->params.heat_reach > 0); i++) {  // without any effect they would only hide the floor
         Vector2 at = vent_handle(s, i);
         at.x += ox;
         Color rock = app->drag == i ? (Color){150, 110, 85, 255} : (Color){88, 70, 62, 255};
@@ -480,6 +481,10 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
                 float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
                 rlColor4ub(15, 40, 70, 255);
                 quad(x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si);
+            }
+            if (details && g->type == CELL_GRAB) {  // dark palm
+                rlColor4ub(5, 60, 66, 255);
+                quad(x, y, 0.22f * b->co, 0.22f * b->si);
             }
             if (details && g->type == CELL_EYE) {
                 Color pupil = SEES_COLORS[g->setting];
@@ -683,8 +688,8 @@ static void draw_panel(App *app) {
         y += 16;
     }
     y += 8;
-    draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 80});
-    y += 94;
+    draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 64});
+    y += 76;
 
     DrawText("Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
     float bottom = (float)GetScreenHeight();
@@ -758,6 +763,8 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
     if (cell->type == CELL_THRUSTER)
         DrawRectanglePro((Rectangle){r.x + r.width / 2, r.y + r.height / 2, l.size * 0.4f, l.size * 0.4f},
                          (Vector2){l.size * 0.5f, l.size * 0.2f}, cell->setting * 90.0f, (Color){15, 40, 70, 255});
+    if (cell->type == CELL_GRAB)
+        DrawRectangleRec((Rectangle){r.x + r.width * 0.28f, r.y + r.height * 0.28f, r.width * 0.44f, r.height * 0.44f}, (Color){5, 60, 66, 255});
     if (cell->type == CELL_EYE) {
         Vector2 middle = {r.x + r.width / 2, r.y + r.height / 2};
         DrawCircleV(middle, l.size * 0.32f, (Color){20, 26, 36, 255});
@@ -834,6 +841,10 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
         float push = connected ? sim_input(s, creature, app->selected_part) : s->bodies[creature].push;
         info_row(x, y, "Pushes", TextFormat("%s, at %.0f %%%s", DIRECTIONS[push < 0 ? (part->setting + 2) % 4 : part->setting],
                                             100 * fabsf(push), connected ? "" : " (default)"));
+    } else if (part->type == CELL_GRAB) {
+        bool connected = wiring->connected >> app->selected_part & 1;
+        float grip = connected ? fmaxf(0, sim_input(s, creature, app->selected_part)) : g->traits[TRAIT_GRIP];
+        info_row(x, y, "Holds", TextFormat("at %.0f %%%s", 100 * grip, connected ? "" : " (default)"));
     } else if (part->type == CELL_NEURON) {
         info_row(x, y, "Function", FUNCTIONS[part->setting]);
     } else if (part->type == CELL_EYE) {
@@ -916,7 +927,7 @@ static void draw_inspector(App *app) {
 }
 
 // --- Network --------------------------------------------------------------
-// The cells of a creature by what they do with signals: senses on the left, neurons in the middle, thrusters on
+// The cells of a creature by what they do with signals: senses on the left, neurons in the middle, what acts on
 // the right. Eyes have a row for each output. Everything is shown, connected or not.
 typedef struct { Vector2 in, out[OUTPUT_COUNT]; } Ports;
 
@@ -929,7 +940,7 @@ static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, 
 static void draw_network(App *app) {
     static const char *const OUTPUTS[2][OUTPUT_COUNT] = {{"how much", "near", "angle"}, {"light", "brightest", "angle"}};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide"};
-    static const char *const COLUMNS[3] = {"Senses", "Neurons", "Thrusters"};
+    static const char *const COLUMNS[3] = {"Senses", "Neurons", "Actions"};
     static const char ARROWS[4] = {'>', 'v', '<', '^'};
     int sel = find_selected(app);
     if (!app->network_open || sel < 0) {
@@ -944,7 +955,7 @@ static void draw_network(App *app) {
     int rows[3] = {0};
     for (int k = 0; k < g->count; k++) {
         int type = g->cells[k].type;
-        rows[type == CELL_THRUSTER ? 2 : type == CELL_NEURON ? 1 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
+        rows[type == CELL_THRUSTER || type == CELL_GRAB ? 2 : type == CELL_NEURON ? 1 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
     }
     int most = rows[0] > rows[1] ? rows[0] : rows[1];
     if (rows[2] > most) most = rows[2];
@@ -965,7 +976,7 @@ static void draw_network(App *app) {
     for (int c = 0; c < 3; c++) next[c] = top + (height - rows[c] * pitch) / 2;
     uint32_t used = wiring->connected | wiring->read;
     for (int k = 0; k < g->count; k++) {
-        int type = g->cells[k].type, c = type == CELL_THRUSTER ? 2 : type == CELL_NEURON ? 1 : 0;
+        int type = g->cells[k].type, c = type == CELL_THRUSTER || type == CELL_GRAB ? 2 : type == CELL_NEURON ? 1 : 0;
         int outputs = type == CELL_EYE ? OUTPUT_COUNT : 1;
         float right = lefts[c] + (c == 0 ? 118 : 68);
         for (int o = 0; o < OUTPUT_COUNT; o++) ports[k].out[o] = (Vector2){right, next[c] + pitch * ((o < outputs ? o : 0) + 0.5f)};
@@ -1016,7 +1027,7 @@ static void draw_network(App *app) {
         }
     }
     DrawText(wiring->count ? "Yellow is positive, red negative. Click a cell to see its weights."
-                           : "No connections: thrusters use their default push.",
+                           : "No connections: thrusters and grab cells use their defaults.",
              (int)box.x + 14, (int)(box.y + box.height - 18), 10, DIM_TEXT);
 }
 
@@ -1068,17 +1079,20 @@ static const Setting CELL_SETTINGS[] = {
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
 };
 
-typedef struct { const char *title; Setting settings[7]; } SettingGroup;  // ends at the first one without a name
+typedef struct { const char *title; Setting settings[8]; } SettingGroup;  // ends at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs", {
         {"Pushing", offsetof(Params, push_upkeep), 0, 1, "%.3f", "Energy per second of a thruster at full power, on top of its upkeep."},
         {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, "%.3f", "Energy per second for each connection between cells."},
         {"New cell", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per new cell, when dividing or growing back, on top of building it."},
-        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
         {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
         {"DNA repair", offsetof(Params, dna_repair_cost), 0, 0.2f, "%.3f", "Energy per second and cell of a creature that repairs its DNA fully."},
-        {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."}}},
-    {"Wear and damage", {
+        {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
+        {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."}}},
+    {"New life, wear and damage", {
+        {"New life", offsetof(Params, new_life), 0, 1, "%.3f", "Single cells that arise per minute for every 1000 energy in cold water. The water pays for them."},
+        {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How high above the vents the water is warm. New life arises more often there, see Heat helps."},
+        {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more single cells arise in the hottest water, on top of those that arise everywhere."},
         {"Wear", offsetof(Params, wear), 0, 0.05f, "%.4f", "Damage every cell takes per second. A normal cell breaks at 1, see Toughness."},
         {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
         {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell in a creature that heals fully."},
@@ -1087,6 +1101,7 @@ static const SettingGroup GROUPS[] = {
     {"Gaining energy and seeing", {
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
         {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
+        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
         {"Digest speed", offsetof(Params, digest_rate), 0, 10, "%.1f", "Energy a mouth digests per second."},
         {"Mouth size", offsetof(Params, mouth_size), 1, 50, "%.0f", "Energy that fits in a mouth at once."},
         {"Sight", offsetof(Params, sight), 0, 40, "%.1f", "How far an eye sees that covers the largest area in all directions. A narrower view reaches farther."}}},
@@ -1095,7 +1110,8 @@ static const SettingGroup GROUPS[] = {
         {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
         {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
         {"Nudges", offsetof(Params, nudges), 0, 20, "%.1f", "Strength of the small random pushes everything gets."},
-        {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."}}},
+        {"Food sinks", offsetof(Params, food_sink), 0, 5, "%.1f", "Speed at which food falls through still water."},
+        {"Grip", offsetof(Params, grip), 0, 40, "%.1f", "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."}}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])
 
@@ -1105,7 +1121,7 @@ static float *setting_value(void *owner, const Setting *setting) { return (float
 static bool begin_page(App *app, const char *title, float *x, float *y) {
     bool typing = app->editing != NULL;  // then Escape belongs to the number
     Rectangle *box = &app->page_box;
-    box->y = app->ground >= 0 ? app->banner.y + app->banner.height + 8 : 12;
+    box->y = app->ground >= 0 ? app->banner.y + app->banner.height + 2 : 12;
     DrawRectangleRec(*box, (Color){26, 31, 40, 245});
     DrawRectangleLinesEx(*box, 1, (Color){70, 80, 95, 255});
     *x = box->x + 16;
@@ -1139,12 +1155,12 @@ static void draw_mechanics(App *app) {
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 126, 22})) help = g->help;
         }
     }
-    y += 12;
+    y += 6;
 
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 390 * (i % 2);
-        y = top + 194 * (i / 2);
+        y = top + 212 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         y += 18;
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
@@ -1217,7 +1233,7 @@ static void choose_filter(App *app, Filter filter) {
 static int filtered(const App *app, FilterKind kind) { return app->filter.kind == kind ? app->filter.value : -1; }
 
 static void draw_statistics(App *app) {
-    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight"};
+    static const char *const TRAIT_NAMES[TRAIT_COUNT] = {"Divide at", "Push", "Heal", "DNA repair", "Regrow", "Sight", "Grip"};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
@@ -1235,7 +1251,7 @@ static void draw_statistics(App *app) {
     DrawText(TextFormat("%d creatures. On average: %.1f cells, %.0f bits of DNA, %.0f s old, generation %.1f, reserve %.0f %% full", c->creatures,
                         c->avg_cells, c->avg_dna, c->avg_age, c->avg_generation, 100 * c->avg_reserve), (int)x, (int)y, 10, DIM_TEXT);
     y += 16;
-    DrawText(TextFormat("Since the start: %ld born, %ld starved, %ld wore out, %ld were killed, %ld cells broken", s->births,
+    DrawText(TextFormat("Since the start: %ld born, %ld arose from the water, %ld starved, %ld wore out, %ld were killed, %ld cells broken", s->births, s->arisen,
                         s->starved, s->aged, s->killed, s->cells_lost), (int)x, (int)y, 10, DIM_TEXT);
     y += 30;
 
@@ -1260,12 +1276,12 @@ static void draw_statistics(App *app) {
         if (!GuiIsLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) choose_filter(app, (Filter){FILTER_CELL, t, 0});
         TextCopy(tip, TextFormat("%s: %.1f %% of all cells, in %d creatures", CELL_DEFS[t].name, percent(count, c->cells), owners));
     }
-    int bar = draw_bars((Rectangle){x + 390, y, 370, 180}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false,
+    int bar = draw_bars((Rectangle){x + 390, y, 370, 200}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false,
                         " cells", app->filter.kind == FILTER_SIZE ? app->filter.value - 1 : -1, tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_SIZE, bar + 1, 0});
-    y += 200;
+    y += 218;
 
-    const float h = 106;
+    const float h = 98;
     bar = draw_bars((Rectangle){x, y, 240, h}, "Creatures by connections", c->by_wires, CENSUS_WIRES + 1, NULL, 0, true, " connections", filtered(app, FILTER_WIRES), tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_WIRES, bar, 0});
     bar = draw_bars((Rectangle){x + 260, y, 240, h}, "Neurons by function", c->neurons, NEURON_FUNCTION_COUNT, FUNCTIONS, 0, false, "", filtered(app, FILTER_NEURON), tip);
@@ -1351,7 +1367,8 @@ static void draw_ground_banner(App *app) {
 
 static void draw_grounds_list(App *app) {
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), (Color){5, 7, 10, 150});
-    float w = 640, h = 84.0f + 24 * GROUND_COUNT + 44;
+    float row = floorf(fminf(24, (GetScreenHeight() - 128.0f) / GROUND_COUNT));  // closer together if there is little space
+    float w = 640, h = 84.0f + row * GROUND_COUNT + 44;
     Rectangle box = {floorf((PANEL_W + GetScreenWidth() - w) / 2), floorf(fmaxf(0, (GetScreenHeight() - h) / 2)), w, h};
     DrawRectangleRec(box, (Color){26, 31, 40, 255});
     DrawRectangleLinesEx(box, 1, (Color){90, 102, 122, 255});
@@ -1360,9 +1377,9 @@ static void draw_grounds_list(App *app) {
     DrawText("Small worlds that show and check one mechanic at a time. Your world waits meanwhile.", (int)x, (int)y + 28, 10, DIM_TEXT);
     y += 54;
     int chosen = -1;
-    for (int i = 0; i < GROUND_COUNT; i++, y += 24) {
-        if (GuiButton((Rectangle){x, y, 130, 20}, GROUNDS[i].name)) chosen = i;
-        DrawText(GROUNDS[i].expected, (int)x + 144, (int)y + 5, 10, DIM_TEXT);
+    for (int i = 0; i < GROUND_COUNT; i++, y += row) {
+        if (GuiButton((Rectangle){x, y, 130, row - 3}, GROUNDS[i].name)) chosen = i;
+        DrawText(GROUNDS[i].expected, (int)x + 144, (int)(y + (row - 13) / 2), 10, DIM_TEXT);
     }
     y += 10;
     bool close = GuiButton((Rectangle){x, y, 130, 24}, "Cancel") || IsKeyPressed(KEY_ESCAPE);

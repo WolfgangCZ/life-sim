@@ -31,6 +31,9 @@
 #define MAX_CELLS (MAX_CREATURES * MAX_BODY_CELLS)
 #define MAX_ITEMS (MAX_CELLS + MAX_FOOD)
 
+#define TOUCH_SHARP 255
+#define TOUCH_GRIP 200
+
 #define FOOD_RADIUS 0.3f  // cells have 0.5
 
 #define SIM_DT (1.0f / 30.0f)
@@ -75,7 +78,7 @@ typedef struct {
     uint32_t conceived;  // number of children decided on so far, born or given up
     float push;        // how hard thrusters push that nothing is connected to, 0 to 1
     float upkeep;
-    float effort;      // cost of pushing per second in the last step, paid in the next one
+    float effort;      // cost of pushing and holding per second in the last step, paid in the next one
     float age;
     float dna_damage;  // grows with age and makes cells wear out faster, see Params.ageing
 
@@ -141,9 +144,12 @@ typedef struct {
     float light_depth;    // how deep it reaches
     float flow;           // speed of the water above a vent
     float vent_x[VENTS];
+    float heat_reach;     // how high above a vent the water is warm
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
     float mutation_rate;  // random changes to the DNA per division, on average
+    float new_life;       // single cells that arise per minute and 1000 energy in cold water
+    float heat_boost;     // how many times more arise at full heat, on top of that
     float nudges;         // strength of small random pushes, like Brownian motion
 
     CellStats cells[CELL_TYPE_COUNT];
@@ -167,6 +173,8 @@ typedef struct {
     float food_sink;      // speed at which food falls through still water
     float spike_damage;   // per second and unit of force
     float sight;          // how far an eye sees that covers the largest area in all directions
+    float grip;           // force that holds what a grab cell touches, at full strength
+    float grip_upkeep;    // energy per second of holding at full strength, on top of the cell's own
     float sight_cost;     // energy per second of an eye that covers the largest area
 } Params;
 
@@ -189,6 +197,7 @@ typedef struct {
     uint64_t step;
     uint32_t next_id;
     long births, deaths, cells_lost;
+    long arisen;                 // out of the water, not born
     long starved, aged, killed;  // the deaths by cause
 
     int creature_count;
@@ -205,7 +214,7 @@ typedef struct {
     float item_x[MAX_ITEMS], item_y[MAX_ITEMS];
     int item_tile[MAX_ITEMS];
     int item_owner[MAX_ITEMS];
-    bool item_sharp[MAX_ITEMS];  // a spike
+    uint8_t item_touch[MAX_ITEMS];  // what it does to others: TOUCH_SHARP, or how firmly it holds, up to TOUCH_GRIP
     int items_by_stripe[MAX_ITEMS];
     int stripe_fill[MAX_CHUNKS][MAX_STRIPES];
     int stripe_start[MAX_STRIPES + 1];
@@ -216,7 +225,7 @@ typedef struct {
     // Slightly longer than needed, because items are read in groups of four
     float sorted_x[MAX_ITEMS + 4], sorted_y[MAX_ITEMS + 4];
     int sorted_owner[MAX_ITEMS + 4];
-    bool sorted_sharp[MAX_ITEMS];
+    uint8_t sorted_touch[MAX_ITEMS];
 
     int food_count;
     Food food[MAX_FOOD];
@@ -224,6 +233,8 @@ typedef struct {
 
     Energy water[MAX_WATER_TILES];         // free energy per water tile
     int32_t water_change[MAX_WATER_TILES];  // collected during a step, then applied
+
+    float heat[MAX_WATER_TILES];  // 0 = cold, 1 = at the mouth of the strongest vent. Like light, it is not energy.
 
     // Stream function at the tile corners. Water flows along its contour lines, so it can neither
     // pile up nor run out anywhere. The flow through a tile side is the difference of its ends.

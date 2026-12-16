@@ -71,6 +71,10 @@ floor. Vents can be dragged sideways.
 - It carries dissolved energy, and so brings energy from the dark up into the light.
 - Water never piles up or runs out anywhere.
 
+**Heat.** The water above a vent is warm, shown as a reddish glow. It is hottest at the vent, follows the swaying plume and
+fades evenly to nothing 80 units above the floor. Weaker vents are cooler. Heat is not energy and not part of the budget:
+like light, it only decides how fast something happens, so far only where new life arises.
+
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
 Food sinks, at 1 unit per second in still water, and collects in piles on the floor. The flow along the
@@ -91,6 +95,7 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 2 | 0.03 |
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
 | **Eye** (white) | Sees food, creatures or light, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
+| **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
@@ -119,6 +124,7 @@ itself. Signals are numbers from -1 to 1.
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
 | **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
 | **Eye** | three outputs, see *Vision* | none |
+| **Grab** | 1 while it touches a creature, food, the floor or the surface, otherwise 0 | how firmly to hold; 0 or less lets go |
 | **Shell** | always 0 | none |
 
 - Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
@@ -167,6 +173,20 @@ of its upkeep, so equal areas always cost the same.
 
 Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters.
 
+One creature can have several eyes that see different things, each with its own connections. They all cover the same area.
+
+## Holding
+
+A grab cell pulls on every cell of another creature and every piece of food it touches, and on the floor and the surface.
+
+- At full strength it pulls with a force of 20. A thruster pushes with 12, so one is not enough to get away, but several
+  can be. What is pulled harder than that comes loose.
+- It also resists sliding along, but does not stop it completely. Holding on to the floor slows a drifting creature
+  to a fraction of its speed.
+- How firmly it holds comes from its input, or from the *Grip* trait if nothing is connected.
+- If two grab cells hold each other, only the stronger one counts.
+- It does not matter whether the other one wants it. A held creature can be carried, or pressed against a spike.
+
 ## Damage
 
 - A spike damages the cell it presses against, by 0.1 per second for each unit of force. A thruster at full
@@ -212,13 +232,13 @@ breaks, or when the worn ones no longer gain enough energy.
 Everything a creature inherits is one string of up to 1024 bits. It is read once, at birth.
 
 **Reading.** Genes can start anywhere. Reading moves along the string until it finds the marker `1000`,
-takes the gene behind it, and goes on from there. Everything in between is ignored. So any string can
+takes the gene behind it, and goes on from there. Everything in between is ignored, and so is a gene cut off by the end. So any string can
 be read, and unused stretches are raw material for later changes.
 
 | Gene | Contains | Bits, with marker |
 |---|---|---|
-| **Cell** | type, direction it faces, neuron function or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 18 |
-| **Trait** | which trait, and its value from 0 to 1 | 15 |
+| **Cell** | type, direction it faces, neuron function or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
+| **Trait** | which trait, and its value from 0 to 1 | 17 |
 | **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye | 23 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
@@ -233,6 +253,7 @@ be read, and unused stretches are raw material for later changes.
 | **Push** | how hard thrusters push that nothing is connected to | 1 |
 | **Heal**, **DNA repair**, **Regrow** | see *Wear and repair* | 0 |
 | **Sight** | how large an area each eye covers, see *Vision* | 0.5 |
+| **Grip** | how firmly grab cells hold that nothing is connected to | 1 |
 
 **Mutation** makes random changes without knowing what the bits mean: it flips a single bit, loses a piece,
 or gains a piece of up to 64 bits. A gained piece is either random or copied from elsewhere in the DNA.
@@ -242,10 +263,19 @@ All three are equally likely. *Slider: Mutation* sets how many changes happen pe
 Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body,
 including its connections.
 
-Random creatures start with 128 to 384 random bits, which is about 2 to 7 cells. About half of them
-have at least one connection.
+Random creatures start with 128 to 384 random bits, which is mostly 1 to 6 cells. About a third of them
+have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle
+
+**New life.** Single cells arise by themselves anywhere. The chance of a place is proportional to the energy dissolved in
+its water: on average 0.03 per minute for every 1000 energy. So the more energy is bound in creatures and food, the fewer.
+Heat multiplies the chance: at a vent it is 100 times higher. If all energy of the default world were in the water, about 15 per minute
+would arise all over it and about as many again near the vents, in the dark, from where the rising water carries them up.
+
+Their type is random and their DNA is 64 random bits, so it may hold more than the cell, such as traits. The water around
+the spot pays for the cell and a half full reserve. If it cannot, or something is in the way, nothing arises. A shell
+never arises alone, because it cannot hold any energy.
 
 1. **Division.** A creature builds a second body next to itself, from a mutated copy of its DNA.
    - The mutations of the next child are decided right after the last one. The child then stays the same until it
@@ -278,7 +308,7 @@ Consequences nobody programmed:
 
 Places where one simple rule stands in for something more complex in nature:
 
-- Light brings no energy of its own; it only sets how fast leaves take it from the water.
+- Light brings no energy of its own; it only sets how fast leaves take it from the water. Heat brings none either.
 - Nothing casts a shadow.
 - Only food sinks. Living creatures have no weight in the water.
 - Creatures do not disturb the flow.
@@ -289,7 +319,3 @@ Places where one simple rule stands in for something more complex in nature:
 - Eyes see through other creatures and food.
 - Energy returns from use instead of being lost as heat.
 - Fat always weighs the same, full or empty.
-
-## Not there yet
-
-Creatures cannot hold on to anything.

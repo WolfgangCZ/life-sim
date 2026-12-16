@@ -24,8 +24,10 @@ static Body touch_everything(Sim *s, int i) {
             float dx = wrap_delta(s->item_x[j] - s->item_x[k], s->width);
             float dy = s->item_y[j] - s->item_y[k];
             float d2 = dx * dx + dy * dy;
-            if (d2 < 1.0f) touch_item(s, &(Toucher){.creature = i, .cell = k - a->first_cell, .x = s->item_x[k], .y = s->item_y[k]},
-                                      s->item_owner[j], s->item_sharp[j], dx, dy, d2);
+            if (d2 < 1.0f) {
+                Toucher t = toucher(s, i, k - a->first_cell);
+                touch_item(s, &t, s->item_owner[j], s->item_touch[j], dx, dy, d2);
+            }
         }
     Body result = *a;
     *a = saved;
@@ -77,8 +79,10 @@ static void test_world(int width, int height, int steps) {
     for (int i = 0; i < s->creature_count; i++) {
         Body *b = &s->bodies[i];
         b->fx = b->fy = b->torque = 0;
-        for (int k = b->first_cell; k < b->first_cell + b->cell_count; k++)
-            touch_neighbours(s, &(Toucher){.creature = i, .cell = k - b->first_cell, .x = s->item_x[k], .y = s->item_y[k]});
+        for (int k = 0; k < b->cell_count; k++) {
+            Toucher t = toucher(s, i, k);
+            touch_neighbours(s, &t);
+        }
         Body expected_body = touch_everything(s, i);
         worst = fmaxf(worst, fabsf(b->fx - expected_body.fx));
         worst = fmaxf(worst, fabsf(b->fy - expected_body.fy));
@@ -150,6 +154,20 @@ static void test_dna(void) {
     }
     printf("      DNA of %d to %d bits, up to %d cells and %d wires, %d %% of changes show in the body\n", shortest, longest, largest, most_wires, 100 * changed / changes);
     check(valid, "any DNA gives a valid body", 0, 0);
+
+    int types[CELL_TYPE_COUNT] = {0}, rarest = INT32_MAX, commonest = 0;
+    for (int i = 0; i < 20000; i++) {
+        BodyPlan plan;
+        Wiring wiring;
+        Dna d = dna_random(&rng, 300);
+        dna_read(&d, &plan, &wiring);
+        for (int k = 0; k < plan.count; k++) types[plan.cells[k].type]++;
+    }
+    for (int i = 0; i < CELL_TYPE_COUNT; i++) {
+        if (types[i] < rarest) rarest = types[i];
+        if (types[i] > commonest) commonest = types[i];
+    }
+    check(commonest < 1.25f * rarest, "all types of cells are about equally likely", 0, 0);
     check(clean, "DNA length stays within limits", 0, 0);
 }
 

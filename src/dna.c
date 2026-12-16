@@ -7,8 +7,8 @@
 
 // --- Format ---------------------------------------------------------------
 // Genes can start anywhere. Reading moves along the string until it meets MARKER, takes the gene
-// that follows, and goes on behind it. Everything in between is ignored, and bits missing at the
-// end count as 0, so there is no such thing as invalid DNA.
+// that follows, and goes on behind it. Everything in between is ignored, and so is a gene
+// that the end of the string cuts off, so there is no such thing as invalid DNA.
 #define MARKER 1u  // the bits 1000 in the order of the string
 #define MARKER_BITS 4
 #define KIND_BITS 2   // GeneKind
@@ -16,10 +16,11 @@
 // makes a copied piece of body.
 #define BACK_BITS 3   // how many cells back
 #define SIDE_BITS 2   // on which side; if it is taken, the cell moves on in that direction
-#define TYPE_BITS 4   // CellType
-#define SETTING_BITS 3
+// More bits than needed, so that every value is about equally likely whatever their number
+#define TYPE_BITS 7   // CellType
+#define SETTING_BITS 5
 // A trait gene. If a trait is set several times, the last one counts.
-#define TRAIT_BITS 3
+#define TRAIT_BITS 5
 #define VALUE_BITS 6
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
@@ -30,7 +31,7 @@
 typedef enum { GENE_CELL, GENE_TRAIT, GENE_WIRE, GENE_KIND_COUNT } GeneKind;
 
 // What is not listed is 0
-static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f};
+static const float TRAIT_DEFAULTS[TRAIT_COUNT] = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1.0f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1.0f};
 
 #define MAX_PIECE 64   // longest piece of DNA that a mutation adds or loses, in bits
 
@@ -105,7 +106,7 @@ static void read_cell(const Dna *d, int *at, BodyPlan *p) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
     int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
     setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? SEES_COUNT : 4;
-    if (p->count >= MAX_BODY_CELLS) return;
+    if (*at > d->length || p->count >= MAX_BODY_CELLS) return;
     int x = 0, y = 0;
     if (p->count > 0) {
         const BodyCell *base = &p->cells[back < p->count ? p->count - 1 - back : 0];
@@ -124,7 +125,7 @@ static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     int from = take(d, at, END_BITS), to = take(d, at, END_BITS);
     int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
     int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT;
-    if (p->count == 0 || w->count >= MAX_WIRES) return;
+    if (*at > d->length || p->count == 0 || w->count >= MAX_WIRES) return;
     from = p->count - 1 - from % p->count;
     to = p->count - 1 - to % p->count;
     if (!takes_input(p->cells[to].type)) return;
@@ -156,7 +157,8 @@ void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
             case GENE_WIRE: read_wire(d, &at, plan, wiring); break;
             default: {
                 int trait = take(d, &at, TRAIT_BITS) % TRAIT_COUNT;
-                plan->traits[trait] = (float)take(d, &at, VALUE_BITS) / ((1 << VALUE_BITS) - 1);
+                float value = (float)take(d, &at, VALUE_BITS) / ((1 << VALUE_BITS) - 1);
+                if (at <= d->length) plan->traits[trait] = value;
             }
         }
     }

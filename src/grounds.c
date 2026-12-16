@@ -8,7 +8,7 @@
 // --- Building -------------------------------------------------------------
 // A creature drawn with letters, rows separated by '/', '.' is a gap:
 //   L leaf  M mouth  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
-//   f e l eye (food, creatures, light)
+//   f e l eye (food, creatures, light)  g grab
 // Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
 typedef struct {
     const char *shape;
@@ -16,20 +16,21 @@ typedef struct {
     float divide_at, push;  // 0 means the default here: 1
     float heal, dna_repair, regrow;
     float sight;  // 0 means 0.5
+    bool limp;    // grab cells do not hold unless something is connected
     struct { int from, to; float weight; int output; } wires[4];  // ends at the first one without a weight
 } Spec;
 
 // Creatures are numbered 1, 2, 3... in the order in which they are placed
 static void put(Sim *s, Spec spec) {
-    static const char LETTERS[] = "LM#FS>v<^arctdfel";
+    static const char LETTERS[] = "LM#FS>v<^arctdfelg";
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
                                     CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON,
-                                    CELL_EYE, CELL_EYE, CELL_EYE};
+                                    CELL_EYE, CELL_EYE, CELL_EYE, CELL_GRAB};
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
-                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT};
+                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT, 0};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
                                 [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
-                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f}};
+                                [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -199,6 +200,30 @@ static bool check_growing(const Sim *s, char *says, int size) {
     return one > 0 && more >= 3;
 }
 
+// The water above the first vent is normal, above the second empty, above the third it has three times the energy
+static void setup_new_life(Sim *s) {
+    s->params.new_life = 10;
+    s->params.heat_boost = 10;
+    s->params.heat_reach = 32;
+    s->params.water_spread = 0;
+    s->params.thrust = 0;  // or they swim elsewhere
+    for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] *= (int[]){1, 0, 3}[(i % s->water_w) * 3 / s->water_w];
+}
+static bool check_new_life(const Sim *s, char *says, int size) {
+    int arisen[3] = {0}, warm = 0, cold = 0, types = 0;
+    bool single = true;
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        if (b->generation > 0) continue;
+        arisen[(int)(b->x / WATER_TILE) * 3 / s->water_w]++;
+        *(b->y > s->height / 2 ? &warm : &cold) += 1;
+        single &= s->plans[i].count == 1;
+        types |= 1 << s->plans[i].cells[0].type;
+    }
+    snprintf(says, size, "%d in normal water, %d in empty, %d with three times the energy; %d in the warm half below, %d in the cold half above", arisen[0], arisen[1], arisen[2], warm, cold);
+    return arisen[0] > 8 && arisen[1] == 0 && arisen[2] > 1.5f * arisen[0] && cold > 5 && warm > 1.8f * cold && single && (types & (types - 1));
+}
+
 // --- Movement -------------------------------------------------------------
 static void setup_weight(Sim *s) {
     PUT("a>", 8, 12, 5);
@@ -360,6 +385,22 @@ static bool check_vision(const Sim *s, char *says, int size) {
            near_to(creature->angle[0], 0, 0.02f) && near_to(three->of[0], 0.5f, 0.01f);
 }
 
+// One creature with an eye of each type around a neuron
+static void setup_mixed(Sim *s) {
+    s->params.food_sink = 0;
+    s->params.light = 1;
+    s->params.light_depth = 64;
+    PUT("f/ae/l", 32, 30, 10, .wires = {{0, 1, 1}, {2, 1, 1}, {3, 1, 1}});
+    feed(s, 30, 24, 4);
+    PUT("F", 38, 32, 5);
+    PUT("F", 38, 30, 5);
+}
+static bool check_mixed(const Sim *s, char *says, int size) {
+    float food = signal_of(s, 1, 0), creatures = signal_of(s, 1, 2), light = signal_of(s, 1, 3);
+    snprintf(says, size, "one creature sees food: %.2f (1 piece), creatures: %.2f (2 cells), light: %.2f", food, creatures, light);
+    return near_to(food, 0.25f, 0.01f) && near_to(creatures, 0.4f, 0.01f) && light > 0.2f && light < 0.5f;
+}
+
 static void setup_narrow(Sim *s) {
     s->params.food_sink = 0;
     s->params.upkeep = 1;
@@ -396,6 +437,50 @@ static bool check_watching(const Sim *s, char *says, int size) {
     snprintf(says, size, "light: %.2f at angle %.2f, in the dark %.2f; thruster with food in sight moved %.1f, without %.1f", lit->of[0], lit->angle[0],
              dark->of[0], moved, idle);
     return near_to(lit->of[0], 0.33f, 0.05f) && lit->angle[0] > 0.1f && dark->of[0] == 0 && moved > 2 && idle == 0;
+}
+
+// --- Holding --------------------------------------------------------------
+static void setup_towing(Sim *s) {
+    s->params.upkeep = 1;
+    PUT("<g", 50, 12, 10);
+    PUT("La", 51.95f, 12, 10);
+    PUT("<g", 50, 32, 10, .limp = true);
+    PUT("La", 51.95f, 32, 10);
+    PUT("<g", 50, 52, 10);
+    PUT("a>>>>", 51.95f, 52, 10);  // stronger than the grip
+}
+static bool check_towing(const Sim *s, char *says, int size) {
+    float towed = 52.45f - body(s, 2)->x, left = 52.45f - body(s, 4)->x, gap = fabsf(body(s, 6)->x - body(s, 5)->x), cost = reserve(s, 3) - reserve(s, 1);
+    snprintf(says, size, "towed %.1f far, without holding %.1f, holding cost %.2f; four thrusters tore loose: %.0f apart", towed, left, cost, gap);
+    return towed > 5 && fabsf(left) < 1 && near_to(cost, 4 * 0.05f, 0.02f) && gap > 8;
+}
+
+static void setup_anchor(Sim *s) {
+    s->params.food_sink = 0;
+    PUT("<g", 50, 12, 10);
+    feed(s, 51.75f, 12, 4);
+    PUT("<g", 50, 28, 10, .limp = true);
+    feed(s, 51.75f, 28, 4);
+    PUT("g>", 8, 63.6f, 10);
+    PUT("g>", 36, 63.6f, 10, .limp = true);
+}
+static bool check_anchor(const Sim *s, char *says, int size) {
+    float held = s->food[0].x - body(s, 1)->x, limp = s->food[1].x - body(s, 2)->x, anchored = body(s, 3)->x - 8.5f, loose = body(s, 4)->x - 36.5f;
+    snprintf(says, size, "food is %.1f behind, without holding %.1f; on the floor a thruster moves it %.1f, without holding %.1f", held, limp, anchored, loose);
+    return held < 1.6f && limp > 5 && anchored < 0.3f * loose && loose > 5;
+}
+
+// Cos without input is always 1: the weight decides whether the cell holds
+static void setup_release(Sim *s) {
+    PUT("c<g", 49, 16, 10, .limp = true, .wires = {{0, 2, 1}});
+    PUT("La", 51.95f, 16, 10);
+    PUT("c<g", 49, 48, 10, .wires = {{0, 2, -1}});
+    PUT("La", 51.95f, 48, 10);
+}
+static bool check_release(const Sim *s, char *says, int size) {
+    float held = body(s, 2)->x - body(s, 1)->x, released = body(s, 4)->x - body(s, 3)->x;
+    snprintf(says, size, "input 1: still %.1f apart, reports touch %.0f; input -1: %.1f apart, touch %.0f", held, signal_of(s, 1, 2), released, signal_of(s, 3, 2));
+    return held < 3 && released > 5 && signal_of(s, 1, 2) == 1 && signal_of(s, 3, 2) == 0;
 }
 
 // --- Damage ---------------------------------------------------------------
@@ -499,6 +584,7 @@ const Ground GROUNDS[] = {
     {"Division", "The full one and the one that needs less divide and share what is left.", 64, 64, 2, setup_division, check_division},
     {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
+    {"New life", "Single cells arise by themselves, more of them where the water holds more energy or is warm.", 192, 64, 10, setup_new_life, check_new_life},
     {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},
     {"Push", "Half the push moves half as far and costs less.", 64, 64, 10, setup_push, check_push},
     {"Spin", "A thruster beside the centre of mass makes the body spin.", 64, 64, 4, setup_spin, check_spin},
@@ -510,9 +596,13 @@ const Ground GROUNDS[] = {
     {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
     {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
     {"Neurons", "Each function turns the input 0.5 into the right output.", 64, 64, 1, setup_neurons, check_neurons},
-    {"Vision", "Eyes report how much they see, how near and where. They do not see through their own body.", 80, 80, 1, setup_vision, check_vision},
+    {"Vision", "Eyes report how much they see, how near and where. Their body blocks the view.", 80, 80, 1, setup_vision, check_vision},
+    {"Mixed eyes", "One creature can have eyes for food, creatures and light at the same time.", 64, 64, 1, setup_mixed, check_mixed},
     {"Narrow view", "A narrow view covers the same area for the same cost, so it reaches farther.", 96, 96, 4, setup_narrow, check_narrow},
     {"Watching", "A light eye knows where up is. A food eye starts the thruster.", 64, 64, 4, setup_watching, check_watching},
+    {"Towing", "A grab cell pulls another creature along, until something pulls harder.", 64, 64, 4, setup_towing, check_towing},
+    {"Holding on", "Grab cells carry food and hold on to the floor.", 64, 64, 4, setup_anchor, check_anchor},
+    {"Letting go", "The input decides whether a grab cell holds.", 64, 64, 4, setup_release, check_release},
     {"Spikes", "A spike breaks a leaf. A shell holds. Without a spike nothing is hurt.", 64, 64, 6, setup_spike, check_spike},
     {"Falling apart", "When the middle breaks, one side lives on and the rest becomes food.", 64, 64, 8, setup_split, check_split},
     {"Ageing", "Without repair the first dies. Healing and DNA repair cost energy and extend life.", 64, 64, 150, setup_ageing, check_ageing},
@@ -531,7 +621,7 @@ double ground_start(Sim *s, const Ground *g) {
     // Everything is off until the setup switches it on
     s->params = sim_normal_params();
     s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
-    s->params.wear = s->params.ageing = 0;
+    s->params.wear = s->params.ageing = s->params.new_life = s->params.heat_reach = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;

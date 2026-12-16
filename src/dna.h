@@ -10,7 +10,7 @@
 #define MAX_DNA_BITS 1024
 #define MAX_OFFSET 7  // how far cells can be from the first one, in each direction
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
 typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
@@ -29,6 +29,7 @@ typedef enum {
     TRAIT_DNA_REPAIR,  // how much of its ageing it prevents
     TRAIT_REGROW,     // share of the reserve it spends on growing back a lost cell
     TRAIT_SIGHT,      // how large an area each eye covers
+    TRAIT_GRIP,       // how firmly grab cells hold that nothing is connected to
     TRAIT_COUNT
 } Trait;
 
@@ -69,7 +70,7 @@ static const int DX[4] = {1, 0, -1, 0};
 static const int DY[4] = {0, 1, 0, -1};
 
 // Only these can be the end of a wire
-static inline bool takes_input(int type) { return type == CELL_THRUSTER || type == CELL_NEURON; }
+static inline bool takes_input(int type) { return type == CELL_THRUSTER || type == CELL_NEURON || type == CELL_GRAB; }
 
 Dna dna_random(uint64_t *rng, int length);
 void dna_mutate(uint64_t *rng, Dna *dna);  // one random change

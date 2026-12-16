@@ -6,7 +6,7 @@ is built, it moves there.
 Every item has to fit the core rules in [CLAUDE.md](../CLAUDE.md): fast with many creatures, behaviour
 emerges instead of being scripted, and energy never appears from nowhere.
 
-**Suggestion** marks additions that are not decided. Questions are collected at the end.
+**Suggestion** marks additions that are not decided.
 
 ## Overview
 
@@ -19,9 +19,9 @@ emerges instead of being scripted, and energy never appears from nowhere.
 | 5 | Wear instead of an age timer, repair and regrowth | **built** |
 | 6 | Connections between cells, neurons | **built** |
 | 7 | Vision | **built** |
-| 8 | Grab cells | 6 to let go again |
+| 8 | Grab cells | **built** |
 
-Only step 8 is left.
+All steps are built. What comes next is not decided yet.
 
 ## 1 and 2. DNA and division
 
@@ -47,14 +47,7 @@ that block the view.
 
 ## 8. Grab cells
 
-- A cell that holds on to another creature, or to an object.
-- **Suggestion:** it holds while its input is on and lets go when it is off. Holding costs energy.
-
-Possible uses nobody has to program: holding prey, riding along, anchoring in the current.
-
-## Open questions
-
-1. **What can grab cells hold besides creatures?** Food exists already. Rocks or the sea floor would be new.
+Built, see *Holding* in [MECHANICS.md](MECHANICS.md). Rocks or other objects to hold on to would be new.
 
 ## Decided
 
