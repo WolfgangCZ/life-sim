@@ -33,7 +33,7 @@ three places:
 
 - **Water** holds dissolved energy in tiles of 4 x 4 units, each starting with 32. The flow carries it
   along, and it also spreads slowly from rich tiles to poorer neighbours.
-- **Creatures** hold energy in three forms: 4 locked in each cell, a free reserve of up to 10 per cell,
+- **Creatures** hold energy in three forms: what their cells cost to build (4 for most), a free reserve,
   and undigested food in their mouths.
 - **Food** is what dead creatures leave behind. It loses half its energy to the water every
   300 s (*slider: Food lasts*), and pieces below 0.3 dissolve completely.
@@ -71,7 +71,8 @@ floor sweeps it towards the vents, where the rising water can lift it again.
 
 ## Cells
 
-A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 to build.
+A creature is 1 to 32 connected square cells. Unless noted, a cell weighs 1, costs 4 to
+build, and lets the creature store 10 more energy in its reserve.
 
 | Cell | Rule | Upkeep per second |
 |---|---|---|
@@ -79,6 +80,8 @@ A creature is 1 to 32 connected square cells. All cells have mass 1 and cost 4 t
 | **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it | 0.06 |
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
+| **Shell** (grey) | Does nothing. Weighs 3, costs 2 to build, stores nothing | 0.01 |
+| **Fat** (pale yellow) | Stores 40 energy instead of 10. Weighs 2 | 0.03 |
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
@@ -90,6 +93,7 @@ Consequences nobody programmed:
 
 - Crowded leaves drain their tile and starve each other, which limits plant growth.
 - A thruster away from the centre of mass makes the body spin.
+- Weight makes a body slower to speed up and harder to push away, but not slower at drifting with the water.
 - A mouth behind other cells gets nothing: the body pushes the food away first.
 
 ## Connections
@@ -103,6 +107,8 @@ itself. Signals are numbers from -1 to 1.
 | **Mouth** | how full it is: 1 when full, falling to 0 while it digests | none |
 | **Thruster** | how hard it pushes | how hard to push; negative pushes backwards |
 | **Neuron** | the result of its function | any signals |
+| **Fat** | how full the reserve of the creature is, 0 to 1 | none |
+| **Shell** | always 0 | none |
 
 - Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
   cell add up to 1, so an input also stays between -1 and 1. A single connection always has weight 1 or -1.
@@ -159,7 +165,7 @@ have at least one connection.
 
 1. **Division.** When its reserve reaches the level in its DNA, a creature builds a second body next to
    itself, from a mutated copy of its DNA.
-   - It pays for the new cells (4 each) and for dividing (1 per new cell, which dissolves in the water).
+   - It pays for building the new cells and for dividing (1 per new cell, which dissolves in the water).
    - The two then share what is left equally, as far as the new one can store its half.
    - If there is not enough energy or no free space, it tries again a third of a second later, with other
      mutations. The same happens if the new DNA describes no cells at all.
@@ -195,7 +201,9 @@ Places where one simple rule stands in for something more complex in nature:
 - A creature has one reserve for its whole body, not one per cell.
 - Creatures sense only light at their leaves and food at their mouths.
 - Energy returns from use instead of being lost as heat.
+- Fat always weighs the same, full or empty.
 
 ## Not there yet
 
-Living creatures cannot be eaten or hurt, so there are no predators.
+Living creatures cannot be eaten or hurt, so there are no predators. A shell
+has nothing to protect from yet: for now it is only weight.

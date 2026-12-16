@@ -14,22 +14,25 @@
 #define TAU 6.28318530718f
 
 const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
-    //                  name      mass  build  upkeep  color
-    [CELL_LEAF]     = {"Leaf",     1.0f, 4.0f, 0.06f,  70, 200,  90,
+    //                  name      mass  build  upkeep  storage  color
+    [CELL_LEAF]     = {"Leaf",     1.0f, 4.0f, 0.06f, 10.0f,  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
-    [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 235, 160,  60,
+    [CELL_MOUTH]    = {"Mouth",    1.0f, 4.0f, 0.06f, 10.0f, 235, 160,  60,
         "Takes in food it touches and digests it bit by bit. When full, it cannot eat. Useless if other cells are in the way."},
-    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.06f,  90, 190, 250,
+    [CELL_THRUSTER] = {"Thruster", 1.0f, 4.0f, 0.06f, 10.0f,  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. An input sets how hard; a negative one reverses it."},
-    [CELL_NEURON]   = {"Neuron",   1.0f, 4.0f, 0.06f, 200, 120, 235,
+    [CELL_NEURON]   = {"Neuron",   1.0f, 4.0f, 0.06f, 10.0f, 200, 120, 235,
         "Combines the signals it receives with its function and passes on the result."},
+    [CELL_SHELL]    = {"Shell",    3.0f, 2.0f, 0.01f,  0.0f, 150, 158, 170,
+        "Does nothing and costs little, but is three times as heavy as other cells and stores no energy."},
+    [CELL_FAT]      = {"Fat",      2.0f, 4.0f, 0.03f, 40.0f, 245, 228, 140,
+        "Stores four times as much energy as other cells, but is twice as heavy. Reports how full the reserve of the creature is."},
 };
 
 // --- Tuning: life ---------------------------------------------------------
 static const float WATER_START = 32.0f;     // energy per water tile at the beginning
 static const float WATER_SPREAD = 0.1f;      // share of a difference between tiles levelled out per second
 static const float LEAF_RATE = 0.012f;       // share of the tile's energy a leaf takes per second in light 1
-static const float ENERGY_PER_CELL = 10.0f;  // storage capacity
 static const float DIVIDE_COST = 1.0f;       // energy per cell of the new body that dividing uses up
 static const float FOOD_MIN = 0.3f;          // smaller crumbs dissolve at once
 static const float PUSH_UPKEEP = 0.09f;       // energy per second of a thruster at full power, on top of the cell's own
@@ -116,6 +119,12 @@ static Energy build_cost(const BodyPlan *g) {
     return cost;
 }
 
+static Energy storage(const BodyPlan *g) {
+    Energy sum = 0;
+    for (int i = 0; i < g->count; i++) sum += ENERGY(CELL_DEFS[g->cells[i].type].storage);
+    return sum;
+}
+
 static Body body_make(uint64_t *rng, const BodyPlan *g, int wires, float x, float y, Energy energy, int generation) {
     Body b = {0};
     b.x = x;
@@ -126,7 +135,7 @@ static Body body_make(uint64_t *rng, const BodyPlan *g, int wires, float x, floa
     b.energy = energy;
     b.generation = generation;
     b.cell_count = g->count;
-    b.max_energy = ENERGY(ENERGY_PER_CELL) * g->count;
+    b.max_energy = storage(g);
     b.divide_at = (Energy)(g->traits[TRAIT_DIVIDE_AT] * (float)b.max_energy);
     b.push = g->traits[TRAIT_PUSH];
     b.max_age = (60.0f + 8.0f * g->count) * rnd_range(rng, 0.8f, 1.2f);
@@ -703,6 +712,10 @@ static void act_chunk(void *context, int begin, int end) {
                 case CELL_NEURON:
                     if (wired) signal[k] = neuron_output(cells[k].setting, in.sum[k], in.first[k]);
                     break;
+                case CELL_SHELL: break;
+                case CELL_FAT:
+                    if (wired) signal[k] = (float)b->energy / (float)b->max_energy;
+                    break;
             }
         }
     }
@@ -871,7 +884,7 @@ void sim_spawn_random(Sim *s, int count) {
         } while (c.plan.count == 0);
         float x = wrap_position(rnd(&s->rng) * s->width, s->width);
         float y = rnd_range(&s->rng, 1, s->height - 1);
-        Energy energy = ENERGY(0.5f * ENERGY_PER_CELL) * c.plan.count;
+        Energy energy = storage(&c.plan) / 2;
         if (!water_take(s, x, y, build_cost(&c.plan) + energy)) continue;
         c.body = body_make(&s->rng, &c.plan, c.wiring.count, x, y, energy, 0);
         creature_add(s, &c);

@@ -14,7 +14,7 @@ emerges instead of being scripted, and energy never appears from nowhere.
 |---|---|---|
 | 1 | DNA as a code | **built** |
 | 2 | Reproduction by division | **built** |
-| 3 | Shell and fat cells | nothing |
+| 3 | Shell and fat cells | **built** |
 | 4 | Damage per cell, spikes | 3 to be interesting |
 | 5 | Wear instead of an age timer, repair and regrowth | 4 |
 | 6 | Connections between cells, neurons | **built** |
@@ -29,11 +29,8 @@ Built, see *DNA* and *Life cycle* in [MECHANICS.md](MECHANICS.md).
 
 ## 3. Shell and fat cells
 
-- **Shell:** does nothing, costs little energy, is tough and heavy. Its price is the weight, which makes
-  the creature slower.
-- **Fat:** stores extra energy. A creature with fat survives longer without food, but has to carry it.
-
-Shell toughness only matters once there is damage (step 4).
+Built, see *Cells* in [MECHANICS.md](MECHANICS.md). Still open: how much more a shell withstands than other
+cells, once there is damage (step 4).
 
 ## 4. Damage per cell
 

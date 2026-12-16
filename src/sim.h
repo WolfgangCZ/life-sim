@@ -47,6 +47,7 @@ typedef struct {
     float mass;
     float build_cost;  // energy locked in the cell, becomes food on death
     float upkeep;      // energy per second
+    float storage;     // what it adds to the reserve the creature can hold
     uint8_t r, g, b;
     const char *description;  // shown in the inspector
 } CellDef;

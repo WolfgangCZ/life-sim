@@ -339,7 +339,7 @@ static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
         float r = b->radius, bx = b->x + ox, by = b->y;
         if (bx + r < lo.x || by + r < lo.y || bx - r > hi.x || by - r > hi.y) continue;
         // Creatures darken as they run out of energy
-        float life = 0.45f + 0.55f * fminf(1.0f, energy_value(b->energy) / (3.0f * b->cell_count));
+        float life = 0.45f + 0.55f * fminf(1.0f, (float)b->energy / (0.3f * (float)b->max_energy + 1));
         for (int k = 0; k < b->cell_count; k++) {
             const BodyCell *g = &s->plans[i].cells[k];
             const CellDef *d = &CELL_DEFS[g->type];
@@ -650,6 +650,9 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
 
     DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
     *y += 18;
+    *y += wrapped_text(def->description, x, *y, INSPECTOR_W - 32, DIM_TEXT) + 4;
+    info_row(x, y, "Weight", TextFormat("%.0f", def->mass));
+    info_row(x, y, "Stores", TextFormat("%.0f energy", def->storage));
     if (part->type == CELL_LEAF) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
@@ -699,6 +702,7 @@ static void draw_inspector(App *app) {
     info_row(x, &y, "Energy", TextFormat("%.1f of %.1f", energy_value(b->energy), energy_value(b->max_energy)));
     info_row(x, &y, "Divides at", TextFormat("%.1f energy", energy_value(b->divide_at)));
     info_row(x, &y, "Costs in total", TextFormat("%.2f energy/s", (b->upkeep + b->effort) * s->params.upkeep));
+    info_row(x, &y, "Weight", TextFormat("%.0f", 1 / b->inv_mass));
     info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
     info_row(x, &y, "Age", TextFormat("%.0f of %.0f s", b->age, b->max_age));
     y += 6;
@@ -717,7 +721,6 @@ static void draw_inspector(App *app) {
         DrawRectangle((int)x, (int)y, 10, 10, cell_color(t));
         DrawText(TextFormat("%s x %d", CELL_DEFS[t].name, count), (int)x + 18, (int)y, 10, RAYWHITE);
         y += 16;
-        y += wrapped_text(CELL_DEFS[t].description, x + 18, y, width - 18, DIM_TEXT) + 8;
     }
     box.height = y - box.y + 6;
     app->inspector = box;

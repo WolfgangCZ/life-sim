@@ -300,7 +300,30 @@ static void test_digestion(void) {
     sim_destroy(s);
 }
 
+// How far one thruster moves a body in 2 s with another cell attached behind it
+static float distance_with(int type) {
+    Sim *s = sim_create(1, 1);
+    s->params.flow = 0;
+    BodyPlan g = {.count = 2, .cells = {{0, 0, CELL_THRUSTER, 0}, {-1, 0, (uint8_t)type, 0}}, .traits = {1, 1}};
+    Body b = body_make(&s->rng, &g, 0, 300, 200, ENERGY(5), 0);
+    b.angle = b.si = 0;
+    b.co = 1;
+    creature_add(s, &(Creature){.body = b, .plan = g});
+    if (type == CELL_SHELL) check(b.max_energy == ENERGY(10), "a shell stores nothing", 640, 400);
+    if (type == CELL_FAT) check(b.max_energy == ENERGY(50), "fat stores more", 640, 400);
+    for (int i = 0; i < 60; i++) sim_step(s);
+    float moved = s->bodies[0].x - 300;
+    sim_destroy(s);
+    return moved;
+}
+
+static void test_weight(void) {
+    float normal = distance_with(CELL_NEURON), fat = distance_with(CELL_FAT), shell = distance_with(CELL_SHELL);
+    check(normal > fat && fat > shell && shell > 1, "heavier bodies are slower", 640, 400);
+}
+
 int main(void) {
+    test_weight();
     test_digestion();
     test_sinking();
     test_neurons();
