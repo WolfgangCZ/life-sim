@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < 30; i++) sim_step(s);
     }
-    printf("births %ld, deaths %ld\n", s->births, s->deaths);
+    printf("births %ld, deaths %ld, cells lost %ld\n", s->births, s->deaths, s->cells_lost);
     sim_destroy(s);
     return 0;
 }

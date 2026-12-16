@@ -15,8 +15,8 @@ emerges instead of being scripted, and energy never appears from nowhere.
 | 1 | DNA as a code | **built** |
 | 2 | Reproduction by division | **built** |
 | 3 | Shell and fat cells | **built** |
-| 4 | Damage per cell, spikes | 3 to be interesting |
-| 5 | Wear instead of an age timer, repair and regrowth | 4 |
+| 4 | Damage per cell, spikes | **built** |
+| 5 | Wear instead of an age timer, repair and regrowth | nothing |
 | 6 | Connections between cells, neurons | **built** |
 | 7 | Vision | 6, otherwise nothing can react to it |
 | 8 | Grab cells | 6 to let go again |
@@ -27,24 +27,9 @@ The order is a suggestion. Steps 3 to 5 and steps 6 to 7 are independent, so the
 
 Built, see *DNA* and *Life cycle* in [MECHANICS.md](MECHANICS.md).
 
-## 3. Shell and fat cells
+## 3 and 4. Shell, fat and spike cells, damage
 
-Built, see *Cells* in [MECHANICS.md](MECHANICS.md). Still open: how much more a shell withstands than other
-cells, once there is damage (step 4).
-
-## 4. Damage per cell
-
-- Each cell has its own health. An attack hurts only the cell it hits.
-- A destroyed cell is gone from the body. The creature lives on without it and its function.
-- **Spike:** a cell that damages cells of other creatures it touches.
-
-**Suggestions**
-- A destroyed cell becomes food, so its energy stays in the world and attacking pays off for mouths.
-- When losing a cell cuts the body in two, the smaller part dies and becomes food.
-- Damage depends on how hard the spike hits, so speed and weight matter.
-
-**Technical note:** today all cells of a creature are fixed from birth. Here the living body has to become
-separate from its genome, and mass, balance and collisions must be updated when a cell is lost.
+Built, see *Cells* and *Damage* in [MECHANICS.md](MECHANICS.md).
 
 ## 5. Wear and repair
 

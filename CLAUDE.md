@@ -15,7 +15,7 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
      atomics; births and deaths happen one after another at the end of the step.
    - No heap allocation during a step. All pools are allocated once in `sim_create`.
    - Keep per-step data (`Body`, cell arrays) small and packed. Rarely used data
-     (`Dna`, `BodyPlan`) lives in separate arrays.
+     (`Dna`, `Wiring`) lives in separate arrays. New data per creature goes into `CREATURE_ARRAYS` in `sim.h`.
    - Compute sin/cos once per creature, never per cell.
    - Draw in batches and skip what is off screen.
    - Measure before and after changing `sim_step` with `life_headless`, and report ms/step.
@@ -35,7 +35,8 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 - The simulation core (`src/sim.*`, `src/dna.*`) never includes raylib. It must run headless.
 - Same seed and same build give the same result, whatever the number of threads. Parallel code uses
   `creature_rng`, the rest `s->rng`; nothing may depend on the order in which threads finish.
-- DNA is read only at birth, and every string of bits must be readable. Mutation never looks at what the bits mean.
+- DNA is read only at birth. After that, `plans` is the living body and can lose cells (`lose_cells`), so anything
+  stored per cell must be moved there too. In the DNA, every string of bits must be readable. Mutation never looks at what the bits mean.
 - Run `life_test` after changing `sim.c`, `dna.c` or `jobs.c`.
 - The code must build with both MSVC and GCC.
 - Movement comes from physics: cells apply forces, nothing sets a position or velocity directly.

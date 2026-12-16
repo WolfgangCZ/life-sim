@@ -4,7 +4,8 @@ An artificial life simulation in C with [raylib](https://www.raylib.com/) and ra
 [The Life Engine](https://thelifeengine.net/).
 
 Creatures are built from square cells, and each type of cell does one thing: leaves take energy
-from the water where there is light, mouths eat the remains of the dead, thrusters push, neurons combine signals. Bodies move freely with real
+from the water where there is light, mouths eat the remains of the dead, thrusters push, neurons combine signals, spikes break
+the cells of others. Bodies move freely with real
 physics in a slice of an ocean, with light from above and currents rising from vents in the floor. Nothing defines what a plant or a scavenger is. There are only
 rules, mutation, and a fixed amount of energy to live on.
 

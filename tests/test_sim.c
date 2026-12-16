@@ -22,7 +22,8 @@ static Body touch_everything(Sim *s, int i) {
             float dx = wrap_delta(s->item_x[j] - s->item_x[k], s->width);
             float dy = s->item_y[j] - s->item_y[k];
             float d2 = dx * dx + dy * dy;
-            if (d2 < 1.0f) touch_item(s, i, s->item_x[k], s->item_y[k], false, s->item_owner[j], dx, dy, d2);
+            if (d2 < 1.0f) touch_item(s, &(Toucher){.creature = i, .cell = k - a->first_cell, .x = s->item_x[k], .y = s->item_y[k]},
+                                      s->item_owner[j], s->item_sharp[j], dx, dy, d2);
         }
     Body result = *a;
     *a = saved;
@@ -94,6 +95,17 @@ static void test_world(int width, int height, int steps) {
     check(inside, "creatures stay between surface and floor", width, height);
     check(balanced, "no water tile owes energy", width, height);
 
+    bool whole = true;
+    for (int i = 0; i < s->creature_count; i++) {
+        const BodyPlan *p = &s->plans[i];
+        uint32_t all = p->count == 32 ? ~0u : (1u << p->count) - 1;
+        whole &= p->count > 0 && p->count == s->bodies[i].cell_count && largest_piece(p, all) == all;
+        for (int w = 0; w < s->wirings[i].count; w++)
+            whole &= s->wirings[i].wires[w].from < p->count && s->wirings[i].wires[w].to < p->count;
+    }
+    printf("      %ld cells lost in fights\n", s->cells_lost);
+    check(whole, "bodies stay in one piece", width, height);
+
     index_items(s);
     float worst = 0;
     double net_x = 0, net_y = 0;
@@ -101,7 +113,7 @@ static void test_world(int width, int height, int steps) {
         Body *b = &s->bodies[i];
         b->fx = b->fy = b->torque = 0;
         for (int k = b->first_cell; k < b->first_cell + b->cell_count; k++)
-            touch_neighbours(s, i, s->item_x[k], s->item_y[k], false);
+            touch_neighbours(s, &(Toucher){.creature = i, .cell = k - b->first_cell, .x = s->item_x[k], .y = s->item_y[k]});
         Body expected_body = touch_everything(s, i);
         worst = fmaxf(worst, fabsf(b->fx - expected_body.fx));
         worst = fmaxf(worst, fabsf(b->fy - expected_body.fy));
@@ -322,7 +334,65 @@ static void test_weight(void) {
     check(normal > fat && fat > shell && shell > 1, "heavier bodies are slower", 640, 400);
 }
 
+// A heavy creature with a spike is driven into another one for 3 s. Returns the cells it broke off.
+static int attack(int target, float speed) {
+    Sim *s = sim_create(1, 1);
+    s->params.flow = s->params.light = 0;
+    BodyPlan spike = {.count = 2, .cells = {{0, 0, CELL_SPIKE, 0}, {-1, 0, CELL_SHELL, 0}}, .traits = {1, 1}};
+    BodyPlan prey = {.count = 3, .cells = {{0, 0, (uint8_t)target, 0}, {1, 0, CELL_FAT, 0}, {2, 0, CELL_FAT, 0}}, .traits = {1, 1}};
+    Body a = body_make(&s->rng, &spike, 0, 99, 200, ENERGY(5), 0), b = body_make(&s->rng, &prey, 0, 102.2f, 200, ENERGY(20), 0);
+    a.angle = a.si = b.angle = b.si = 0;
+    a.co = b.co = 1;
+    creature_add(s, &(Creature){.body = a, .plan = spike});
+    creature_add(s, &(Creature){.body = b, .plan = prey});
+    SimStats before = sim_stats(s);
+    for (int i = 0; i < 90; i++) {
+        for (int k = 0; k < s->creature_count; k++)
+            if (s->bodies[k].id == 1) s->bodies[k].vx = speed;
+        sim_step(s);
+    }
+    SimStats after = sim_stats(s);
+    check(before.energy_living + before.energy_food + before.energy_water == after.energy_living + after.energy_food + after.energy_water, "fighting keeps all energy", 640, 400);
+    int lost = (int)s->cells_lost;
+    sim_destroy(s);
+    return lost;
+}
+
+// The middle cell breaks: the larger part lives on in the same place, with its wires
+static void test_split(void) {
+    Sim *s = sim_create(1, 1);
+    BodyPlan g = {.count = 6, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_MOUTH, 0}, {2, 0, CELL_SHELL, 0}, {3, 0, CELL_LEAF, 0},
+                                        {4, 0, CELL_NEURON, 0}, {4, 1, CELL_THRUSTER, 1}}, .traits = {1, 1}};
+    Wiring w = {.count = 3, .connected = 1u << 4 | 1u << 5, .wires = {{0, 4, WEIGHT_ONE / 2}, {3, 4, -WEIGHT_ONE / 2}, {4, 5, WEIGHT_ONE}}};
+    Body b = body_make(&s->rng, &g, 3, 300, 200, ENERGY(25), 0);
+    b.spin = 1;
+    creature_add(s, &(Creature){.body = b, .plan = g, .wiring = w});
+    s->contents[0].of[1] = ENERGY(3);
+    s->damage[0].of[2] = 5;
+    float x0, y0, x1, y1;
+    body_cell_position(&s->bodies[0], &g.cells[5], &x0, &y0);
+    SimStats before = sim_stats(s);
+    bool lives = lose_cells(s, 0);
+    SimStats after = sim_stats(s);
+    const BodyPlan *p = &s->plans[0];
+    const Wiring *r = &s->wirings[0];
+    body_cell_position(&s->bodies[0], &p->cells[2], &x1, &y1);
+    check(lives && p->count == 3 && p->cells[0].type == CELL_LEAF && p->cells[1].type == CELL_NEURON && p->cells[2].type == CELL_THRUSTER && s->food_count == 3, "the larger part survives, the rest is food", 640, 400);
+    check(fabsf(x0 - x1) < 1e-3f && fabsf(y0 - y1) < 1e-3f, "surviving cells stay in place", 640, 400);
+    check(r->count == 2 && r->wires[0].from == 0 && r->wires[0].to == 1 && r->wires[0].weight == -WEIGHT_ONE && r->wires[1].from == 1 && r->wires[1].to == 2, "their wires survive, with balanced weights", 640, 400);
+    check(before.energy_living + before.energy_food + before.energy_water == after.energy_living + after.energy_food + after.energy_water && s->bodies[0].energy <= s->bodies[0].max_energy, "splitting keeps all energy", 640, 400);
+    sim_destroy(s);
+}
+
+static void test_damage(void) {
+    int soft = attack(CELL_LEAF, 3), shell = attack(CELL_SHELL, 3), gentle = attack(CELL_LEAF, 0.2f);
+    printf("      cells lost: leaf in front %d, shell in front %d, pushed gently %d\n", soft, shell, gentle);
+    check(soft > 0 && shell == 0 && gentle == 0, "spikes break cells, less so shells or when slow", 640, 400);
+}
+
 int main(void) {
+    test_damage();
+    test_split();
     test_weight();
     test_digestion();
     test_sinking();

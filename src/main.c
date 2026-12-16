@@ -95,10 +95,14 @@ static void restart(App *app, uint64_t seed) {
     app->next_stats = 0;
 }
 
-static int find_selected(const App *app) {
+static int find_selected(App *app) {
     if (app->selected_id)
         for (int i = 0; i < app->sim->creature_count; i++)
-            if (app->sim->bodies[i].id == app->selected_id) return i;
+            if (app->sim->bodies[i].id == app->selected_id) {
+                int cells = app->sim->bodies[i].cell_count;  // it may have lost some
+                if (app->selected_part >= cells) app->selected_part = cells - 1;
+                return i;
+            }
     return -1;
 }
 
@@ -320,7 +324,7 @@ static void draw_scenery(const App *app, float ox) {
 }
 
 // Draws one copy of the world moved sideways by ox; lo and hi are the visible area
-static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
+static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
     const Sim *s = app->sim;
     bool details = app->camera.zoom > 5.0f;
 
@@ -369,7 +373,7 @@ static void draw_objects(const App *app, float ox, Vector2 lo, Vector2 hi) {
     }
 }
 
-static void draw_world(const App *app) {
+static void draw_world(App *app) {
     const Sim *s = app->sim;
     float w = s->width, h = s->height, px = 1 / app->camera.zoom;
     Vector2 lo = GetScreenToWorld2D((Vector2){PANEL_W, 0}, app->camera);
@@ -530,6 +534,7 @@ static void draw_panel(App *app) {
     text_row(&y, "Newest generation", TextFormat("%d", st->max_generation));
     text_row(&y, "Food pieces", TextFormat("%d", st->food));
     double total = st->energy_living + st->energy_food + st->energy_water;
+    text_row(&y, "Cells lost in fights", TextFormat("%ld", s->cells_lost));
     text_row(&y, "Energy total", TextFormat("%.0f", total));
     text_row(&y, "  living / food / water", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total,
                                                   100 * st->energy_food / total, 100 * st->energy_water / total));
@@ -651,6 +656,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
     *y += 18;
     *y += wrapped_text(def->description, x, *y, INSPECTOR_W - 32, DIM_TEXT) + 4;
+    info_row(x, y, "Health", TextFormat("%.0f %%", 100 * (1 - s->damage[creature].of[app->selected_part] / def->toughness)));
     info_row(x, y, "Weight", TextFormat("%.0f", def->mass));
     info_row(x, y, "Stores", TextFormat("%.0f energy", def->storage));
     if (part->type == CELL_LEAF) {

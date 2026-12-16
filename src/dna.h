@@ -9,7 +9,7 @@
 #define MAX_WIRES 32
 #define MAX_DNA_BITS 1024
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
 typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
@@ -62,5 +62,6 @@ Dna dna_random(uint64_t *rng, int length);
 void dna_mutate(uint64_t *rng, Dna *dna);  // one random change
 // Any DNA can be read, but it may describe no cells at all
 void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
+void balance_weights(Wiring *wiring);  // makes the sizes of all weights into one cell add up to 1
 
 #endif

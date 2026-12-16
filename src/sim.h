@@ -48,6 +48,7 @@ typedef struct {
     float build_cost;  // energy locked in the cell, becomes food on death
     float upkeep;      // energy per second
     float storage;     // what it adds to the reserve the creature can hold
+    float toughness;   // damage it withstands
     uint8_t r, g, b;
     const char *description;  // shown in the inspector
 } CellDef;
@@ -77,6 +78,7 @@ typedef struct {
     int generation;
     uint32_t id;
     bool reaches_food;
+    bool injured;  // a cell broke in this step
     bool wired;  // has connections, so its signals matter
 } Body;
 
@@ -94,6 +96,12 @@ typedef struct { float of[MAX_BODY_CELLS]; } Signals;
 // Food being digested in each mouth
 typedef struct { Energy of[MAX_BODY_CELLS]; } Contents;
 #define MOUTH_SIZE 10.0f  // energy that fits in a mouth
+
+typedef struct { float of[MAX_BODY_CELLS]; } Damage;  // a cell breaks when it reaches its toughness
+
+// Everything stored per creature, each kind in its own array: X(type, name)
+#define CREATURE_ARRAYS(X) X(Body, bodies) X(BodyPlan, plans) X(Dna, dna) X(Wiring, wirings) \
+    X(Signals, signals) X(Contents, contents) X(Damage, damage)
 
 typedef struct {
     float x, y, vx, vy;
@@ -123,21 +131,13 @@ typedef struct {
     double time;
     uint64_t step;
     uint32_t next_id;
-    long births, deaths;
+    long births, deaths, cells_lost;
 
     int creature_count;
-    Body *bodies;
-    BodyPlan *plans;
-    Dna *dna;
-    Wiring *wirings;
-    Signals *signals;
-    Contents *contents;
-    Body *spare_bodies;       // targets when creatures are reordered
-    BodyPlan *spare_plans;
-    Dna *spare_dna;
-    Wiring *spare_wirings;
-    Signals *spare_signals;
-    Contents *spare_contents;
+    // plans holds the living body, which can lose cells. The DNA still describes all of it.
+#define X(type, name) type *name, *spare_##name;  // spare: target when creatures are reordered
+    CREATURE_ARRAYS(X)
+#undef X
     int order[MAX_CREATURES];
     uint8_t event[MAX_CREATURES];  // what happened to a creature in this step
 
@@ -147,6 +147,7 @@ typedef struct {
     float item_x[MAX_ITEMS], item_y[MAX_ITEMS];
     int item_tile[MAX_ITEMS];
     int item_owner[MAX_ITEMS];
+    bool item_sharp[MAX_ITEMS];  // a spike
     int items_by_stripe[MAX_ITEMS];
     int stripe_fill[MAX_CHUNKS][MAX_STRIPES];
     int stripe_start[MAX_STRIPES + 1];
@@ -157,6 +158,7 @@ typedef struct {
     // Slightly longer than needed, because items are read in groups of four
     float sorted_x[MAX_ITEMS + 4], sorted_y[MAX_ITEMS + 4];
     int sorted_owner[MAX_ITEMS + 4];
+    bool sorted_sharp[MAX_ITEMS];
 
     int food_count;
     Food food[MAX_FOOD];

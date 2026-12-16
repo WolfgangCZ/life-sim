@@ -129,8 +129,7 @@ static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     w->connected |= 1u << to;
 }
 
-// Scales the weights so that the sizes of all that end in the same cell add up to 1
-static void balance_weights(Wiring *w) {
+void balance_weights(Wiring *w) {
     int sum[MAX_BODY_CELLS] = {0};
     for (int i = 0; i < w->count; i++) sum[w->wires[i].to] += abs(w->wires[i].weight);
     for (int i = 0; i < w->count; i++)

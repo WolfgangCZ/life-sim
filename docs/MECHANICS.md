@@ -80,8 +80,9 @@ build, and lets the creature store 10 more energy in its reserve.
 | **Mouth** (orange) | Takes in food it touches, up to 10 energy, and digests 1 per second. If several mouths touch the same piece, the closest gets it | 0.06 |
 | **Thruster** (blue) | Pushes the body in the direction it faces. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
 | **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
-| **Shell** (grey) | Does nothing. Weighs 3, costs 2 to build, stores nothing | 0.01 |
+| **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
 | **Fat** (pale yellow) | Stores 40 energy instead of 10. Weighs 2 | 0.03 |
+| **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
 
 **Digesting.** Food stays in the mouth until it is digested. Of every bit, 90 % goes to the creature's reserve
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
@@ -108,6 +109,7 @@ itself. Signals are numbers from -1 to 1.
 | **Thruster** | how hard it pushes | how hard to push; negative pushes backwards |
 | **Neuron** | the result of its function | any signals |
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
+| **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
 | **Shell** | always 0 | none |
 
 - Every connection has a weight, which can be negative. The sizes of all weights that lead into the same
@@ -124,6 +126,23 @@ itself. Signals are numbers from -1 to 1.
 | **Divide** | the first input divided by all others together, or 0 if they add up to 0 |
 
 Results are limited to -1 to 1.
+
+## Damage
+
+- A spike damages the cell it presses against, by 0.1 per second for each unit of force. A thruster at full
+  power pushes with 12, so it needs a bit under a second to break a normal cell. Ramming at speed does the
+  same in an instant, and more weight behind it helps.
+- A cell breaks after taking 1 damage, a shell after 5. Damage does not heal yet.
+- Spikes hurt any other creature, including relatives, but never their own body. Two spikes that meet damage
+  each other.
+- A broken cell leaves the body and becomes food. The food holds what the cell cost to build, its share of the
+  creature's reserve, and, for a mouth, what was in it.
+- If the body falls apart, the largest piece lives on, and the cells of the others become food too.
+- Connections of lost cells are gone. A thruster that loses all its inputs goes back to its default push.
+- The DNA is not affected: offspring are complete again.
+
+Hurting others costs no energy in itself. What costs is the spike and the pushing. It also brings nothing in
+itself: someone still has to eat the pieces.
 
 ## DNA
 
@@ -169,8 +188,8 @@ have at least one connection.
    - The two then share what is left equally, as far as the new one can store its half.
    - If there is not enough energy or no free space, it tries again a third of a second later, with other
      mutations. The same happens if the new DNA describes no cells at all.
-2. **Death.** It comes from running out of energy or from old age (about 60 s + 8 s per cell, ±20 %).
-   Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
+2. **Death.** It comes from running out of energy, from old age (about 60 s + 8 s per cell, ±20 %), or from
+   losing the last cell. Every cell becomes a piece of food, and the remaining reserve is shared among the pieces.
 
 Consequences nobody programmed:
 
@@ -205,5 +224,4 @@ Places where one simple rule stands in for something more complex in nature:
 
 ## Not there yet
 
-Living creatures cannot be eaten or hurt, so there are no predators. A shell
-has nothing to protect from yet: for now it is only weight.
+Lost cells do not grow back and damage does not heal. Creatures cannot see.
