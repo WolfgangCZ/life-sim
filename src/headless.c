@@ -1,6 +1,7 @@
-// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads]
+// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat]
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "jobs.h"
 #include "sim.h"
@@ -16,6 +17,7 @@ int main(int argc, char **argv) {
 
     Sim *s = sim_create(seed, threads);
     if (!s) return 1;
+    if (argc > 7 && strcmp(argv[7], "flat") == 0) sim_set_world(s, WORLD_FLAT);
     sim_reset(s, seed, width, height, count);
 
     int report = seconds > 12 ? seconds / 12 : 1;

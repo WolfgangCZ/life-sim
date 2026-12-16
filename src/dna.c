@@ -129,8 +129,9 @@ static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     from = p->count - 1 - from % p->count;
     to = p->count - 1 - to % p->count;
     if (!takes_input(p->cells[to].type)) return;
-    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight,
-                                   (uint8_t)(p->cells[from].type == CELL_EYE ? output : OUTPUT_MAIN)};
+    int type = p->cells[from].type;
+    if (type == CELL_EYESPOT && output == OUTPUT_NEAR) output = OUTPUT_ANGLE;  // so that both it has are equally likely
+    w->wires[w->count++] = (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight, (uint8_t)(has_output(type, output) ? output : OUTPUT_MAIN)};
     w->connected |= 1u << to;
     w->read |= 1u << from;
 }

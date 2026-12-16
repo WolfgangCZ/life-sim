@@ -16,12 +16,24 @@ which everything else is switched off.
 
 ## World
 
-The world is a vertical slice of an ocean, with the surface at the top and the floor at the bottom.
-Both are solid. Left and right are connected: whatever leaves on one side enters on the other, and
+There are two kinds of world, chosen in the *New world* window that Restart opens:
+
+| | Ocean | Flat |
+|---|---|---|
+| Seen | from the side | from above |
+| Light | comes from the surface | a single light in the middle, which can be dragged elsewhere |
+| Food and heavy bodies | sink | stay where they are |
+| Water | rises from three vents on the floor | is still; *Flow* makes it turn around the light |
+| Top and bottom | surface and floor | walls |
+
+That is all that differs, and it can be changed afterwards. Everything below describes the ocean; where a flat world is different, it
+says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there; all other numbers stay as they are.
+
+In both, top and bottom are solid. Left and right are connected: whatever leaves on one side enters on the other, and
 creatures touch, eat and divide across that edge as anywhere else.
 
 Width (64 to 1920), height (64 to 1200) and the number of random creatures at the start are chosen
-in the *New world* window that Restart opens. Sizes are rounded down to a multiple of 4.
+in the same window. Sizes are rounded down to a multiple of 4.
 
 ## Energy
 
@@ -58,6 +70,8 @@ evenly to nothing at a certain depth (*slider: Light depth*, 220 at the start, o
 
     light = strength x (1 - y / depth)
 
+In a flat world it fades in the same way with the distance from the light, in all directions (*slider: Light reach*, 250 at the start).
+
 Light adds no energy to the world. It only sets how fast leaves can draw energy from the water. Below
 that depth leaves do not work at all, so creatures there live on their reserve or on food.
 
@@ -70,10 +84,11 @@ floor. Vents can be dragged sideways.
 - The flow pulls creatures and food along. Thrusters push against it.
 - It carries dissolved energy, and so brings energy from the dark up into the light.
 - Water never piles up or runs out anywhere.
+- In a flat world there are no vents. The same slider, 0 at the start, makes the water turn around the light, clockwise.
 
 **Heat.** The water above a vent is warm, shown as a reddish glow. It is hottest at the vent, follows the swaying plume and
 fades evenly to nothing 80 units above the floor. Weaker vents are cooler. Heat is not energy and not part of the budget:
-like light, it only decides how fast something happens, so far only where new life arises.
+like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* warms the water around its light.
 
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
@@ -94,8 +109,9 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
 | **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 2 | 0.03 |
 | **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
-| **Eye** (white) | Sees food, creatures or light, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
+| **Eye** (white) | Sees food or creatures, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
 | **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
+| **Eyespot** (indigo) | Senses how bright it is and where the light comes from, see *Sensing light* | 0.01 |
 
 **Eating.** A mouth can eat **food** it finds and **prey**, which it bites off other creatures. How well it does with each is set in the
 DNA: two percentages that always add up to 100, such as 70 % of food and 30 % of prey. That is the share it can use of what it
@@ -142,6 +158,7 @@ itself. Signals are numbers from -1 to 1.
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
 | **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
 | **Eye** | three outputs, see *Vision* | none |
+| **Eyespot** | two outputs, see *Sensing light* | none |
 | **Grab** | 1 while it touches a creature, food, the floor or the surface, otherwise 0 | how firmly to hold; 0 or less lets go |
 | **Shell** | always 0 | none |
 
@@ -162,7 +179,7 @@ Results are limited to -1 to 1.
 
 ## Vision
 
-Each eye sees one kind of thing, set in the DNA: **food**, **other creatures** or **light**.
+Each eye sees one kind of thing, set in the DNA: **food** or **other creatures**. It does not need light for that.
 
 **View.** An eye looks in all directions, but not through the cells of its own body. One cell beside it takes away a
 quarter of the view. In a pocket with cells on three sides and at the front corners, 45 degrees are left. Other creatures and
@@ -178,11 +195,11 @@ of its upkeep, so equal areas always cost the same.
 
 **Outputs.** Each connection that starts at an eye carries one of three, chosen in its gene:
 
-| Output | Eye for food or creatures | Eye for light |
-|---|---|---|
-| **How much** | n / (n + 3) for n pieces of food or cells of creatures in view, so three give 0.5 | average light in view: light / (1 + light) |
-| **Near** | how near the nearest one is: 1 = here, 0 = at the edge of the view or nothing there | brightest light in view, on the same scale |
-| **Angle** | where the nearest one is: 0 = middle of the view, -1 and 1 = its edges | where the light comes from, in the same way |
+| Output | Value |
+|---|---|
+| **How much** | n / (n + 3) for n pieces of food or cells of creatures in view, so three give 0.5 |
+| **Near** | how near the nearest one is: 1 = here, 0 = at the edge of the view or nothing there |
+| **Angle** | where the nearest one is: 0 = middle of the view, -1 and 1 = its edges |
 
 - The angle grows clockwise, seen on the screen. For an eye with a free view all around, 0 is the direction that is *right* for the body.
 - If nothing is in view, all three are 0.
@@ -192,6 +209,21 @@ of its upkeep, so equal areas always cost the same.
 Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters.
 
 One creature can have several eyes that see different things, each with its own connections. They all cover the same area.
+
+## Sensing light
+
+An eyespot senses light where it is. It has no view, so other cells around it do not matter. It faces one of four directions, set in
+the DNA and shown by its yellow spot. Each connection that starts at it carries one of two outputs, chosen in its gene:
+
+| Output | Value |
+|---|---|
+| **Light** | how bright it is: light / (1 + light), the same as a leaf reports |
+| **Light angle** | where the light comes from: 0 = from where it faces, 0.5 = a quarter turn clockwise of that, -0.5 = a quarter turn the other way, -1 or 1 = from behind |
+
+- In the ocean the light comes from straight above, in a flat world from its light.
+- In the dark, both are 0.
+- The angle is as clear in dim light as in bright light.
+- Through a Cos neuron, the angle becomes 1 when facing the light, 0 sideways and -1 when facing away.
 
 ## Holding
 
@@ -255,9 +287,9 @@ be read, and unused stretches are raw material for later changes.
 
 | Gene | Contains | Bits, with marker |
 |---|---|---|
-| **Cell** | type, direction it faces, neuron function or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
+| **Cell** | type, direction it faces, neuron function, diet or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
 | **Trait** | which trait, and its value from 0 to 1 | 17 |
-| **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye | 23 |
+| **Connection** | from which cell, to which cell, its weight, and which output it carries if it starts at an eye or eyespot | 23 |
 
 - If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
   always in one piece.
@@ -330,7 +362,8 @@ Consequences nobody programmed:
 A lineage is everyone who descends from the same first ancestor: a creature that was there at the start, or a single cell
 that arose from the water. A child always belongs to the lineage of its parent, however much it mutates. The game only
 counts lineages, they have no effect on anything. The Lineages window (key L) ranks them by how many are alive now, by how
-long they have lasted, and by how many were ever alive at once. For the last two it also remembers the best 8 extinct ones.
+long they have lasted, and by how many were ever alive at once. For each it shows the three most common
+bodies and the largest one. Members of a lineage can look very different, so even the most common body may be rare. For the last two orders it also remembers the best 8 extinct ones.
 
 ## Shortcuts
 

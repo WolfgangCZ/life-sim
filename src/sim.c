@@ -30,14 +30,16 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
     [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.0f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
     [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.0f, 1.0f}, 236, 242, 248,
-        "Sees food, creatures or light, but not through its own body. The narrower the view, the farther it sees."},
+        "Sees food or creatures, but not through its own body. The narrower the view, the farther it sees."},
     [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.0f, 1.0f},  20, 165, 165,
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
+    [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.0f, 1.0f},  95,  90, 215,
+        "Senses how bright it is, and in which direction the light comes from, measured from the side with the yellow spot. Sees nothing else."},
 };
 
-Params sim_normal_params(void) {
+Params sim_normal_params(WorldKind world) {
     Params p = {
-        .light = 1.5f, .light_depth = 220, .flow = 4.0f, .vent_x = {130, 310, 520},
+        .world = world, .light = 1.5f, .light_depth = 220, .light_x = 320, .light_y = 200, .flow = 4.0f, .vent_x = {130, 310, 520},
         .upkeep = 1.0f, .food_half_life = 300, .mutation_rate = 0.5f, .new_life = 0.03f, .heat_boost = 100.0f, .heat_reach = 80.0f, .nudges = 3.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
@@ -48,6 +50,10 @@ Params sim_normal_params(void) {
         .grip = 20.0f, .grip_upkeep = 0.05f,
     };
     for (int t = 0; t < CELL_TYPE_COUNT; t++) p.cells[t] = CELL_DEFS[t].normal;
+    if (world == WORLD_FLAT) {
+        p.light_depth = 250;
+        p.flow = p.heat_reach = p.food_sink = p.sink = 0;
+    }
     return p;
 }
 
@@ -1141,23 +1147,6 @@ static View view_of(const Sim *s, const BodyPlan *plan, int eye) {
     return v;
 }
 
-// Light has no place where it is, so the eye takes samples all over its view
-static void look_for_light(const Sim *s, const Body *b, const View *v, float y, float *sum, float *best, float *dx, float *dy) {
-    *sum = *best = *dx = *dy = 0;
-    for (int k = 0; k < VIEW_DIRECTIONS; k++) {
-        if (!(v->open >> k & 1)) continue;
-        float x_part = (s->view_x[k] + s->view_x[k + 1]) / 2, y_part = (s->view_y[k] + s->view_y[k + 1]) / 2;
-        float down = (x_part * b->si + y_part * b->co) * v->range;
-        for (int ring = 0; ring < 2; ring++) {  // each stands for half of the area
-            float light = sim_light(s, clampf(y + down * (ring ? 0.87f : 0.5f), 0, s->height));
-            *sum += light / (2 * v->open_count);
-            *best = fmaxf(*best, light);
-            *dx += x_part * light;
-            *dy += y_part * light;
-        }
-    }
-}
-
 // Goes through everything in the tiles that the view covers
 static int look_for_things(const Sim *s, int creature, const View *v, bool food, float x, float y, float *nearest, float *dx, float *dy) {
     const Body *b = &s->bodies[creature];
@@ -1216,12 +1205,7 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
     Signals *out = &s->signals[creature];
     View v = view_of(s, plan, eye);
     float amount = 0, near_by = 0, dx = 0, dy = 0;
-    if (v.range > 0 && plan->cells[eye].setting == SEES_LIGHT) {
-        float light, best;
-        look_for_light(s, &s->bodies[creature], &v, y, &light, &best, &dx, &dy);
-        amount = light / (1 + light);
-        near_by = best / (1 + best);
-    } else if (v.range > 0) {
+    if (v.range > 0) {
         float nearest;
         int seen = look_for_things(s, creature, &v, plan->cells[eye].setting == SEES_FOOD, x, y, &nearest, &dx, &dy);
         amount = seen / (seen + SEEN_HALF);
@@ -1234,6 +1218,12 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
 }
 
 // --- Cell behaviour -------------------------------------------------------
+// Where the light comes from, in turns clockwise on the screen, 0 = from the right
+static float light_direction(const Sim *s, float x, float y) {
+    if (s->params.world == WORLD_OCEAN) return -0.25f;
+    return atan2f(s->params.light_y - y, wrap_delta(s->params.light_x - x, s->width)) / TAU;
+}
+
 // Changes to the water that a thread has collected for one tile and not handed in yet.
 // Speed: handing in is an atomic operation. That is slow, and it stops the processor from working on
 // several cells at the same time. The cells of a creature and of its neighbours mostly lie in the same
@@ -1325,7 +1315,7 @@ static void act_chunk(void *context, int begin, int end) {
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
-                    float light = sim_light(s, y);
+                    float light = sim_light(s, x, y);
                     float share = leaf_share * light * health;
                     int tile = water_at(s, x, y);
                     Energy offered = (Energy)((float)s->water[tile] * share);
@@ -1364,6 +1354,13 @@ static void act_chunk(void *context, int begin, int end) {
                     break;
                 case CELL_EYE:
                     if (wired && (s->step + b->id) % EYE_STEPS == 0 && s->wirings[i].read >> k & 1) look(s, i, k, x, y, health);
+                    break;
+                case CELL_EYESPOT:
+                    if (wired) {
+                        float light = sim_light(s, x, y), turns = light_direction(s, x, y) - 0.25f * cells[k].setting - b->angle / TAU;
+                        signal[k] = health * light / (1 + light);
+                        s->signals[i].angle[k] = light > 0 ? health * 2 * (turns - floorf(turns + 0.5f)) : 0;
+                    }
                     break;
                 case CELL_GRAB:  // holds in touch_item
                     b->effort += s->params.grip_upkeep * touch.touch / TOUCH_GRIP;
@@ -1471,6 +1468,19 @@ static float plume_sway(const Sim *s, int vent, float rise) {
     return SWAY * rise * sinf(5.0f * rise - SWAY_SPEED * (float)s->time + 2.0f * vent);
 }
 
+// In a flat world the water can turn around the light, clockwise on the screen. It is fastest between the
+// light and the nearer of the two walls and still at the walls.
+static void update_whirl_rows(void *context, int begin, int end) {
+    Sim *s = context;
+    float middle = clampf(s->params.light_y, 1, s->height - 1);
+    float most = s->params.flow * fminf(middle, s->height - middle) * 4 / TAU;
+    for (int row = begin; row < end; row++) {
+        float y = (float)(row * WATER_TILE), from_wall = sinf(TAU / 4 * (y < middle ? y / middle : (s->height - y) / (s->height - middle)));
+        for (int i = 0; i < s->water_w; i++)
+            s->stream[row * s->water_w + i] = most * from_wall * from_wall * 0.5f * (1 + cosf(TAU * (i * WATER_TILE - s->params.light_x) / s->width));
+    }
+}
+
 static void update_stream_rows(void *context, int begin, int end) {
     Sim *s = context;
     float half_plume = PLUME_WIDTH * 0.8862f;  // integral of exp(-(x / PLUME_WIDTH)^2) from 0 to infinity
@@ -1491,6 +1501,15 @@ static void update_stream_rows(void *context, int begin, int end) {
     }
 }
 
+static void update_warm_light_rows(void *context, int begin, int end) {
+    Sim *s = context;
+    for (int row = begin; row < end; row++)
+        for (int i = 0; i < s->water_w; i++) {
+            float dx = wrap_delta((i + 0.5f) * WATER_TILE - s->params.light_x, s->width), dy = (row + 0.5f) * WATER_TILE - s->params.light_y;
+            s->heat[row * s->water_w + i] = fmaxf(0, 1 - sqrtf(dx * dx + dy * dy) / (s->params.heat_reach + 1e-6f));
+        }
+}
+
 // Heat follows the plumes and fades evenly with height
 static void update_heat_rows(void *context, int begin, int end) {
     Sim *s = context;
@@ -1509,8 +1528,9 @@ static void update_heat_rows(void *context, int begin, int end) {
 }
 
 static void update_flow(Sim *s) {
-    jobs_run(s->jobs, s->water_h + 1, 8, update_stream_rows, s);
-    jobs_run(s->jobs, s->water_h, 8, update_heat_rows, s);
+    bool flat = s->params.world == WORLD_FLAT;
+    jobs_run(s->jobs, s->water_h + 1, 8, flat ? update_whirl_rows : update_stream_rows, s);
+    jobs_run(s->jobs, s->water_h, 8, flat ? update_warm_light_rows : update_heat_rows, s);
 }
 
 // Energy moving from tile a to its neighbour b when the given share of a tile flows that way
@@ -1685,6 +1705,19 @@ bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy) {
 
 void sim_drop_food(Sim *s, float x, float y, Energy energy) { food_drop(s, x, y, energy); }
 
+void sim_set_world(Sim *s, WorldKind world) {
+    Params normal = sim_normal_params(world), *p = &s->params;
+    p->world = world;
+    p->light_depth = normal.light_depth * s->height / 400;
+    p->light_x = normal.light_x * s->width / 640;
+    p->light_y = normal.light_y * s->height / 400;
+    p->flow = normal.flow;
+    p->heat_reach = normal.heat_reach;
+    p->food_sink = normal.food_sink;
+    p->sink = normal.sink;
+    update_flow(s);
+}
+
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count) {
     s->water_w = clampi(width, WORLD_MIN, WORLD_MAX_W) / WATER_TILE;
     s->water_h = clampi(height, WORLD_MIN, WORLD_MAX_H) / WATER_TILE;
@@ -1694,6 +1727,8 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->width = (float)(s->water_w * WATER_TILE);
     s->height = (float)(s->water_h * WATER_TILE);
     s->params.light_depth *= s->height / old_height;
+    s->params.light_x *= s->width / old_width;
+    s->params.light_y *= s->height / old_height;
     for (int i = 0; i < VENTS; i++) s->params.vent_x[i] *= s->width / old_width;
 
     s->seed = s->rng = seed;
@@ -1726,7 +1761,7 @@ Sim *sim_create(uint64_t seed, int threads) {
     }
     memset(s->food_claim, 0xFF, sizeof s->food_claim);  // NO_CLAIM
     prepare_views(s);
-    s->params = sim_normal_params();
+    s->params = sim_normal_params(WORLD_OCEAN);
     s->width = 640;
     s->height = 400;
     sim_reset(s, seed, 640, 400, 0);
@@ -1745,7 +1780,7 @@ void sim_destroy(Sim *s) {
 
 float sim_leaf_income(const Sim *s, float x, float y) {
     x = wrap_position(x, s->width);
-    return energy_value(s->water[water_at(s, x, y)]) * s->params.leaf_rate * sim_light(s, y);
+    return energy_value(s->water[water_at(s, x, y)]) * s->params.leaf_rate * sim_light(s, x, y);
 }
 
 float sim_input(const Sim *s, int creature, int cell) {

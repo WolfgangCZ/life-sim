@@ -10,20 +10,20 @@
 #define MAX_DNA_BITS 1024
 #define MAX_OFFSET 7  // how far cells can be from the first one, in each direction
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_EYESPOT, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
 typedef enum { NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_FUNCTION_COUNT } NeuronFunction;
 
 // What an eye sees
-typedef enum { SEES_FOOD, SEES_CREATURES, SEES_LIGHT, SEES_COUNT } Sees;
+typedef enum { SEES_FOOD, SEES_CREATURES, SEES_COUNT } Sees;
 
 // What a mouth is made for, from 0 = only food it finds to DIET_MAX = only prey, which it bites off other creatures.
 // The better it can use one, the worse the other.
 #define DIET_MAX 31
 static inline float prey_share(int diet) { return (float)diet / DIET_MAX; }
 
-// Eyes have several outputs, all other cells only the first
+// Eyes have all of them, eyespots the first and the angle, all other cells only the first
 typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
 
 // Properties of the whole creature, each from 0 to 1
@@ -47,7 +47,7 @@ typedef struct {
 typedef struct {
     int8_t x, y;   // position on the body's own lattice
     uint8_t type;     // CellType
-    uint8_t setting;  // thruster: direction in quarter turns; neuron: NeuronFunction; eye: Sees; mouth: diet
+    uint8_t setting;  // thruster and eyespot: direction in quarter turns; neuron: NeuronFunction; eye: Sees; mouth: diet
 } BodyCell;
 
 // Carries the output of one cell to the input of another, or of the same
@@ -78,6 +78,10 @@ static const int DY[4] = {0, 1, 0, -1};
 // Only these can be the end of a wire
 static inline bool takes_input(int type) {
     return type == CELL_THRUSTER || type == CELL_NEURON || type == CELL_GRAB || type == CELL_MOUTH;
+}
+
+static inline bool has_output(int type, int output) {
+    return output == OUTPUT_MAIN || type == CELL_EYE || (type == CELL_EYESPOT && output == OUTPUT_ANGLE);
 }
 
 Dna dna_random(uint64_t *rng, int length);

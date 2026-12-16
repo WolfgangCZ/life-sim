@@ -30,7 +30,8 @@ typedef struct {
     float avg_reserve;  // how full it is, 0 to 1
 
     // The rest is only about the creatures that pass the filter
-    int matching;
+    int matching, matching_cells;
+    BodyPlan largest;  // the one with the most cells
     int kinds;  // different bodies. Two are the same if one only has to be turned to match.
     int common_count;
     struct { BodyPlan plan; int count; } common[CENSUS_BODIES];  // the most frequent ones first

@@ -47,9 +47,14 @@ reports that it hit something, a fat cell how full it is.
 Built, see *Vision* in [MECHANICS.md](MECHANICS.md). Possible later: eyes that tell their own kind from others, and bodies
 that block the view.
 
+## Stone
+
+Not built yet. Solid terrain that can be put anywhere in the world: bodies and food rest on it, grab cells can hold on to it, and the water
+flows around it.
+
 ## 8. Grab cells
 
-Built, see *Holding* in [MECHANICS.md](MECHANICS.md). Rocks or other objects to hold on to would be new.
+Built, see *Holding* in [MECHANICS.md](MECHANICS.md). For things to hold on to, see *Stone*.
 
 ## Decided
 

@@ -121,7 +121,7 @@ static bool body_is_valid(const BodyPlan *p, const Wiring *wiring) {
     int sum[MAX_BODY_CELLS] = {0};
     for (int i = 0; ok && i < wiring->count; i++) {
         Wire w = wiring->wires[i];
-        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0 && w.output < (p->cells[w.from].type == CELL_EYE ? OUTPUT_COUNT : 1);
+        ok &= w.from < p->count && w.to < p->count && takes_input(p->cells[w.to].type) && w.weight != 0 && has_output(p->cells[w.from].type, w.output);
         if (ok) sum[w.to] += abs(w.weight);
     }
     for (int i = 0; ok && i < MAX_BODY_CELLS; i++)

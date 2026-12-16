@@ -21,7 +21,7 @@ static uint64_t body_key(const BodyPlan *p) {
         uint64_t key = 0;
         for (int k = 0; k < p->count; k++) {
             uint64_t type = p->cells[k].type, setting = 0;
-            if (type == CELL_THRUSTER) setting = (p->cells[k].setting + turn) % 4;
+            if (type == CELL_THRUSTER || type == CELL_EYESPOT) setting = (p->cells[k].setting + turn) % 4;
             if (type == CELL_NEURON || type == CELL_EYE) setting = p->cells[k].setting;
             if (type == CELL_MOUTH) setting = p->cells[k].setting * 3 / (DIET_MAX + 1);  // mostly food, both or mostly prey
             key += mix(1 + (uint64_t)(x[k] - x0) + ((uint64_t)(y[k] - y0) << 8) + (type << 16) + (setting << 24));
@@ -91,7 +91,10 @@ void census_take(Census *c, const Sim *s, Filter filter) {
         generation += b->generation;
         bits += s->dna[i].length;
         if (b->max_energy > 0) reserve += (double)b->energy / b->max_energy;
-        if (passes(s, i, filter)) kinds[c->matching++] = (Kind){body_key(p), i, 1};
+        if (!passes(s, i, filter)) continue;
+        kinds[c->matching++] = (Kind){body_key(p), i, 1};
+        c->matching_cells += p->count;
+        if (p->count > c->largest.count) c->largest = *p;
     }
     c->avg_cells = (float)c->cells / n;
     c->avg_age = (float)(age / n);

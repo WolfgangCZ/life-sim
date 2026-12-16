@@ -21,6 +21,7 @@
 #define STATISTICS_H 684
 #define LINEAGES_H 690
 #define LINEAGE_ROWS 9
+#define LINEAGE_BODIES 4  // shown of each: the most common ones and the largest
 #define CHART_LINES 6  // lineages with a colour of their own
 #define INSPECTOR_W 290
 #define NETWORK_W 400
@@ -38,7 +39,7 @@ static const Color DIM_TEXT = {150, 160, 175, 255};
 static const Color CHART = {57, 135, 229, 255};  // all bars have the same colour; only cell types have their own
 
 // Choices for a new world; floats because the sliders need them
-typedef struct { float creatures, width, height; } WorldSetup;
+typedef struct { float creatures, width, height; int kind; } WorldSetup;
 
 typedef struct { float x, y, age, life; } Speck;
 
@@ -79,7 +80,7 @@ typedef struct {
 
     LineageOrder lineage_order;
     uint32_t chart_lines[CHART_LINES];  // ids of the lineages shown in the chart, by colour
-    struct { uint32_t id; BodyPlan plan; } looks[LINEAGE_ROWS];
+    struct { uint32_t id; float cells, share[LINEAGE_BODIES]; BodyPlan plans[LINEAGE_BODIES]; } looks[LINEAGE_ROWS];
     int look_row;
     double next_look;
 
@@ -122,8 +123,9 @@ static Color cell_color(int type) {
 
 // What an eye sees: also the colour of its pupil and of its view
 static const Color SEES_COLORS[SEES_COUNT] = {
-    [SEES_FOOD] = {255, 150, 60, 255}, [SEES_CREATURES] = {255, 80, 110, 255}, [SEES_LIGHT] = {250, 225, 90, 255}};
-static const char *const SEES_NAMES[SEES_COUNT] = {"food", "creatures", "light"};
+    [SEES_FOOD] = {255, 150, 60, 255}, [SEES_CREATURES] = {255, 80, 110, 255}};
+static const char *const SEES_NAMES[SEES_COUNT] = {"food", "creatures"};
+static const Color SPOT = {250, 225, 90, 255};  // on the side that an eyespot faces
 static const Color JAWS = {110, 12, 24, 255};  // in the middle of mouths that bite, larger the more they are made for it
 static float jaws_size(const BodyCell *mouth) { return 0.6f * sqrtf(prey_share(mouth->setting)); }
 
@@ -158,6 +160,7 @@ static void restart(App *app, uint64_t seed) {
     Sim *s = app->sim = app->world;
     app->ground = -1;
     app->banner = (Rectangle){0};
+    if ((int)s->params.world != app->setup.kind) sim_set_world(s, app->setup.kind);  // otherwise what was set stays
     sim_reset(s, seed, (int)(app->setup.width + 0.5f), (int)(app->setup.height + 0.5f),
               (int)(app->setup.creatures + 0.5f));
     app->setup.width = s->width;  // the size really used
@@ -244,8 +247,10 @@ static void open_setup(App *app) {
     app->setup_open = true;
 }
 
-// Handles in the world: one for the depth of the light, one below each vent
-static Vector2 light_handle(const Sim *s) { return (Vector2){s->width / 2, s->params.light_depth}; }
+// Handles in the world: one for the depth of the light, one below each vent. In a flat world, the only one moves the light.
+static bool is_flat(const Sim *s) { return s->params.world == WORLD_FLAT; }
+static bool has_vents(const Sim *s) { return !is_flat(s) && (s->params.flow > 0 || s->params.heat_reach > 0); }  // without any effect they would only hide the floor
+static Vector2 light_handle(const Sim *s) { return is_flat(s) ? (Vector2){s->params.light_x, s->params.light_y} : (Vector2){s->width / 2, s->params.light_depth}; }
 static Vector2 vent_handle(const Sim *s, int vent) { return (Vector2){s->params.vent_x[vent], s->height + 5}; }
 
 // Returns whether a handle uses the mouse, so that the click does not select a creature
@@ -254,7 +259,7 @@ static bool drag_handles(App *app, Vector2 mouse) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         for (int i = DRAG_LIGHT; i < VENTS; i++) {
             if (i == DRAG_NONE) continue;
-            if (i >= 0 && s->params.flow == 0 && s->params.heat_reach == 0) continue;  // not shown
+            if (i >= 0 && !has_vents(s)) continue;
             Vector2 handle = i == DRAG_LIGHT ? light_handle(s) : vent_handle(s, i);
             float reach = fmaxf(12 / app->camera.zoom, i == DRAG_LIGHT ? 0 : 5);
             if (hypotf(wrap_delta(mouse.x - handle.x, s->width), mouse.y - handle.y) < reach) app->drag = i;
@@ -266,7 +271,10 @@ static bool drag_handles(App *app, Vector2 mouse) {
         return false;
     }
     Vector2 d = GetMouseDelta();
-    if (app->drag == DRAG_LIGHT)
+    if (app->drag == DRAG_LIGHT && is_flat(s)) {
+        s->params.light_x = wrap_position(s->params.light_x + d.x / app->camera.zoom, s->width);
+        s->params.light_y = fminf(fmaxf(s->params.light_y + d.y / app->camera.zoom, 0), s->height);
+    } else if (app->drag == DRAG_LIGHT)
         s->params.light_depth = fminf(fmaxf(s->params.light_depth + d.y / app->camera.zoom, 10), 2 * s->height);
     else
         s->params.vent_x[app->drag] = wrap_position(s->params.vent_x[app->drag] + d.x / app->camera.zoom, s->width);
@@ -459,9 +467,9 @@ static void update_water_texture(const App *app) {
     static Color pixels[MAX_WATER_TILES];
     const Sim *s = app->sim;
     for (int y = 0, i = 0; y < s->water_h; y++) {
-        float depth = (y + 0.5f) / s->water_h;
-        float l = fminf(sim_light(s, (y + 0.5f) * WATER_TILE) / 1.5f, 1.3f);
+        float depth = is_flat(s) ? 0.5f : (y + 0.5f) / s->water_h;
         for (int x = 0; x < s->water_w; x++, i++) {
+            float l = fminf(sim_light(s, (x + 0.5f) * WATER_TILE, (y + 0.5f) * WATER_TILE) / 1.5f, 1.3f);
             float rich = fminf(energy_value(s->water[i]) / 64.0f, 1.0f);  // dissolved energy looks greenish
             float heat = fminf(s->heat[i], 1);
             pixels[i] = (Color){(unsigned char)(5 + 14 * l + 10 * rich + 85 * heat), (unsigned char)(16 - 8 * depth + 62 * l + 34 * rich + 14 * heat),
@@ -523,13 +531,13 @@ static void draw_specks(const App *app, float ox) {
 static void draw_scenery(const App *app, float ox) {
     const Sim *s = app->sim;
     float px = 1 / app->camera.zoom, h = s->height;
-    for (int i = 0; i < BUBBLES; i++) {
+    for (int i = 0; i < BUBBLES && !is_flat(s); i++) {
         const Speck *p = &app->bubbles[i];
         if (p->age < 0 || p->life == 0) continue;
         float r = fmaxf(0.35f + 0.08f * (i % 5), 1.2f * px);
         DrawCircleLinesV((Vector2){p->x + ox, p->y}, r, (Color){190, 230, 240, 150});
     }
-    for (int i = 0; i < VENTS && (s->params.flow > 0 || s->params.heat_reach > 0); i++) {  // without any effect they would only hide the floor
+    for (int i = 0; i < VENTS && has_vents(s); i++) {
         Vector2 at = vent_handle(s, i);
         at.x += ox;
         Color rock = app->drag == i ? (Color){150, 110, 85, 255} : (Color){88, 70, 62, 255};
@@ -590,9 +598,12 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
             x += ox;
             quad(q, x, y, 0.5f * b->co, 0.5f * b->si, (Color){(unsigned char)(d->r * life), (unsigned char)(d->g * life), (unsigned char)(d->b * life), 255});
             if (details && g->type == CELL_THRUSTER) {  // dark nozzle opposite to the push
-                static const float DX[4] = {1, 0, -1, 0}, DY[4] = {0, 1, 0, -1};
                 float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
                 quad(q, x - px * 0.3f, y - py * 0.3f, 0.2f * b->co, 0.2f * b->si, (Color){15, 40, 70, 255});
+            }
+            if (details && g->type == CELL_EYESPOT) {
+                float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
+                quad(q, x + px * 0.2f, y + py * 0.2f, 0.18f * b->co, 0.18f * b->si, SPOT);
             }
             if (details && g->type == CELL_GRAB) {  // dark palm
                 quad(q, x, y, 0.22f * b->co, 0.22f * b->si, (Color){5, 60, 66, 255});
@@ -639,24 +650,33 @@ static void draw_world(App *app) {
     for (int c = first; c <= last; c++) draw_specks(app, c * w);
     for (int c = first; c <= last; c++) draw_objects(app, c * w, lo, hi);
 
-    // Sky, waves and sand
-    if (lo.y < 0) DrawRectangleGradientV((int)floorf(lo.x), (int)floorf(lo.y), (int)view_w + 2, (int)ceilf(-lo.y), (Color){44, 78, 104, 255}, (Color){128, 176, 196, 255});
+    // Sky, waves and sand, or the walls of a flat world
+    bool flat = is_flat(s);
+    if (flat) {
+        Color wall = {44, 48, 56, 255};
+        if (lo.y < 0) DrawRectangleRec((Rectangle){lo.x, lo.y, view_w, -lo.y}, wall);
+        if (hi.y > h) DrawRectangleRec((Rectangle){lo.x, h, view_w, hi.y - h}, wall);
+    }
+    if (!flat && lo.y < 0) DrawRectangleGradientV((int)floorf(lo.x), (int)floorf(lo.y), (int)view_w + 2, (int)ceilf(-lo.y), (Color){44, 78, 104, 255}, (Color){128, 176, 196, 255});
     int waves = (int)roundf(w / 40);  // whole waves, so they continue across the edge
     Vector2 before = {0};
-    for (int i = 0; i <= 200; i++) {
+    for (int i = 0; i <= 200 && !flat; i++) {
         float x = lo.x + view_w * i / 200, t = (float)s->time;
         Vector2 at = {x, 0.6f * sinf(x / w * waves * 2 * PI + t) + 0.4f * sinf(x / w * waves * 3 * 2 * PI - 1.7f * t)};
         if (i) DrawLineEx(before, at, fmaxf(1.2f, 2 * px), (Color){205, 235, 240, 255});
         before = at;
     }
-    if (hi.y > h) DrawRectangleGradientV((int)floorf(lo.x), (int)h, (int)view_w + 2, (int)ceilf(hi.y - h) + 1, (Color){104, 88, 66, 255}, (Color){48, 40, 32, 255});
+    if (!flat && hi.y > h) DrawRectangleGradientV((int)floorf(lo.x), (int)h, (int)view_w + 2, (int)ceilf(hi.y - h) + 1, (Color){104, 88, 66, 255}, (Color){48, 40, 32, 255});
 
     Color light = {255, 225, 140, 255};
     float depth = s->params.light_depth;
-    if (depth < h) DrawLineEx((Vector2){lo.x, depth}, (Vector2){hi.x, depth}, px, Fade(light, 0.3f));
+    if (!flat && depth < h) DrawLineEx((Vector2){lo.x, depth}, (Vector2){hi.x, depth}, px, Fade(light, 0.3f));
     for (int c = first; c <= last; c++) {
         draw_scenery(app, c * w);
-        DrawCircleV((Vector2){light_handle(s).x + c * w, depth}, 6 * px, light);
+        Vector2 at = light_handle(s);
+        at.x += c * w;
+        if (flat) DrawRing(at, depth - px, depth, 0, 360, 96, Fade(light, 0.3f));
+        DrawCircleV(at, 6 * px, light);
     }
 
     // Dim the repeated parts, so it is clear where the world itself is
@@ -769,7 +789,7 @@ static void draw_panel(App *app) {
     slider_row(app, 16, &y, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
     if (app->speed != speed) app->turbo = false;  // choosing a speed ends turbo
     slider_row(app, 16, &y, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
-    slider_row(app, 16, &y, "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
+    slider_row(app, 16, &y, is_flat(s) ? "Light reach" : "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
     slider_row(app, 16, &y, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
     slider_row(app, 16, &y, "Upkeep", &s->params.upkeep, 0.0f, 3.0f, "%.2f");
     slider_row(app, 16, &y, "Mutation", &s->params.mutation_rate, 0.0f, 4.0f, "%.2f");
@@ -804,7 +824,8 @@ static void draw_panel(App *app) {
     draw_graph(app, (Rectangle){16, y, PANEL_W - 32, 64});
     y += 76;
 
-    DrawText("Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
+    DrawText(is_flat(s) ? "Click a creature to inspect it. Drag the yellow\ndot to move the light."
+                        : "Click a creature to inspect it. Drag the yellow\ndot to change the light, the vents to move them.", 16, (int)y, 10, DIM_TEXT);
     float bottom = (float)GetScreenHeight();
     if (GuiButton((Rectangle){16, bottom - 86, 57, 24}, "Mechanics")) toggle_page(app, PAGE_MECHANICS);
     if (GuiButton((Rectangle){76, bottom - 86, 57, 24}, "Statistics")) toggle_page(app, PAGE_STATISTICS);
@@ -883,6 +904,10 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell) {
         float size = jaws_size(cell) * r.width;
         DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, JAWS);
     }
+    if (cell->type == CELL_EYESPOT) {
+        float size = r.width * 0.36f, shift = r.width * 0.2f;
+        DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2 + DX[cell->setting] * shift, r.y + (r.height - size) / 2 + DY[cell->setting] * shift, size, size}, SPOT);
+    }
     if (cell->type == CELL_EYE) {
         Vector2 middle = {r.x + r.width / 2, r.y + r.height / 2};
         DrawCircleV(middle, l.size * 0.32f, (Color){20, 26, 36, 255});
@@ -949,7 +974,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     if (part->type == CELL_LEAF) {
         float px, py;
         body_cell_position(&s->bodies[creature], part, &px, &py);
-        info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, py)));
+        info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
         info_row(x, y, "Can use", TextFormat("%.0f %% of food, %.0f %% of prey", 100 - 100 * prey_share(part->setting), 100 * prey_share(part->setting)));
@@ -974,6 +999,11 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     } else if (part->type == CELL_EYE) {
         View v = sim_view(s, creature, app->selected_part);
         info_row(x, y, "Sees", TextFormat("%s, %.0f degrees, %.0f far", SEES_NAMES[part->setting], v.open_count * 360.0f / VIEW_DIRECTIONS, v.range));
+    } else if (part->type == CELL_EYESPOT) {
+        float px, py;
+        body_cell_position(&s->bodies[creature], part, &px, &py);
+        info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
+        info_row(x, y, "Faces", DIRECTIONS[part->setting]);
     }
     int in = 0, out = 0;
     for (int i = 0; i < wiring->count; i++) {
@@ -985,8 +1015,11 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     if (out && part->type == CELL_EYE) {
         const Signals *signals = &s->signals[creature];
         int k = app->selected_part;
-        info_row(x, y, part->setting == SEES_LIGHT ? "Light, brightest" : "How much, near", TextFormat("%+.2f, %+.2f", signals->of[k], signals->nearness[k]));
+        info_row(x, y, "How much, near", TextFormat("%+.2f, %+.2f", signals->of[k], signals->nearness[k]));
         info_row(x, y, "Angle", TextFormat("%+.2f", signals->angle[k]));
+    } else if (out && part->type == CELL_EYESPOT) {
+        const Signals *signals = &s->signals[creature];
+        info_row(x, y, "Light, angle", TextFormat("%+.2f, %+.2f", signals->of[app->selected_part], signals->angle[app->selected_part]));
     } else if (out) info_row(x, y, "Sends", TextFormat("%+.2f", s->signals[creature].of[app->selected_part]));
 }
 
@@ -1052,8 +1085,14 @@ static void draw_inspector(App *app) {
 
 // --- Network --------------------------------------------------------------
 // The cells of a creature by what they do with signals: senses on the left, neurons in the middle, what acts on
-// the right. Eyes have a row for each output. Everything is shown, connected or not.
+// the right. Cells with several outputs have a row for each. Everything is shown, connected or not.
 typedef struct { Vector2 in, out[OUTPUT_COUNT]; } Ports;
+
+static int count_outputs(int type) {
+    int n = 0;
+    for (int o = 0; o < OUTPUT_COUNT; o++) n += has_output(type, o);
+    return n;
+}
 
 static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, Color color, float phase) {
     Vector2 c = {a.x + bend, a.y + sag}, d = {b.x - bend, b.y + sag};
@@ -1062,7 +1101,7 @@ static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, 
 }
 
 static void draw_network(App *app) {
-    static const char *const OUTPUTS[2][OUTPUT_COUNT] = {{"how much", "near", "angle"}, {"light", "brightest", "angle"}};
+    static const char *const OUTPUTS[2][OUTPUT_COUNT] = {{"how much", "near", "angle"}, {"light", "", "light angle"}};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide"};
     static const char *const COLUMNS[3] = {"Senses", "Neurons", "Actions"};
     static const char ARROWS[4] = {'>', 'v', '<', '^'};
@@ -1079,7 +1118,7 @@ static void draw_network(App *app) {
     int rows[3] = {0};
     for (int k = 0; k < g->count; k++) {
         int type = g->cells[k].type;
-        rows[type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0] += type == CELL_EYE ? OUTPUT_COUNT : 1;
+        rows[type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0] += count_outputs(type);
     }
     int most = rows[0] > rows[1] ? rows[0] : rows[1];
     if (rows[2] > most) most = rows[2];
@@ -1101,9 +1140,10 @@ static void draw_network(App *app) {
     uint32_t used = wiring->connected | wiring->read;
     for (int k = 0; k < g->count; k++) {
         int type = g->cells[k].type, c = type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0;
-        int outputs = type == CELL_EYE ? OUTPUT_COUNT : 1;
+        int outputs = count_outputs(type), line = 0;
         float right = lefts[c] + (c == 0 ? 118 : 68);
-        for (int o = 0; o < OUTPUT_COUNT; o++) ports[k].out[o] = (Vector2){right, next[c] + pitch * ((o < outputs ? o : 0) + 0.5f)};
+        for (int o = 0; o < OUTPUT_COUNT; o++)
+            if (has_output(type, o)) ports[k].out[o] = (Vector2){right, next[c] + pitch * (line++ + 0.5f)};
         ports[k].in = (Vector2){lefts[c] - 4, next[c] + pitch * 0.5f};
         next[c] += outputs * pitch;
     }
@@ -1128,7 +1168,7 @@ static void draw_network(App *app) {
     for (int k = 0; k < g->count; k++) {
         const BodyCell *cell = &g->cells[k];
         bool connected = used >> k & 1, selected = k == app->selected_part;
-        int outputs = cell->type == CELL_EYE ? OUTPUT_COUNT : 1;
+        int outputs = count_outputs(cell->type);
         float left = ports[k].in.x + 4, size = fminf(12, pitch - 2);
         Rectangle area = {left - 3, ports[k].in.y - pitch / 2, ports[k].out[0].x - left + 3, outputs * pitch - 1};
         bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), area);
@@ -1140,9 +1180,10 @@ static void draw_network(App *app) {
         if (pitch < 11) continue;  // too many for text
         char name[24];
         TextCopy(name, cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_THRUSTER ? TextFormat("%c", ARROWS[cell->setting]) : cell->type == CELL_MOUTH ? "Bite" : CELL_DEFS[cell->type].name);
-        for (int o = 0; o < outputs; o++) {
+        for (int o = 0; o < OUTPUT_COUNT; o++) {
+            if (!has_output(cell->type, o)) continue;
             float y = ports[k].out[o].y - 5;
-            if (cell->type == CELL_EYE) TextCopy(name, OUTPUTS[cell->setting == SEES_LIGHT][o]);
+            if (outputs > 1) TextCopy(name, OUTPUTS[cell->type == CELL_EYESPOT][o]);
             DrawText(name, (int)(left + size + 4), (int)y, 10, Fade(DIM_TEXT, alpha));
             if (wiring->count == 0) continue;  // then nothing is worked out
             Wire source = {.from = (uint8_t)k, .output = (uint8_t)o};
@@ -1160,7 +1201,7 @@ static void draw_setup(App *app) {
     bool typing = app->editing != NULL;
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), (Color){5, 7, 10, 150});
 
-    Rectangle box = {(float)((PANEL_W + GetScreenWidth() - 290) / 2), (float)((GetScreenHeight() - 190) / 2), 290, 190};
+    Rectangle box = {(float)((PANEL_W + GetScreenWidth() - 290) / 2), (float)((GetScreenHeight() - 248) / 2), 290, 248};
     DrawRectangleRec(box, (Color){26, 31, 40, 255});
     DrawRectangleLinesEx(box, 1, (Color){90, 102, 122, 255});
 
@@ -1170,7 +1211,11 @@ static void draw_setup(App *app) {
     slider_row(app, x, &y, "Creatures", &app->draft.creatures, 10, START_CREATURES_MAX, "%.0f");
     slider_row(app, x, &y, "Width", &app->draft.width, WORLD_MIN, WORLD_MAX_W, "%.0f");
     slider_row(app, x, &y, "Height", &app->draft.height, WORLD_MIN, WORLD_MAX_H, "%.0f");
-    y += 14;
+    y += 6;
+    GuiToggleGroup((Rectangle){x, y, 118, 24}, "Ocean;Flat", &app->draft.kind);
+    y += 30;
+    DrawText(app->draft.kind == WORLD_FLAT ? "Seen from above: one light in the middle,\nnothing sinks, no currents" : "Seen from the side: light from above,\nthings sink, currents from the floor", (int)x, (int)y, 10, DIM_TEXT);
+    y += 36;
 
     bool start = GuiButton((Rectangle){x, y, 115, 28}, "Start");
     bool cancel = GuiButton((Rectangle){x + 123, y, 115, 28}, "Cancel");
@@ -1216,7 +1261,7 @@ static const SettingGroup GROUPS[] = {
         {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."}}},
     {"New life, wear and damage", {
         {"New life", offsetof(Params, new_life), 0, 1, "%.3f", "Single cells that arise per minute for every 1000 energy in cold water. The water pays for them."},
-        {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How high above the vents the water is warm. New life arises more often there, see Heat helps."},
+        {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How far from the vents, or from the light of a flat world, the water is warm. New life arises more often there, see Heat helps."},
         {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more single cells arise in the hottest water, on top of those that arise everywhere."},
         {"Wear", offsetof(Params, wear), 0, 0.05f, "%.4f", "Damage every cell takes per second. A normal cell breaks at 1, see Toughness."},
         {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
@@ -1272,17 +1317,17 @@ static void draw_mechanics(App *app) {
 
     for (int c = 0; c < COUNT(CELL_SETTINGS); c++) DrawText(CELL_SETTINGS[c].name, (int)x + 80 + 138 * c, (int)y, 10, RAYWHITE);
     y += 18;
-    for (int t = 0; t < CELL_TYPE_COUNT; t++, y += 24) {
+    for (int t = 0; t < CELL_TYPE_COUNT; t++, y += 22) {
         DrawRectangle((int)x, (int)y + 4, 10, 10, cell_color(t));
         DrawText(CELL_DEFS[t].name, (int)x + 16, (int)y + 4, 10, DIM_TEXT);
         for (int c = 0; c < COUNT(CELL_SETTINGS); c++) {
             const Setting *g = &CELL_SETTINGS[c];
             float left = x + 80 + 138 * c;
             slider(app, (Rectangle){left, y, 74, 18}, (Rectangle){left + 78, y, 46, 18}, setting_value(&p->cells[t], g), g->lo, g->hi, g->fmt);
-            if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 126, 22})) help = g->help;
+            if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 126, 20})) help = g->help;
         }
     }
-    y += 6;
+    y += 2;
 
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
@@ -1300,7 +1345,7 @@ static void draw_mechanics(App *app) {
     DrawText(help, (int)x, (int)(box->y + box->height - 24), 10, (Color){151, 232, 255, 255});
 
     if (normal) {  // only what this window shows
-        Params usual = sim_normal_params();
+        Params usual = sim_normal_params(p->world);
         memcpy(p->cells, usual.cells, sizeof p->cells);
         for (int i = 0; i < COUNT(GROUPS); i++)
             for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++)
@@ -1403,10 +1448,10 @@ static void draw_statistics(App *app) {
     int most = 1;
     for (int t = 0; t < CELL_TYPE_COUNT; t++)
         if (c->cells_by_type[t] > most) most = c->cells_by_type[t];
-    for (int t = 0; t < CELL_TYPE_COUNT; t++, row += 20) {
+    for (int t = 0; t < CELL_TYPE_COUNT; t++, row += 19) {
         int count = c->cells_by_type[t], owners = c->owners_by_type[t];
-        bool chosen = filtered(app, FILTER_CELL) == t, hover = CheckCollisionPointRec(mouse, (Rectangle){x, row - 4, 364, 20});
-        if (chosen || hover) DrawRectangleRec((Rectangle){x - 6, row - 5, 376, 20}, chosen ? (Color){58, 72, 94, 255} : (Color){36, 43, 54, 255});
+        bool chosen = filtered(app, FILTER_CELL) == t, hover = CheckCollisionPointRec(mouse, (Rectangle){x, row - 4, 364, 19});
+        if (chosen || hover) DrawRectangleRec((Rectangle){x - 6, row - 5, 376, 19}, chosen ? (Color){58, 72, 94, 255} : (Color){36, 43, 54, 255});
         DrawText(CELL_DEFS[t].name, (int)x, (int)row, 10, DIM_TEXT);
         DrawRectangleRec((Rectangle){x + 60, row - 1, count ? fmaxf(2, 150.0f * count / most) : 0, 12}, cell_color(t));
         DrawText(TextFormat("%d", count), (int)x + 226, (int)row, 10, RAYWHITE);
@@ -1591,7 +1636,12 @@ static void update_looks(App *app, const Lineage **rows, int count) {
     if (row < 0 || row >= count || !rows[row]->living) return;
     census_take(&c, app->sim, (Filter){FILTER_LINEAGE, (int)rows[row]->id, 0});
     app->looks[row].id = rows[row]->id;
-    app->looks[row].plan = c.common[0].plan;
+    app->looks[row].cells = c.matching ? (float)c.matching_cells / c.matching : 0;
+    for (int i = 0; i < LINEAGE_BODIES; i++) {
+        bool last = i == LINEAGE_BODIES - 1, common = !last && i < c.common_count;
+        app->looks[row].plans[i] = last ? c.largest : common ? c.common[i].plan : (BodyPlan){0};
+        app->looks[row].share[i] = common ? percent(c.common[i].count, c.matching) : 0;
+    }
 }
 
 static void draw_small_body(const BodyPlan *plan, Rectangle r) {
@@ -1603,7 +1653,8 @@ static void draw_small_body(const BodyPlan *plan, Rectangle r) {
 static void draw_lineages(App *app) {
     static const char *const ORDERS[LINEAGE_ORDERS] = {"Largest now", "Lasted longest", "Largest ever"};
     static const struct { const char *name; int x; } COLUMNS[] = {
-        {"Lineage", 0}, {"first", 84}, {"now", 138}, {"alive", 200}, {"share", 260}, {"most at once", 322}, {"lasted", 408}, {"generations", 480}, {"ever born", 562}};
+        {"Lineage", 0}, {"first", 72}, {"most common now", 122}, {"largest", 254}, {"alive", 312}, {"share", 356}, {"cells", 406},
+        {"most at once", 446}, {"lasted", 524}, {"generations", 576}, {"born", 644}};
     float x, y;
     if (!begin_page(app, "Lineages", &x, &y)) return;
     const Sim *s = app->sim;
@@ -1638,29 +1689,33 @@ static void draw_lineages(App *app) {
         Color ink = line->living ? RAYWHITE : DIM_TEXT;
         if (shown >= 0) DrawRectangle((int)x, at, 10, 10, LINEAGE_COLORS[shown]);
         DrawText(TextFormat("#%u", line->id), (int)x + 16, at, 10, ink);
-        draw_small_body(&line->first, (Rectangle){x + 84, y, 40, 40});
-        Rectangle now = {x + 138, y, 40, 40};
-        if (!line->living) DrawText("extinct", (int)now.x, at, 10, DIM_TEXT);
-        else if (app->looks[i].id == line->id && app->looks[i].plan.count > 0) {
-            draw_small_body(&app->looks[i].plan, now);
-            if (CheckCollisionPointRec(mouse, now)) {
-                DrawRectangleLinesEx(now, 1, RAYWHITE);
-                TextCopy(tip, "The most common body of this lineage now. Click to visit one.");
-                if (click) {
-                    visit_body(app, &app->looks[i].plan, (Filter){FILTER_LINEAGE, (int)line->id, 0});
-                    toggle_page(app, PAGE_LINEAGES);  // it would cover the creature
-                    return;
-                }
-            }
+        draw_small_body(&line->first, (Rectangle){x + 72, y, 40, 40});
+        bool known = line->living && app->looks[i].id == line->id;
+        if (!line->living) DrawText("extinct", (int)x + 122, at, 10, DIM_TEXT);
+        for (int k = 0; k < LINEAGE_BODIES && known; k++) {
+            const BodyPlan *plan = &app->looks[i].plans[k];
+            bool largest = k == LINEAGE_BODIES - 1;
+            Rectangle now = {x + (largest ? 254 : 122 + 43 * k), y, 40, 40};
+            if (plan->count == 0) continue;
+            draw_small_body(plan, now);
+            if (!CheckCollisionPointRec(mouse, now)) continue;
+            DrawRectangleLinesEx(now, 1, RAYWHITE);
+            TextCopy(tip, largest ? TextFormat("The largest body of this lineage now, %d cells. Click to visit it.", plan->count)
+                                  : TextFormat("%.1f %% of this lineage have this body. Click to visit one.", app->looks[i].share[k]));
+            if (!click) continue;
+            visit_body(app, plan, (Filter){FILTER_LINEAGE, (int)line->id, 0});
+            toggle_page(app, PAGE_LINEAGES);  // it would cover the creature
+            return;
         }
+        if (known) DrawText(TextFormat("%.1f", app->looks[i].cells), (int)x + 406, at, 10, ink);
         const char *values[] = {TextFormat("%d", line->living), TextFormat("%.1f %%", percent(line->living, s->creature_count))};
-        DrawText(values[0], (int)x + 200, at, 10, ink);
-        DrawText(values[1], (int)x + 260, at, 10, ink);
-        DrawText(TextFormat("%d", line->peak), (int)x + 322, at, 10, ink);
-        DrawText(TextFormat("%.0f s", lineage_duration(line, s->time)), (int)x + 408, at, 10, ink);
-        DrawText(TextFormat("%d", line->generations), (int)x + 480, at, 10, ink);
-        DrawText(TextFormat("%d", line->members), (int)x + 562, at, 10, ink);
-        if (line->living && GuiButton((Rectangle){x + 680, y + 10, 80, 20}, "All bodies")) {
+        DrawText(values[0], (int)x + 312, at, 10, ink);
+        DrawText(values[1], (int)x + 356, at, 10, ink);
+        DrawText(TextFormat("%d", line->peak), (int)x + 446, at, 10, ink);
+        DrawText(TextFormat("%.0f s", lineage_duration(line, s->time)), (int)x + 524, at, 10, ink);
+        DrawText(TextFormat("%d", line->generations), (int)x + 576, at, 10, ink);
+        DrawText(TextFormat("%d", line->members), (int)x + 644, at, 10, ink);
+        if (line->living && GuiButton((Rectangle){x + 694, y + 10, 66, 20}, "All bodies")) {
             app->filter = (Filter){FILTER_LINEAGE, (int)line->id, 0};
             toggle_page(app, PAGE_STATISTICS);
             return;

@@ -8,7 +8,7 @@
 // --- Building -------------------------------------------------------------
 // A creature drawn with letters, rows separated by '/', '.' is a gap:
 //   L leaf  M mouth for food, H for prey, B for both  F fat  # shell  S spike  > v < ^ thruster  a r c t d neuron (add, ReLU, cos, tan, divide)
-//   f e l eye (food, creatures, light)  g grab
+//   f e eye (food, creatures)  l u eyespot (facing right, up)  g grab
 // Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
 typedef struct {
     const char *shape;
@@ -23,12 +23,12 @@ typedef struct {
 
 // Creatures are numbered 1, 2, 3... in the order in which they are placed
 static void put(Sim *s, Spec spec) {
-    static const char LETTERS[] = "LM#FS>v<^arctdfelgHB";
+    static const char LETTERS[] = "LM#FS>v<^arctdfelugHB";
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
                                     CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON,
-                                    CELL_EYE, CELL_EYE, CELL_EYE, CELL_GRAB, CELL_MOUTH, CELL_MOUTH};
+                                    CELL_EYE, CELL_EYE, CELL_EYESPOT, CELL_EYESPOT, CELL_GRAB, CELL_MOUTH, CELL_MOUTH};
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
-                                       SEES_FOOD, SEES_CREATURES, SEES_LIGHT, 0, DIET_MAX, DIET_MAX / 2};
+                                       SEES_FOOD, SEES_CREATURES, 0, 3, 0, DIET_MAX, DIET_MAX / 2};
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
                                 [TRAIT_HEAL] = spec.heal, [TRAIT_DNA_REPAIR] = spec.dna_repair, [TRAIT_REGROW] = spec.regrow,
                                 [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1}};
@@ -409,7 +409,7 @@ static bool check_vision(const Sim *s, char *says, int size) {
            near_to(creature->angle[0], 0, 0.02f) && near_to(three->of[0], 0.5f, 0.01f);
 }
 
-// One creature with an eye of each type around a neuron
+// One creature with an eye of each type and an eyespot around a neuron
 static void setup_mixed(Sim *s) {
     s->params.food_sink = 0;
     s->params.light = 1;
@@ -421,8 +421,8 @@ static void setup_mixed(Sim *s) {
 }
 static bool check_mixed(const Sim *s, char *says, int size) {
     float food = signal_of(s, 1, 0), creatures = signal_of(s, 1, 2), light = signal_of(s, 1, 3);
-    snprintf(says, size, "one creature sees food: %.2f (1 piece), creatures: %.2f (2 cells), light: %.2f", food, creatures, light);
-    return near_to(food, 0.25f, 0.01f) && near_to(creatures, 0.4f, 0.01f) && light > 0.2f && light < 0.5f;
+    snprintf(says, size, "one creature senses food: %.2f (1 piece), creatures: %.2f (2 cells), light: %.2f", food, creatures, light);
+    return near_to(food, 0.25f, 0.01f) && near_to(creatures, 0.4f, 0.01f) && near_to(light, 0.33f, 0.01f);
 }
 
 static void setup_narrow(Sim *s) {
@@ -444,23 +444,77 @@ static bool check_narrow(const Sim *s, char *says, int size) {
            near_to(signal_of(s, 2, 4), 0.25f, 0.01f) && near_to(s->signals[find(s, 2)].angle[4], 0, 0.02f) && near_to(near_cost, far_cost, 0.01f);
 }
 
-// A light eye finds the way up, a food eye drives a thruster
 static void setup_watching(Sim *s) {
     s->params.food_sink = 0;
-    s->params.light = 1;
-    s->params.light_depth = 40;
-    PUT("la", 20, 20, 5, .wires = {{0, 1, 1}});
-    PUT("la", 20, 58, 5, .wires = {{0, 1, 1}});
     PUT("f<", 50, 20, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
     feed(s, 43, 20, 4);
     PUT("f<", 50, 50, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
 }
 static bool check_watching(const Sim *s, char *says, int size) {
-    const Signals *lit = &s->signals[find(s, 1)], *dark = &s->signals[find(s, 2)];
-    float moved = 50.5f - body(s, 3)->x, idle = 50.5f - body(s, 4)->x;
-    snprintf(says, size, "light: %.2f at angle %.2f, in the dark %.2f; thruster with food in sight moved %.1f, without %.1f", lit->of[0], lit->angle[0],
-             dark->of[0], moved, idle);
-    return near_to(lit->of[0], 0.33f, 0.05f) && lit->angle[0] > 0.1f && dark->of[0] == 0 && moved > 2 && idle == 0;
+    float moved = 50.5f - body(s, 1)->x, idle = 50.5f - body(s, 2)->x;
+    snprintf(says, size, "with food in sight moved %.1f, without %.1f", moved, idle);
+    return moved > 2 && idle == 0;
+}
+
+static void setup_eyespot(Sim *s) {
+    s->params.light = 1;
+    s->params.light_depth = 41;
+    PUT("la", 10, 20, 5, .wires = {{0, 1, 1}});
+    PUT("ua", 30, 20, 5, .wires = {{0, 1, 1}});
+    PUT("La/al/aa", 50, 19, 5, .wires = {{0, 1, 1}});  // has cells around it
+    PUT("la", 10, 56, 5, .wires = {{0, 1, 1}});
+}
+static bool check_eyespot(const Sim *s, char *says, int size) {
+    const Signals *right = &s->signals[find(s, 1)], *up = &s->signals[find(s, 2)], *inside = &s->signals[find(s, 3)], *dark = &s->signals[find(s, 4)];
+    snprintf(says, size, "facing right: light %.2f at angle %.2f, facing up: %.2f, covered by cells: %.2f, in the dark: %.2f at %.2f", right->of[0], right->angle[0],
+             up->angle[0], inside->angle[3], dark->of[0], dark->angle[0]);
+    return near_to(right->of[0], 0.33f, 0.01f) && near_to(right->angle[0], -0.5f, 0.01f) && near_to(up->angle[0], 0, 0.01f) &&
+           near_to(inside->angle[3], -0.5f, 0.01f) && dark->of[0] == 0 && dark->angle[0] == 0;
+}
+
+// The light fades as slowly as in the normal world. The rear thruster turns the nose, where the eyespot is.
+static void setup_steering(Sim *s) {
+    s->params.light_depth = 220;
+    s->params.light = 1;
+    PUT("v>l", 12, 48, 20, .wires = {{2, 0, -1, OUTPUT_ANGLE}});
+    PUT("v>l", 44, 48, 20, .wires = {{2, 0, 1, OUTPUT_ANGLE}});
+    PUT(".>l", 76, 48, 20);
+}
+static bool check_steering(const Sim *s, char *says, int size) {
+    float up = 48 - body(s, 1)->y, down = body(s, 2)->y - 48, straight = fabsf(48 - body(s, 3)->y);
+    snprintf(says, size, "towards the light: %.0f up, away from it: %.0f down, without steering: %.1f", up, down, straight);
+    return up > 18 && down > 18 && straight < 1;
+}
+
+// The same steering as above, from three sides
+static void setup_flat(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.light = 1;
+    PUT("v>l", 80, 20, 20, .wires = {{2, 0, -1, OUTPUT_ANGLE}});
+    PUT("v>l", 12, 24, 20, .wires = {{2, 0, -1, OUTPUT_ANGLE}});
+    PUT("v>l", 48, 90, 20, .wires = {{2, 0, -1, OUTPUT_ANGLE}});
+    PUT("#F", 8, 70, 5);
+    feed(s, 8, 76, 4);
+}
+static bool check_flat(const Sim *s, char *says, int size) {
+    float farthest = 0;
+    for (uint32_t id = 1; id <= 3; id++) farthest = fmaxf(farthest, hypotf(body(s, id)->x - 48, body(s, id)->y - 48));
+    float heavy = body(s, 4)->y - 70, food = s->food_count == 1 ? s->food[0].y - 76 : 99;
+    snprintf(says, size, "at most %.0f away from the light, at first 41 to 45; a heavy body sank %.1f, food %.1f", farthest, heavy, food);
+    return farthest < 15 && near_to(heavy, 0, 0.01f) && near_to(food, 0, 0.01f);
+}
+
+static void setup_whirl(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 4;
+    feed(s, 48, 24, 4);
+    feed(s, 48, 72, 4);
+}
+static bool check_whirl(const Sim *s, char *says, int size) {
+    if (s->food_count != 2) return false;
+    float above = s->food[0].x - 48, below = s->food[1].x - 48;
+    snprintf(says, size, "food above the light moved %+.1f, below it %+.1f", above, below);
+    return above > 5 && below < -5;
 }
 
 // --- Holding --------------------------------------------------------------
@@ -602,7 +656,7 @@ static bool check_bite_control(const Sim *s, char *says, int size) {
 
 // --- Wear and repair ------------------------------------------------------
 static void setup_ageing(Sim *s) {
-    Params normal = sim_normal_params();
+    Params normal = sim_normal_params(WORLD_OCEAN);
     s->params.upkeep = 1;
     s->params.wear = normal.wear;
     s->params.ageing = normal.ageing;
@@ -690,9 +744,13 @@ const Ground GROUNDS[] = {
     {"Senses", "Each cell reports what it should.", 64, 64, 1, setup_senses, check_senses},
     {"Neurons", "Each function turns the input 0.5 into the right output.", 64, 64, 1, setup_neurons, check_neurons},
     {"Vision", "Eyes report how much they see, how near and where. Their body blocks the view.", 80, 80, 1, setup_vision, check_vision},
-    {"Mixed eyes", "One creature can have eyes for food, creatures and light at the same time.", 64, 64, 1, setup_mixed, check_mixed},
+    {"Mixed eyes", "One creature can have eyes for food and creatures and sense light at the same time.", 64, 64, 1, setup_mixed, check_mixed},
     {"Narrow view", "A narrow view covers the same area for the same cost, so it reaches farther.", 96, 96, 4, setup_narrow, check_narrow},
-    {"Watching", "A light eye knows where up is. A food eye starts the thruster.", 64, 64, 4, setup_watching, check_watching},
+    {"Watching", "An eye starts the thruster when it sees food.", 64, 64, 4, setup_watching, check_watching},
+    {"Eyespot", "It senses how bright it is and where the light comes from, also between other cells.", 64, 64, 1, setup_eyespot, check_eyespot},
+    {"Towards the light", "An eyespot steers one creature up and, connected the other way, one down.", 96, 96, 12, setup_steering, check_steering},
+    {"Flat world", "One light in the middle attracts those that steer by it. Nothing sinks.", 96, 96, 20, setup_flat, check_flat},
+    {"Whirl", "In a flat world the water can turn around the light.", 96, 96, 5, setup_whirl, check_whirl},
     {"Towing", "A grab cell pulls another creature along, until something pulls harder.", 64, 64, 4, setup_towing, check_towing},
     {"Holding on", "Grab cells carry food and hold on to the floor.", 64, 64, 4, setup_anchor, check_anchor},
     {"Letting go", "The input decides whether a grab cell holds.", 64, 64, 4, setup_release, check_release},
@@ -716,7 +774,7 @@ static double total_energy(const Sim *s) {
 double ground_start(Sim *s, const Ground *g) {
     sim_reset(s, 1, g->width, g->height, 0);
     // Everything is off until the setup switches it on
-    s->params = sim_normal_params();
+    s->params = sim_normal_params(WORLD_OCEAN);
     s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_rate = s->params.nudges = 0;
     s->params.wear = s->params.ageing = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
     s->params.light_depth = s->height;

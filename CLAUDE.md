@@ -58,7 +58,7 @@ hand-built creatures, in which only what is being tested is switched on.
 ## Build and run
 
 - `build.bat` uses Visual Studio if installed, otherwise GCC. `build.bat gcc` or `build.bat msvc` forces one.
-- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads]`,
+- Programs land in `bin/`: `life_sim.exe` (window), `life_headless.exe [seconds] [seed] [creatures] [width] [height] [threads] [flat]`,
   `life_test.exe` (automatic checks).
 - `life_sim.exe --shot <seconds> [zoom]` saves `screenshot.png` and exits.
 
@@ -66,7 +66,7 @@ hand-built creatures, in which only what is being tested is switched on.
 
 Extend `CellType` in `dna.h`, add a row with a description to `CELL_DEFS`, add its behaviour to `act_chunk` in `sim.c`,
 give it a letter and a ground in `grounds.c`, and describe it in `docs/MECHANICS.md`. A cell that accepts connections also goes into `takes_input` in `dna.h`;
-what it puts out is written to `signal[k]`, only if the creature is `wired`. Expensive outputs are worked out only if
+what it puts out is written to `signal[k]`, only if the creature is `wired`; a cell with more outputs than that goes into `has_output`. Expensive outputs are worked out only if
 `Wiring.read` says that something is connected to them.
 
 Numbers that can be tuned are fields of `Params` with their normal value in `sim_normal_params` (or `CELL_DEFS`), never

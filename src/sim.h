@@ -2,6 +2,7 @@
 #ifndef SIM_H
 #define SIM_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -113,7 +114,7 @@ typedef struct {
 // The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
 typedef struct {
     float of[MAX_BODY_CELLS];
-    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes
+    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes and eyespots
 } Signals;
 
 static inline float wire_source(const Signals *s, Wire w) {
@@ -145,12 +146,17 @@ typedef struct {
     Energy energy;
 } Food;
 
+// An ocean seen from the side, with light from above, or flat water seen from above, with one light in it
+typedef enum { WORLD_OCEAN, WORLD_FLAT, WORLD_KIND_COUNT } WorldKind;
+
 typedef struct {
-    float light;          // strength at the surface, 1 = normal
-    float light_depth;    // how deep it reaches
-    float flow;           // speed of the water above a vent
+    WorldKind world;      // set it with sim_set_world
+    float light;          // strength where it is brightest, 1 = normal
+    float light_depth;    // how far it reaches
+    float light_x, light_y;  // where it is in a flat world
+    float flow;           // speed of the water above a vent, or of the whirl in a flat world
     float vent_x[VENTS];
-    float heat_reach;     // how high above a vent the water is warm
+    float heat_reach;     // how high above a vent the water is warm, or how far around the light in a flat world
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
     float mutation_rate;  // random changes to the DNA per division, on average
@@ -265,7 +271,9 @@ typedef struct {
 } SimStats;
 
 Sim *sim_create(uint64_t seed, int threads);  // threads: 0 = all cores
-Params sim_normal_params(void);  // the numbers a new simulation starts with
+Params sim_normal_params(WorldKind world);  // for a world of 640 x 400
+// Changes the light, the flow and how things sink to what is normal there. Other numbers stay, and so does what lives.
+void sim_set_world(Sim *s, WorldKind world);
 void sim_destroy(Sim *s);
 // Keeps params; the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
@@ -290,9 +298,14 @@ static inline float wrap_delta(float d, float size) {
     return d > size * 0.5f ? d - size : d < -size * 0.5f ? d + size : d;
 }
 
-// Light at a depth: full strength at the surface, fading to nothing at light_depth
-static inline float sim_light(const Sim *s, float y) {
-    float left = 1.0f - y / s->params.light_depth;
+// Full strength at the surface, or at the light of a flat world, fading to nothing at light_depth
+static inline float sim_light(const Sim *s, float x, float y) {
+    float away = y;
+    if (s->params.world == WORLD_FLAT) {
+        float dx = wrap_delta(x - s->params.light_x, s->width), dy = y - s->params.light_y;
+        away = sqrtf(dx * dx + dy * dy);
+    }
+    float left = 1.0f - away / s->params.light_depth;
     return s->params.light * (left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left);
 }
 
