@@ -10,12 +10,14 @@
 #define MAX_DNA_BITS 1024
 #define MAX_OFFSET 7  // how far cells can be from the first one, in each direction
 
-typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_EYESPOT, CELL_TYPE_COUNT } CellType;
+typedef enum { CELL_LEAF, CELL_MOUTH, CELL_THRUSTER, CELL_NEURON, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_EYE, CELL_GRAB, CELL_EYESPOT,
+               CELL_CHEMO, CELL_VANE, CELL_BLADDER, CELL_TYPE_COUNT } CellType;
 
 // What a neuron does with its inputs
 typedef enum {
     NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE, NEURON_MULTIPLY, NEURON_SIZE, NEURON_SWITCH,
     NEURON_MEMORY, NEURON_RHYTHM, NEURON_RANDOM,  // these depend on time, see Params.neuron_time
+    NEURON_PAIN,  // how damaged the most damaged cell of the body is
     NEURON_FUNCTION_COUNT
 } NeuronFunction;
 
@@ -43,8 +45,9 @@ static inline float prey_share(int diet) {
     return 0.2f + 0.6f * (float)(diet - DIET_BOTH) / (DIET_ONLY_PREY - 1 - DIET_BOTH);
 }
 
-// Eyes have all of them, eyespots and thrusters the first and the angle, all other cells only the first
-typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_COUNT } Output;
+// Eyes have all of them, eyespots, vanes and thrusters the first and the angle, all other cells only the first.
+// OUTPUT_KIN: how alike the nearest creature that an eye sees is, see TRAIT_MARK.
+typedef enum { OUTPUT_MAIN, OUTPUT_NEAR, OUTPUT_ANGLE, OUTPUT_KIN, OUTPUT_COUNT } Output;
 
 // Thrusters have both, all other cells only the first
 typedef enum { INPUT_MAIN, INPUT_TURN, INPUT_COUNT } Input;
@@ -61,6 +64,7 @@ typedef enum {
     TRAIT_CHILD_SIDE,  // to which side a child leaves: a full turn clockwise from the right, as seen by the body
     TRAIT_MUTATION_CHANCE,  // how often its children are changed
     TRAIT_MUTATION_IMPACT,  // and how much, see Params.mutation_impact
+    TRAIT_MARK,       // what eyes compare to tell how alike two creatures are, see Params.kin_range
     TRAIT_COUNT
 } Trait;
 
@@ -73,7 +77,8 @@ typedef struct {
 typedef struct {
     int8_t x, y;   // position on the body's own lattice
     uint8_t type;     // CellType
-    uint8_t setting;  // thruster and eyespot: direction in quarter turns; neuron: NeuronFunction; eye: see eye_setting; mouth: diet
+    uint8_t setting;  // thruster, eyespot and vane: direction in quarter turns; neuron: NeuronFunction; eye: see eye_setting; mouth: diet;
+                      // bladder: how full it is when nothing is connected, see bladder_default
 } BodyCell;
 
 // Carries the output of one cell to the input of another, or of the same
@@ -105,12 +110,15 @@ static const int DY[4] = {0, 1, 0, -1};
 
 // Only these can be the end of a wire
 static inline bool takes_input(int type) {
-    return type == CELL_THRUSTER || type == CELL_NEURON || type == CELL_GRAB || type == CELL_MOUTH;
+    return type == CELL_THRUSTER || type == CELL_NEURON || type == CELL_GRAB || type == CELL_MOUTH || type == CELL_BLADDER;
 }
 
 static inline bool has_output(int type, int output) {
-    return output == OUTPUT_MAIN || type == CELL_EYE || ((type == CELL_EYESPOT || type == CELL_THRUSTER) && output == OUTPUT_ANGLE);
+    return output == OUTPUT_MAIN || type == CELL_EYE || ((type == CELL_EYESPOT || type == CELL_VANE || type == CELL_THRUSTER) && output == OUTPUT_ANGLE);
 }
+
+// How full a bladder is that nothing is connected to, from its setting: -1 (lightest), -1/3, 1/3 or 1 (heaviest)
+static inline float bladder_default(int setting) { return (float)setting / 1.5f - 1.0f; }
 
 static inline bool has_input(int type, int input) {
     return input == INPUT_MAIN ? takes_input(type) : type == CELL_THRUSTER;

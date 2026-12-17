@@ -20,8 +20,8 @@
 
 #define PANEL_W 270
 #define PAGE_W 792
-#define MECHANICS_H 716
-#define STATISTICS_H 684
+#define MECHANICS_H 800
+#define STATISTICS_H 740
 #define LINEAGES_H 690
 #define HISTORY_PAGE_H 640
 #define LINEAGE_ROWS 9
@@ -198,6 +198,12 @@ typedef struct {
     float fit_zoom;
 } App;
 
+// Size of the light middle of a bladder in the world: larger the lighter it is now
+static float bladder_gas(const Sim *s, int creature, int cell) {
+    float fill = s->wirings[creature].connected >> cell & 1 ? sim_input(s, creature, cell, INPUT_MAIN) : bladder_default(s->cells[creature].of[cell].setting);
+    return 0.3f * (1 - fmaxf(-1, fminf(1, fill))) + 0.06f;
+}
+
 static Color cell_color(int type) {
     const CellDef *d = &CELL_DEFS[type];
     return (Color){d->r, d->g, d->b, 255};
@@ -212,6 +218,8 @@ static Vector2 pupil_side(int setting, float far) {  // the pupil is on the side
     return (Vector2){far * cosf(angle), far * sinf(angle)};
 }
 static const Color SPOT = {250, 225, 90, 255};  // on the side that an eyespot faces
+static const Color VANE_SPOT = {90, 30, 70, 255};  // and a vane
+static const Color BLADDER_GAS = {235, 250, 255, 255};  // the middle of a bladder, larger the lighter it is
 static const Color JAWS = {110, 12, 24, 255};  // in the middle of mouths that bite, larger the more they are made for it
 static float jaws_size(int diet) { return 0.6f * sqrtf(prey_share(diet)); }
 
@@ -1038,6 +1046,14 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
                 float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
                 quad(q, x + px * 0.2f, y + py * 0.2f, 0.18f * b->co, 0.18f * b->si, SPOT);
             }
+            if (details && g->type == CELL_VANE) {
+                float px = DX[g->setting] * b->co - DY[g->setting] * b->si, py = DX[g->setting] * b->si + DY[g->setting] * b->co;
+                quad(q, x + px * 0.2f, y + py * 0.2f, 0.18f * b->co, 0.18f * b->si, VANE_SPOT);
+            }
+            if (details && g->type == CELL_BLADDER) {
+                float half = bladder_gas(s, i, k) / 2;
+                quad(q, x, y, half * b->co, half * b->si, BLADDER_GAS);
+            }
             if (details && g->type == CELL_GRAB) {  // dark palm
                 quad(q, x, y, 0.22f * b->co, 0.22f * b->si, (Color){5, 60, 66, 255});
             }
@@ -1504,7 +1520,7 @@ static void draw_panel(App *app) {
 
     text_row(&y, "Time", TextFormat("%d s", (int)s->time));
     text_row(&y, "Creatures", TextFormat("%d", st->creatures));
-    text_row(&y, "  live on light", TextFormat("%d", st->leaf_only));
+    text_row(&y, "  live on the water", TextFormat("%d", st->leaf_only));
     text_row(&y, "  live on food", TextFormat("%d", st->mouth_only));
     text_row(&y, "  live on both", TextFormat("%d", st->mixed));
     text_row(&y, "With thruster", TextFormat("%d", st->movers));
@@ -1615,9 +1631,14 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell, float turn) {
         float size = jaws_size(cell->setting) * r.width;
         DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, JAWS);
     }
-    if (cell->type == CELL_EYESPOT) {
+    if (cell->type == CELL_EYESPOT || cell->type == CELL_VANE) {
         float size = r.width * 0.36f, shift = r.width * 0.2f;
-        DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2 + DX[cell->setting] * shift, r.y + (r.height - size) / 2 + DY[cell->setting] * shift, size, size}, SPOT);
+        DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2 + DX[cell->setting] * shift, r.y + (r.height - size) / 2 + DY[cell->setting] * shift, size, size},
+                         cell->type == CELL_VANE ? VANE_SPOT : SPOT);
+    }
+    if (cell->type == CELL_BLADDER) {  // as full as it is when nothing is connected
+        float size = r.width * 0.3f * (1 - bladder_default(cell->setting)) + 1;
+        DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, BLADDER_GAS);
     }
     if (cell->type == CELL_EYE) {
         Vector2 middle = {r.x + r.width / 2, r.y + r.height / 2};
@@ -1682,7 +1703,8 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     static const char *DIRECTIONS[4] = {"right", "down", "left", "up"};
     static const char *FUNCTIONS[NEURON_FUNCTION_COUNT] = {
         "add: passes on the sum", "ReLU: negative becomes 0", "cosine", "tangent", "first input / all others", "first input x all others",
-        "size, without the sign", "1 if above 0, else 0", "memory: follows slowly", "rhythm: swings", "random: changes at times"};
+        "size, without the sign", "1 if above 0, else 0", "memory: follows slowly", "rhythm: swings", "random: changes at times",
+        "pain: its most damaged cell"};
     const Sim *s = app->sim;
     const BodyPlan plan = sim_plan(s, creature), *g = &plan;
     const Wiring *wiring = &s->wirings[creature];
@@ -1738,6 +1760,16 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
         body_cell_position(&s->bodies[creature], part->x, part->y, &px, &py);
         if (in_world) info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py) * sim_shade(s, px, py)));
         info_row(x, y, "Faces", DIRECTIONS[part->setting]);
+    } else if (part->type == CELL_CHEMO && in_world) {
+        float px, py;
+        body_cell_position(&s->bodies[creature], part->x, part->y, &px, &py);
+        info_row(x, y, "Heat here", TextFormat("%.2f", sim_heat(s, px, py)));
+    } else if (part->type == CELL_VANE) {
+        info_row(x, y, "Faces", DIRECTIONS[part->setting]);
+    } else if (part->type == CELL_BLADDER) {
+        bool connected = wiring->connected >> app->selected_part & 1;
+        float fill = connected ? sim_input(s, creature, app->selected_part, INPUT_MAIN) : bladder_default(part->setting);
+        info_row(x, y, "Weight now", TextFormat("%.2f%s", 1 + s->params.bladder_lift * fmaxf(-1, fminf(1, fill)), connected ? "" : " (default)"));
     }
     int in = 0, out = 0;
     for (int i = 0; i < wiring->count; i++) {
@@ -1750,10 +1782,13 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
         const Signals *signals = &s->signals[creature];
         int k = app->selected_part;
         info_row(x, y, "How much, near", TextFormat("%+.2f, %+.2f", signals->of[k], signals->nearness[k]));
-        info_row(x, y, "Angle", TextFormat("%+.2f", signals->angle[k]));
+        info_row(x, y, "Angle, alike", TextFormat("%+.2f, %+.2f", signals->angle[k], signals->kin[k]));
     } else if (out && part->type == CELL_EYESPOT) {
         const Signals *signals = &s->signals[creature];
         info_row(x, y, "Light, angle", TextFormat("%+.2f, %+.2f", signals->of[app->selected_part], signals->angle[app->selected_part]));
+    } else if (out && part->type == CELL_VANE) {
+        const Signals *signals = &s->signals[creature];
+        info_row(x, y, "Flow, angle", TextFormat("%+.2f, %+.2f", signals->of[app->selected_part], signals->angle[app->selected_part]));
     } else if (out && part->type == CELL_THRUSTER) {
         const Signals *signals = &s->signals[creature];
         info_row(x, y, "Sends push, turn", TextFormat("%+.2f, %+.2f", signals->of[app->selected_part], signals->angle[app->selected_part]));
@@ -1859,8 +1894,9 @@ static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, 
 }
 
 static void draw_network(App *app) {
-    static const char *const OUTPUTS[3][OUTPUT_COUNT] = {{"how much", "near", "angle"}, {"light", "", "light angle"}, {"push", "", "turn"}};
-    static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide", "multiply", "size", "switch", "memory", "rhythm", "random"};
+    static const char *const OUTPUTS[4][OUTPUT_COUNT] = {{"how much", "near", "angle", "alike"}, {"light", "", "light angle", ""}, {"push", "", "turn", ""},
+                                                         {"flow", "", "flow angle", ""}};
+    static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide", "multiply", "size", "switch", "memory", "rhythm", "random", "pain"};
     static const char *const COLUMNS[3] = {"Senses", "Neurons", "Actions"};
     int sel = find_shown(app);
     if (!app->network_open || sel < 0) {
@@ -1941,7 +1977,7 @@ static void draw_network(App *app) {
         for (int o = 0; o < OUTPUT_COUNT; o++) {
             if (!has_output(cell->type, o)) continue;
             float y = ports[k].out[o].y - 5;
-            if (outputs > 1) TextCopy(name, OUTPUTS[cell->type == CELL_EYESPOT ? 1 : cell->type == CELL_THRUSTER ? 2 : 0][o]);
+            if (outputs > 1) TextCopy(name, OUTPUTS[cell->type == CELL_EYESPOT ? 1 : cell->type == CELL_THRUSTER ? 2 : cell->type == CELL_VANE ? 3 : 0][o]);
             DrawText(name, (int)(left + size + 4), (int)y, 10, Fade(DIM_TEXT, alpha));
             if (wiring->count == 0) continue;  // then nothing is worked out
             Wire source = {.from = (uint8_t)k, .output = (uint8_t)o};
@@ -2070,7 +2106,8 @@ static const struct { const char *name, *help; } TRAITS[TRAIT_COUNT] = {
     {"Bite", "How hard mouths bite that nothing is connected to."},
     {"Child side", "To which side a child leaves: a full turn clockwise, 0 = right."},
     {"Mutates", "How often its children are changed. The slider Mut. chance multiplies it."},
-    {"Impact", "How much they are changed, 1 = ten changes on average. The slider Mut. impact multiplies it."}};
+    {"Impact", "How much they are changed, 1 = ten changes on average. The slider Mut. impact multiplies it."},
+    {"Mark", "A number that eyes compare: they report how alike the nearest creature is. Close relatives have nearly the same, see Kin."}};
 
 static const Setting CELL_SETTINGS[] = {
     {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
@@ -2084,7 +2121,7 @@ static const Setting CELL_SETTINGS[] = {
 
 // A group may have a switch beside its title, which is a whole number in Params: 1 = on
 typedef struct { const char *name, *help; size_t offset; } Switch;
-typedef struct { const char *title; Setting settings[9]; Switch toggle; } SettingGroup;  // the settings end at the first one without a name
+typedef struct { const char *title; Setting settings[10]; Switch toggle; } SettingGroup;  // the settings end at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs and neurons", {
         {"Upkeep", offsetof(Params, upkeep), 0, 3, "%.2f", "Multiplies what all cells cost per second, their upkeep in the table above."},
@@ -2095,6 +2132,7 @@ static const SettingGroup GROUPS[] = {
         {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
         {"Biting", offsetof(Params, bite_upkeep), 0, 5, "%.2f", "Energy per second of a mouth that bites a creature at full strength."},
         {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."},
+        {"Floating", offsetof(Params, bladder_upkeep), 0, 0.5f, "%.3f", "Energy per second of a bladder that is kept completely full or empty, on top of its upkeep. Half full or empty costs half."},
         {"Neuron time", offsetof(Params, neuron_time), 0.1f, 20, "%.1f", "Seconds in which a Memory neuron follows its input, a Rhythm neuron swings once, and a Random neuron picks a new value."}}},
     {"Wear, ageing and mutation", {
         {"Wear", offsetof(Params, wear), 0, 0.1f, "%.4f", "How rough the water is: damage per second to a cell with all four sides open. Each side covered by a cell of its own body keeps a quarter out. A normal cell breaks at 1, see Toughness."},
@@ -2103,10 +2141,12 @@ static const SettingGroup GROUPS[] = {
         {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell. Bodies grow old when their wear becomes faster than this."},
         {"Pace", offsetof(Params, pace_range), 1, 10, "%.1f", "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."},
         {"Mut. chance", offsetof(Params, mutation_chance), 0, 5, "%.2f", "Multiplies how many children are changed, as their parents' DNA says (the trait Mutates)."},
-        {"Mut. impact", offsetof(Params, mutation_impact), 0, 5, "%.2f", "Multiplies how much the changed children are changed, as their parents' DNA says (the trait Impact)."}}},
+        {"Mut. impact", offsetof(Params, mutation_impact), 0, 5, "%.2f", "Multiplies how much the changed children are changed, as their parents' DNA says (the trait Impact)."},
+        {"Kin", offsetof(Params, kin_range), 0.01f, 1, "%.2f", "Eyes report how alike the nearest creature is: 1 with the same Mark, 0 when the Marks differ by this much or more."}}},
     {"Eating, hurting and seeing", {
         {"Food lasts", offsetof(Params, food_half_life), 10, 1200, "%.0f", "Seconds in which food loses half its energy to the water."},
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
+        {"Heat uptake", offsetof(Params, chemo_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a chemo cell takes per second at heat 1, as at the mouth of the strongest vent."},
         {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
         {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
         {"Digest speed", offsetof(Params, digest_rate), 0, 10, "%.1f", "Energy a mouth digests per second."},
@@ -2119,6 +2159,7 @@ static const SettingGroup GROUPS[] = {
         {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
         {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
         {"Sinking", offsetof(Params, sink), 0, 5, "%.1f", "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises. What is left of a cell sinks like a body of that cell."},
+        {"Bladder", offsetof(Params, bladder_lift), 0, 3, "%.2f", "How much heavier than water a full bladder makes the body, and how much lighter an empty one, as if it were a cell of that weight. Only where things sink."},
         {"Dividing", offsetof(Params, parting), 0, 40, "%.1f", "Force per touching cell that moves a newborn off its parent. At 0 they stay together until something else parts them."},
         {"Grip", offsetof(Params, grip), 0, 40, "%.1f", "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."},
         {"Light taken", offsetof(Params, shade), 0, 1, "%.2f", "Share of the light that a layer of cells, one cell thick, takes from whatever lies behind it: below it in the ocean, farther from a lamp in a flat world. Only with Shade ticked."},
@@ -2259,7 +2300,7 @@ static void draw_mechanics(App *app) {
 
     for (int c = 0; c < COUNT(CELL_SETTINGS); c++) DrawText(CELL_SETTINGS[c].name, (int)x + 80 + CELL_COLUMN * c, (int)y, 10, RAYWHITE);
     y += 18;
-    for (int t = 0; t < CELL_TYPE_COUNT; t++, y += 22) {
+    for (int t = 0; t < CELL_TYPE_COUNT; t++, y += 19) {
         // A tick locks the type out of new bodies
         bool out = p->left_out >> t & 1, was = out;
         GuiCheckBox((Rectangle){x, y + 2, 14, 14}, "", &out);
@@ -2281,7 +2322,7 @@ static void draw_mechanics(App *app) {
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 256 * (i % 2);
-        y = top + 222 * (i / 2);
+        y = top + 240 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         const Switch *toggle = &GROUPS[i].toggle;
         if (toggle->name) {
@@ -2420,7 +2461,7 @@ static void draw_tip(const App *app, const char *tip) {
 }
 
 static void draw_statistics(App *app) {
-    static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide", "Multiply", "Size", "Switch", "Memory", "Rhythm", "Random"};
+    static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"Add", "ReLU", "Cos", "Tan", "Divide", "Multiply", "Size", "Switch", "Memory", "Rhythm", "Random", "Pain"};
     static const char *const TENTHS[CENSUS_BINS] = {"0-10", "10-20", "20-30", "30-40", "40-50",
                                                     "50-60", "60-70", "70-80", "80-90", "90-100"};
     float x, y;
@@ -2465,7 +2506,7 @@ static void draw_statistics(App *app) {
     int bar = draw_bars((Rectangle){x + 390, y, 370, 200}, "Creatures by number of cells", c->by_size + 1, MAX_BODY_CELLS, NULL, 1, false,
                         " cells", app->filter.kind == FILTER_SIZE ? app->filter.value - 1 : -1, tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_SIZE, bar + 1, 0});
-    y += 218;
+    y += fmaxf(218, 20 + 19 * CELL_TYPE_COUNT + 6);
 
     const float h = 98;
     const float quarter = 175, next = quarter + 20;

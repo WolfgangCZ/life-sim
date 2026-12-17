@@ -16,11 +16,12 @@
     X(H_SIZE_1, "1 cell", 1) X(H_SIZE_2, "2 cells", 1) X(H_SIZE_3, "3 to 4 cells", 1) X(H_SIZE_5, "5 to 8 cells", 1) X(H_SIZE_9, "9 or more", 1) \
     X(H_LEAF, "Leaf", 2) X(H_MOUTH, "Mouth", 2) X(H_THRUSTER, "Thruster", 2) X(H_NEURON, "Neuron", 2) X(H_SHELL, "Shell", 2) \
     X(H_FAT, "Fat", 2) X(H_SPIKE, "Spike", 2) X(H_EYE, "Eye", 2) X(H_GRAB, "Grab", 2) X(H_EYESPOT, "Eyespot", 2) \
-    X(H_LIGHT_ONLY, "Live on light (leaves, no mouth)", 3) X(H_FOOD_ONLY, "Live on food (mouths, no leaf)", 3) X(H_BOTH, "Both", 3) X(H_NEITHER, "Neither", 3) \
+    X(H_CHEMO, "Chemo", 2) X(H_VANE, "Vane", 2) X(H_BLADDER, "Bladder", 2) \
+    X(H_LIGHT_ONLY, "Live on the water (leaves or chemo cells, no mouth)", 3) X(H_FOOD_ONLY, "Live on food (mouths, no leaf or chemo cell)", 3) X(H_BOTH, "Both", 3) X(H_NEITHER, "Neither", 3) \
     X(H_LIVING, "In creatures", 4) X(H_IN_FOOD, "In food", 4) X(H_IN_WATER, "In the water", 4) \
     X(H_BORN, "Born", 5) X(H_ARISEN, "Arose from the water", 5) X(H_STARVED, "Starved", 5) X(H_AGED, "Wore out", 5) X(H_KILLED, "Were killed", 5) \
     X(H_DIVIDE_AT, "Divide at", 6) X(H_PUSH, "Push", 6) X(H_PACE, "Pace", 6) X(H_REGROW, "Regrow", 6) X(H_SIGHT, "Sight", 6) \
-    X(H_GRIP, "Grip", 6) X(H_BITE, "Bite", 6) X(H_CHILD_SIDE, "Child side", 6) X(H_MUTATES, "Mutates", 6) X(H_IMPACT, "Impact", 6)
+    X(H_GRIP, "Grip", 6) X(H_BITE, "Bite", 6) X(H_CHILD_SIDE, "Child side", 6) X(H_MUTATES, "Mutates", 6) X(H_IMPACT, "Impact", 6) X(H_MARK, "Mark", 6)
 
 typedef enum {
 #define X(name, label, group) name,

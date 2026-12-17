@@ -51,6 +51,7 @@ void history_note(History *h, const Sim *s) {
     v[H_GENERATION] = (float)st.max_generation;
     v[H_LINEAGES] = (float)s->lineages->living;
     for (int k = 0; k < 5; k++) v[H_SIZE_1 + k] = (float)st.by_size[k];
+    _Static_assert(H_BLADDER == H_LEAF + CELL_BLADDER && H_MARK == H_DIVIDE_AT + TRAIT_MARK, "one series for each type and trait, in their order");
     for (int t = 0; t < CELL_TYPE_COUNT; t++) v[H_LEAF + t] = (float)st.cells_by_type[t];
     v[H_LIGHT_ONLY] = (float)st.leaf_only;
     v[H_FOOD_ONLY] = (float)st.mouth_only;

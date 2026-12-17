@@ -7,7 +7,7 @@
 #include "lineage.h"
 #include "sim.h"
 
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2
 
 typedef struct {
     char magic[8];

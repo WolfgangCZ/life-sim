@@ -130,14 +130,14 @@ typedef struct {
 } Creature;
 
 // The output of each cell, from -1 to 1. Stays 0 in creatures without wires, and for cells that are not there.
+// The arrays are in the order of Output.
 typedef struct {
     float of[MAX_BODY_CELLS];
-    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes, eyespots and thrusters
+    float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS], kin[MAX_BODY_CELLS];  // more outputs of eyes, eyespots, vanes and thrusters
 } Signals;
+_Static_assert(offsetof(Signals, kin) == OUTPUT_KIN * sizeof(float) * MAX_BODY_CELLS, "the outputs lie in their order");
 
-static inline float wire_source(const Signals *s, Wire w) {
-    return w.output == OUTPUT_MAIN ? s->of[w.from] : w.output == OUTPUT_NEAR ? s->nearness[w.from] : s->angle[w.from];
-}
+static inline float wire_source(const Signals *s, Wire w) { return ((const float *)s)[w.output * MAX_BODY_CELLS + w.from]; }
 
 // What an eye can see: everything up to half_width on both sides of the middle, in radians, clockwise on the screen from the right
 typedef struct {
@@ -291,6 +291,10 @@ typedef struct {
     float grip;           // force that holds what a grab cell touches, at full strength
     float grip_upkeep;    // energy per second of holding at full strength, on top of the cell's own
     float sight_cost;     // energy per second of an eye that covers the largest area
+    float chemo_rate;     // share of the tile's energy a chemo cell takes per second at heat 1
+    float bladder_lift;   // how much heavier or lighter than water a bladder gets when full or empty
+    float bladder_upkeep; // energy per second of keeping a bladder full or empty, on top of the cell's own
+    float kin_range;      // two creatures whose marks differ by this much or more are not alike at all, see TRAIT_MARK
 } Params;
 
 // The parts of a step, in the order in which they run: X(name, description). See Sim.part_seconds.
@@ -407,7 +411,7 @@ typedef struct {
 typedef struct {
     int creatures, food, cells;
     int cells_by_type[CELL_TYPE_COUNT];
-    int leaf_only, mouth_only, mixed, neither;  // by how they gain energy
+    int leaf_only, mouth_only, mixed, neither;  // by how they gain energy: leaf_only have leaves or chemo cells and no mouth
     int movers;
     int wired;  // with at least one connection
     int wires;  // connections of all creatures together
@@ -543,6 +547,14 @@ static inline float sim_shade(const Sim *s, float x, float y) {
     tx = tx < 0 ? 0 : tx >= s->grid_w ? s->grid_w - 1 : tx;
     ty = ty < 0 ? 0 : ty >= s->grid_h ? s->grid_h - 1 : ty;
     return s->shade[ty * s->grid_w + tx];
+}
+
+// How warm the water is at a place: 0 = cold, 1 = at the mouth of the strongest vent
+static inline float sim_heat(const Sim *s, float x, float y) {
+    int i = (int)(x / WATER_TILE), j = (int)(y / WATER_TILE);
+    i = i < 0 ? 0 : i >= s->water_w ? s->water_w - 1 : i;
+    j = j < 0 ? 0 : j >= s->water_h ? s->water_h - 1 : j;
+    return s->heat[j * s->water_w + i];
 }
 
 static inline void water_velocity(const Sim *s, float x, float y, float *vx, float *vy) {

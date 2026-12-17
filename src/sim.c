@@ -35,6 +35,12 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
     [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.1f, 1.0f, 0.0f},  95,  90, 215,
         "Senses how bright it is, and in which direction the light comes from, measured from the side with the yellow spot. Sees nothing else."},
+    [CELL_CHEMO]    = {"Chemo",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 175,  85,  50,
+        "Takes energy from the water around it where the water is warm, like life at hot springs, also in the dark. Reports how warm it is."},
+    [CELL_VANE]     = {"Vane",     {0.01f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 240, 140, 200,
+        "Senses how fast the water flows past it, and from which direction, measured from the side with the dark spot."},
+    [CELL_BLADDER]  = {"Bladder",  {0.01f, 4.0f, 15.0f, 1.0f, 1.0f, 1.0f}, 170, 225, 245,
+        "Makes the body heavier or lighter than water, so that it sinks or rises. An input sets how much; keeping it full or empty costs energy. Does nothing where nothing sinks."},
 };
 
 Params sim_normal_params(WorldKind world) {
@@ -55,11 +61,13 @@ Params sim_normal_params(WorldKind world) {
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
         .sight = 12.0f, .sight_cost = 0.06f,
         .branch_at = 0.5f, .parting = 4.0f, .grip = 20.0f, .grip_upkeep = 0.05f,
+        .chemo_rate = 0.012f, .bladder_lift = 1.0f, .bladder_upkeep = 0.05f, .kin_range = 0.1f,
     };
     for (int t = 0; t < CELL_TYPE_COUNT; t++) p.cells[t] = CELL_DEFS[t].normal;
     if (world == WORLD_FLAT) {
         p.light_depth = 250;
         p.flow = p.heat_reach = p.sink = 0;
+        p.left_out = 1u << CELL_BLADDER;  // nothing sinks there, so it would only cost
     }
     return p;
 }
@@ -526,6 +534,7 @@ static void move_signal(Signals *to, int k, const Signals *from, int j) {
     to->of[k] = from->of[j];
     to->nearness[k] = from->nearness[j];
     to->angle[k] = from->angle[j];
+    to->kin[k] = from->kin[j];
 }
 
 // Those of the given wires whose ends are both kept; moved_to says where each cell is now
@@ -1121,6 +1130,7 @@ static void copy_reordered(void *context, int begin, int end) {
         move_used(signals_to->of, signals->of, cells * sizeof(float), cells_before * sizeof(float));
         move_used(signals_to->nearness, signals->nearness, cells * sizeof(float), cells_before * sizeof(float));
         move_used(signals_to->angle, signals->angle, cells * sizeof(float), cells_before * sizeof(float));
+        move_used(signals_to->kin, signals->kin, cells * sizeof(float), cells_before * sizeof(float));
         memcpy(wiring_to, wiring, offsetof(Wiring, wires));
         move_used(wiring_to->wires, wiring->wires, wires * sizeof(Wire), wires_before * sizeof(Wire));
     }
@@ -1527,6 +1537,13 @@ static float neuron_output(const Sim *s, const Body *b, int k, float sum, float 
             result = rnd_range(&moment, -1, 1) * (connected ? sum : 1);
             break;
         }
+        case NEURON_PAIN: {  // the most damaged cell, 0 = whole, 1 = broken; an input scales it
+            const Cell *cells = s->cells[b - s->bodies].of;
+            float most = 0;
+            for (int j = 0; j < b->cell_count; j++) most = fmaxf(most, cells[j].damage / s->params.cells[cells[j].type].toughness);
+            result = most * (connected ? sum : 1);
+            break;
+        }
         default: break;
     }
     return clampf(result, -1, 1);
@@ -1548,7 +1565,8 @@ static View view_of(const Sim *s, int creature, int eye) {
 }
 
 // Goes through everything in the tiles that the view covers
-static int look_for_things(const Sim *s, int creature, const View *v, bool food, float x, float y, float *nearest, float *dx, float *dy) {
+// who: the owner of the nearest one
+static int look_for_things(const Sim *s, int creature, const View *v, bool food, float x, float y, float *nearest, float *dx, float *dy, int *who) {
     float r = v->range, x0 = -r, x1 = r, y0 = -r, y1 = r;
     float mx = cosf(v->middle), my = sinf(v->middle), edge = cosf(v->half_width);
     bool all = v->half_width > TAU / 2 - 0.01f;
@@ -1585,6 +1603,7 @@ static int look_for_things(const Sim *s, int creature, const View *v, bool food,
                 best = d2;
                 *dx = px;
                 *dy = py;
+                *who = owner;
             }
         }
     }
@@ -1597,10 +1616,12 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
     View v = view_of(s, creature, eye);
     float nearest = 0, dx = 0, dy = 0;
     bool food = eye_sees(s->cells[creature].of[eye].setting) == SEES_FOOD;
-    int seen = v.range > 0 ? look_for_things(s, creature, &v, food, x, y, &nearest, &dx, &dy) : 0;
+    int who = -1, seen = v.range > 0 ? look_for_things(s, creature, &v, food, x, y, &nearest, &dx, &dy, &who) : 0;
     out->of[eye] = health * seen / (seen + SEEN_HALF);
     out->nearness[eye] = seen ? health * (1 - nearest / v.range) : 0;
     out->angle[eye] = seen ? health * turn_between(v.middle, atan2f(dy, dx)) / (TAU / 2) : 0;
+    float apart = who >= 0 ? fabsf(s->traits[who].of[TRAIT_MARK] - s->traits[creature].of[TRAIT_MARK]) : INFINITY;
+    out->kin[eye] = health * above_zero(1 - apart / fmaxf(s->params.kin_range, 1e-6f));  // food and nothing: 0
 }
 
 // --- Cell behaviour -------------------------------------------------------
@@ -1672,7 +1693,10 @@ static void act_chunk(void *context, int begin, int end) {
     // Speed: read once. The compiler cannot know that writing to a creature leaves these numbers alone,
     // and would read and convert them again for every cell.
     const Energy mouth_full = ENERGY(s->params.mouth_size);
-    const float leaf_share = s->params.leaf_rate * SIM_DT;
+    const float leaf_share = s->params.leaf_rate * SIM_DT, chemo_share = s->params.chemo_rate * SIM_DT;
+    // A full bladder makes the body sink as if one of its cells weighed 1 + bladder_lift. As a force at the centre of
+    // mass, like the sinking itself (see integrate): drag times the mass times the speed it adds, per cell of the body.
+    const float lift = s->params.sink * s->params.bladder_lift * s->params.drag;
     const bool shaded = s->shaded;
     WaterNote water = {0};
     for (int i = begin; i < end; i++) {
@@ -1778,6 +1802,36 @@ static void act_chunk(void *context, int begin, int end) {
                 case CELL_FAT:
                     if (wired) signal[k] = health * (float)b->energy / (float)b->max_energy;
                     break;
+                case CELL_CHEMO: {  // like a leaf, but warmth instead of light
+                    int tile = water_at(s, x, y);
+                    float heat = s->heat[tile];
+                    Energy offered = (Energy)((float)s->water[tile] * chemo_share * heat * health * pace);
+                    Energy taken = mini(offered, b->max_energy - b->energy);
+                    b->energy += taken;
+                    change_water_tile(s, &water, tile, -taken);
+                    if (wired) signal[k] = health * heat / (1.0f + heat);
+                    break;
+                }
+                case CELL_VANE:
+                    if (wired) {  // the water that flows past it: its own speed minus that of the cell, which may turn with the body
+                        float wx, wy, rx = wrap_delta(x - b->x, s->width), ry = wrap_delta(y - b->y, s->wrap_h);
+                        water_velocity(s, wrap_position(x, s->width), wrap_y(s, y), &wx, &wy);
+                        wx -= b->vx - b->spin * ry;
+                        wy -= b->vy + b->spin * rx;
+                        float speed = sqrtf(wx * wx + wy * wy);
+                        // It comes from where the water flows from, the opposite of where it flows to
+                        float turns = atan2f(-wy, -wx) / TAU - 0.25f * cells[k].setting - b->angle / TAU;
+                        signal[k] = health * speed / (1 + speed);
+                        s->signals[i].angle[k] = speed > 1e-3f ? health * 2 * (turns - floorf(turns + 0.5f)) : 0;
+                    }
+                    break;
+                case CELL_BLADDER: {
+                    float fill = connected >> k & 1 ? clampf(in.sum[k], -1, 1) : bladder_default(cells[k].setting);
+                    apply_force(b, 0, 0, 0, lift * fill * health / (b->inv_mass * count));
+                    b->effort += s->params.bladder_upkeep * fabsf(fill);
+                    if (wired) signal[k] = health * fill;
+                    break;
+                }
             }
         }
     }
@@ -2437,6 +2491,7 @@ void sim_set_world(Sim *s, WorldKind world) {
     memcpy(p->vent_strength, normal.vent_strength, sizeof p->vent_strength);
     p->heat_reach = normal.heat_reach;
     p->sink = normal.sink;
+    p->left_out = (p->left_out & ~(1u << CELL_BLADDER)) | (normal.left_out & 1u << CELL_BLADDER);
     update_wrap(s);
     update_flow(s, 100);
 }
@@ -2855,8 +2910,9 @@ SimStats sim_stats(const Sim *s) {
         for (int t = 0; t < CELL_TYPE_COUNT; t++) st.cells_by_type[t] += n[t];
         st.cells += count;
         st.energy_living += (double)(s->bodies[i].energy + built) / ENERGY_ONE;
-        if (n[CELL_LEAF] && n[CELL_MOUTH]) st.mixed++;
-        else if (n[CELL_LEAF]) st.leaf_only++;
+        int from_water = n[CELL_LEAF] + n[CELL_CHEMO];  // they take energy from the water themselves
+        if (from_water && n[CELL_MOUTH]) st.mixed++;
+        else if (from_water) st.leaf_only++;
         else if (n[CELL_MOUTH]) st.mouth_only++;
         else st.neither++;
         if (n[CELL_THRUSTER]) st.movers++;

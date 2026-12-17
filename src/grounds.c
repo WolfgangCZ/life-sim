@@ -9,8 +9,8 @@
 
 // --- Building -------------------------------------------------------------
 // A creature drawn with letters, rows separated by '/', '.' is a gap:
-//   L leaf  M mouth for food, H for prey, B for both  F fat  # shell  S spike  > v < ^ thruster  a r c t d m z w y h n neuron, in the order of NeuronFunction
-//   f e eye (food, creatures)  l u eyespot (facing right, up)  g grab
+//   L leaf  M mouth for food, H for prey, B for both  F fat  # shell  S spike  > v < ^ thruster  a r c t d m z w y h n p neuron, in the order of NeuronFunction
+//   f e eye (food, creatures)  l u eyespot (facing right, up)  g grab  C chemo  V U vane (facing right, up)  b x bladder (empty, full)
 // Each letter after the first must touch an earlier one. (x, y) is the place of the first cell.
 typedef struct {
     const char *shape;
@@ -21,6 +21,7 @@ typedef struct {
     float sight;  // 0 means 0.5
     float bite;   // 0 means 1
     float child_side;
+    float mark;   // the trait
     int faces, view;  // of all its eyes, in degrees: clockwise from the right, and how wide (0 means 360)
     bool limp;    // grab cells do not hold unless something is connected
     struct { int from, to; float weight; int output, input; } wires[4];  // ends at the first one without a weight
@@ -28,17 +29,20 @@ typedef struct {
 
 // Creatures are numbered 1, 2, 3... in the order in which they are placed
 static void put(Sim *s, Spec spec) {
-    static const char LETTERS[] = "LM#FS>v<^arctdmzwyhnfelugHB";
+    static const char LETTERS[] = "LM#FS>v<^arctdmzwyhnpfelugHBCVUbx";
     static const uint8_t TYPES[] = {CELL_LEAF, CELL_MOUTH, CELL_SHELL, CELL_FAT, CELL_SPIKE, CELL_THRUSTER, CELL_THRUSTER,
                                     CELL_THRUSTER, CELL_THRUSTER, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON, CELL_NEURON,
-                                    CELL_EYE, CELL_EYE, CELL_EYESPOT, CELL_EYESPOT, CELL_GRAB, CELL_MOUTH, CELL_MOUTH};
+                                    CELL_NEURON, CELL_EYE, CELL_EYE, CELL_EYESPOT, CELL_EYESPOT, CELL_GRAB, CELL_MOUTH, CELL_MOUTH,
+                                    CELL_CHEMO, CELL_VANE, CELL_VANE, CELL_BLADDER, CELL_BLADDER};
     static const uint8_t SETTINGS[] = {0, 0, 0, 0, 0, 0, 1, 2, 3, NEURON_ADD, NEURON_RELU, NEURON_COS, NEURON_TAN, NEURON_DIVIDE,
-                                       NEURON_MULTIPLY, NEURON_SIZE, NEURON_SWITCH, NEURON_MEMORY, NEURON_RHYTHM, NEURON_RANDOM,
-                                       SEES_FOOD, SEES_CREATURES, 0, 3, 0, DIET_MAX, DIET_MAX / 2};
+                                       NEURON_MULTIPLY, NEURON_SIZE, NEURON_SWITCH, NEURON_MEMORY, NEURON_RHYTHM, NEURON_RANDOM, NEURON_PAIN,
+                                       SEES_FOOD, SEES_CREATURES, 0, 3, 0, DIET_MAX, DIET_MAX / 2, 0, 0, 3, 0, 3};
+    _Static_assert(sizeof LETTERS - 1 == sizeof TYPES && sizeof TYPES == sizeof SETTINGS, "one type and setting for each letter");
     BodyPlan plan = {.traits = {[TRAIT_DIVIDE_AT] = spec.divide_at ? spec.divide_at : 1, [TRAIT_PUSH] = spec.push ? spec.push : 1,
                                 [TRAIT_PACE] = spec.pace ? spec.pace : 0.5f, [TRAIT_REGROW] = spec.regrow,
                                 [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1,
-                                [TRAIT_CHILD_SIDE] = spec.child_side, [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.2f}};
+                                [TRAIT_CHILD_SIDE] = spec.child_side, [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.2f,
+                                [TRAIT_MARK] = spec.mark}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -696,6 +700,85 @@ static bool check_eyespot(const Sim *s, char *says, int size) {
              up->angle[0], inside->angle[3], dark->of[0], dark->angle[0]);
     return near_to(right->of[0], 0.33f, 0.01f) && near_to(right->angle[0], -0.5f, 0.01f) && near_to(up->angle[0], 0, 0.01f) &&
            near_to(inside->angle[3], -0.5f, 0.01f) && dark->of[0] == 0 && dark->angle[0] == 0;
+}
+
+// A heat spot on the left, no light anywhere. The same chemo cell in it and far from it, and a leaf in it.
+static void setup_chemo(Sim *s) {
+    s->params.heat_spot_count = 1;
+    s->params.heat_spots[0] = (HeatSpot){.x = 16, .y = 32, .radius = 16, .strength = 1};
+    PUT("Ca", 16, 32, 1, .wires = {{0, 1, 1}});
+    PUT("C", 48, 32, 1);
+    PUT("L", 16, 38, 1);
+}
+static bool check_chemo(const Sim *s, char *says, int size) {
+    float warm = reserve(s, 1) - 1, cold = reserve(s, 2) - 1, leaf = reserve(s, 3) - 1, felt = signal_of(s, 1, 0);
+    snprintf(says, size, "a chemo cell gained %.2f in the warm water and reports %.2f, %.2f in cold water; a leaf in the warm dark %.2f", warm, felt, cold, leaf);
+    return warm > 2 && felt > 0.3f && felt <= 0.5f && cold == 0 && leaf == 0;
+}
+
+// Still water, apart from a current at the bottom. Two swim to the right with a vane in front, facing right or up.
+static void setup_vane(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    PUT(">Va", 10, 12, 20, .wires = {{1, 2, 1}});
+    PUT(">Ua", 10, 36, 20, .wires = {{1, 2, 1}});
+    PUT("Va", 10, 60, 5, .wires = {{0, 1, 1}});
+    sim_add_current(s, 4, 84, 92, 84, 8, 4);
+    PUT("Va", 20, 84, 5, .wires = {{0, 1, 1}});
+}
+static bool check_vane(const Sim *s, char *says, int size) {
+    const Signals *ahead = &s->signals[find(s, 1)], *up = &s->signals[find(s, 2)], *still = &s->signals[find(s, 3)], *drift = &s->signals[find(s, 4)];
+    snprintf(says, size, "swimming, facing ahead: flow %.2f from angle %.2f; facing up: %.2f from %.2f; in still water: %.3f at %.2f; drifting in a current: %.2f",
+             ahead->of[1], ahead->angle[1], up->of[1], up->angle[1], still->of[0], still->angle[0], drift->of[0]);
+    return ahead->of[1] > 0.6f && near_to(ahead->angle[1], 0, 0.05f) && near_to(up->of[1], ahead->of[1], 0.02f) && near_to(up->angle[1], 0.5f, 0.05f) &&
+           still->of[0] < 0.01f && drift->of[0] < 0.15f;  // the current below makes the water above flow back a little
+}
+
+// Things sink here. Empty, full, no bladder, and full by its DNA but emptied by an input.
+static void setup_bladder(Sim *s) {
+    s->params.sink = 1;
+    PUT("ab", 12, 32, 5);
+    PUT("ax", 28, 32, 5);
+    PUT("aa", 44, 32, 5);
+    PUT("cx", 56, 32, 5, .wires = {{0, 1, -1}});
+}
+static bool check_bladder(const Sim *s, char *says, int size) {
+    float empty = 32 - body(s, 1)->y, full = body(s, 2)->y - 32, none = body(s, 3)->y - 32, emptied = 32 - body(s, 4)->y;
+    snprintf(says, size, "with an empty bladder rose %.1f, with a full one sank %.1f, without one sank %.1f; a full one emptied by its input rose %.1f",
+             empty, full, none, emptied);
+    // In still water the speeds would be 0.45, 0.55 and 0.1; it takes a moment to reach them
+    return near_to(empty, 4.2f, 0.4f) && near_to(full, 5.1f, 0.4f) && near_to(none, 0.95f, 0.15f) && near_to(emptied, empty, 0.1f);
+}
+
+// Each eye sees one creature: with the same mark, half the kin range away, far away, and none
+static void setup_kin(Sim *s) {
+    static const float OTHER[3] = {0.5f, 0.55f, 0.9f};
+    for (int i = 0; i < 3; i++) {
+        PUT("ea", 12 + 32.0f * i, 16, 5, .mark = 0.5f, .wires = {{0, 1, 1, OUTPUT_KIN}});
+        PUT("F", 18 + 32.0f * i, 16, 5, .mark = OTHER[i]);
+    }
+    PUT("ea", 12, 48, 5, .mark = 0.5f, .wires = {{0, 1, 1, OUTPUT_KIN}});
+}
+static bool check_kin(const Sim *s, char *says, int size) {
+    float same = s->signals[find(s, 1)].kin[0], close = s->signals[find(s, 3)].kin[0], far = s->signals[find(s, 5)].kin[0], nobody = s->signals[find(s, 7)].kin[0];
+    snprintf(says, size, "alike: with the same mark %.2f, half the kin range apart %.2f, far apart %.2f, nobody in sight %.2f", same, close, far, nobody);
+    return near_to(same, 1, 0.01f) && near_to(close, 0.5f, 0.02f) && far == 0 && nobody == 0;
+}
+
+// The same body whole, with a half broken leaf, with a shell at a fifth, and half broken again with the input -1
+static void setup_pain(Sim *s) {
+    PUT("Lpa", 8, 12, 5, .wires = {{1, 2, 1}});
+    PUT("Lpa", 8, 26, 5, .wires = {{1, 2, 1}});
+    PUT("#pa", 8, 40, 5, .wires = {{1, 2, 1}});
+    PUT("Lpa/.c", 8, 52, 5, .wires = {{1, 2, 1}, {3, 1, -1}});
+    s->cells[1].of[0].damage = 0.5f;
+    s->cells[2].of[0].damage = 1;
+    s->cells[3].of[0].damage = 0.5f;
+}
+static bool check_pain(const Sim *s, char *says, int size) {
+    float whole = signal_of(s, 1, 1), half = signal_of(s, 2, 1), shell = signal_of(s, 3, 1), turned = signal_of(s, 4, 1);
+    snprintf(says, size, "pain of a whole body %.2f, with a half broken leaf %.2f, with a shell at a fifth %.2f; with the input -1: %.2f", whole, half, shell, turned);
+    return whole == 0 && near_to(half, 0.5f, 0.01f) && near_to(shell, 0.2f, 0.01f) && near_to(turned, -0.5f, 0.01f);
 }
 
 // The light fades as slowly as in the normal world. The rear thruster turns the nose, where the eyespot is.
@@ -1434,6 +1517,11 @@ const Ground GROUNDS[] = {
     {"Narrow view", "A narrow view covers the same area for the same cost, so it reaches farther, but only where it faces.", 96, 96, 4, setup_narrow, check_narrow},
     {"Watching", "An eye starts the thruster when it sees food.", 64, 64, 4, setup_watching, check_watching},
     {"Eyespot", "It senses how bright it is and where the light comes from, also between other cells.", 64, 64, 1, setup_eyespot, check_eyespot},
+    {"Chemo", "A chemo cell gains energy where the water is warm, also in the dark. In cold water it gains nothing, and neither does a leaf in the warm dark.", 64, 64, 10, setup_chemo, check_chemo},
+    {"Vane", "A vane senses the water flowing past: when swimming, from the front, or from the side if it faces up. Drifting with a current it feels nothing.", 96, 96, 4, setup_vane, check_vane},
+    {"Bladder", "An empty bladder makes a body rise, a full one sink. An input overrides what the DNA says.", 64, 64, 10, setup_bladder, check_bladder},
+    {"Kin", "Eyes tell how alike the nearest creature is: the same mark, a slightly different one, a very different one, nobody.", 128, 64, 1, setup_kin, check_kin},
+    {"Pain", "A pain neuron reports how damaged the most damaged cell of its body is, and an input scales it.", 64, 64, 1, setup_pain, check_pain},
     {"Towards the light", "An eyespot steers one creature up and, connected the other way, one down.", 96, 96, 12, setup_steering, check_steering},
     {"Turning thruster", "One connection from an eyespot or eye points the thruster at the light or at food.", 96, 96, 12, setup_turning, check_turning},
     {"Following food", "Mouth in front, eye behind it, a thruster turned by the eye at the back: it swims from food to food.", 96, 96, 24, setup_following, check_following},

@@ -21,7 +21,7 @@ static uint64_t body_key(const BodyPlan *p) {
         uint64_t key = 0;
         for (int k = 0; k < p->count; k++) {
             uint64_t type = p->cells[k].type, setting = 0;
-            if (type == CELL_THRUSTER || type == CELL_EYESPOT) setting = (p->cells[k].setting + turn) % 4;
+            if (type == CELL_THRUSTER || type == CELL_EYESPOT || type == CELL_VANE) setting = (p->cells[k].setting + turn) % 4;
             if (type == CELL_NEURON) setting = p->cells[k].setting;
             if (type == CELL_EYE) {  // how wide it sees does not matter
                 int faces = eye_faces(p->cells[k].setting) + turn * EYE_DIRECTIONS / 4;

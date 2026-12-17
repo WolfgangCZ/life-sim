@@ -27,10 +27,13 @@ There are two kinds of world, chosen in the *New world* window (*New simulation*
 | Top and bottom | surface and floor | walls, or connected like the sides |
 | The map of stone | hills on the floor and ledges in the light | two broken rings around the light, rocks in the corners |
 | Wild stone | none | random rocks and islands, different in each new world |
-| Scenarios | none | six ready-made worlds with their own stone, lights and currents, see below |
+| Heat | above the vents | none at the start, but the map and the scenarios bring warm places (heat spots), and so does a wild world |
+| Bladder cells | work | locked out at the start, because nothing sinks there (see *Locks*) |
+| Scenarios | none | six ready-made worlds with their own stone, lights, currents and heat spots, see below |
 
 That is all that differs, and it can be changed afterwards. Everything below describes the ocean; where a flat world is different, it
-says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there; all other numbers stay as they are.
+says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there, and locks bladder cells out in a flat
+world or lets them in again in the ocean; all other numbers stay as they are.
 
 Left and right are connected: whatever leaves on one side enters on the other, and
 creatures touch, eat and divide across that edge as anywhere else. Top and bottom are solid, unless a flat world has
@@ -44,17 +47,17 @@ in the same window. Sizes are rounded down to a multiple of 4.
 
 ## Scenarios
 
-Ready-made flat worlds, which fit into any size. They only place stone, lights and currents; all rules are the same. Everything can be
-changed afterwards with the *Map editor*.
+Ready-made flat worlds, which fit into any size. They only place stone, lights, currents and heat spots; all rules are the same. Everything can be
+changed afterwards with the *Map editor*. Heat spots are mostly in the dark, so that warmth and light are two different ways to live.
 
 | Scenario | What is there | What it asks |
 |---|---|---|
-| **Seas** | six seas with lights of different strength, walls between them with one narrow door each | Does each sea get its own kinds? Who conquers the others? |
-| **River** | a fast river all around the world with islands, calm bright banks that slowly flow back | Hold on, swim, or let it carry you past light and dark? |
-| **Oases** | seven small bright lights far apart, slow random currents in the dark between them | Who survives the way to the next one? |
-| **Caves** | a bright hall with a current, dark tunnels to both sides, a faint light hidden in two of them | Can anything live off what drifts in, or find the hidden lights? |
-| **Whirls** | four whirlpools that turn opposite ways, each with a light in its eye | Who stays in the eye, who gets thrown out? |
-| **Maze** | corridors of a random maze, 2 to 6 lights somewhere in it, different in each new world | Who finds the way from light to light? |
+| **Seas** | six seas with lights of different strength, walls between them with one narrow door each. Two dim seas have a warm spring | Does each sea get its own kinds? Who conquers the others? |
+| **River** | a fast river all around the world with islands, calm bright banks that slowly flow back. A warm place in the river beside an island, one on a dark bank | Hold on, swim, or let it carry you past light and dark? |
+| **Oases** | seven small bright lights far apart, slow random currents in the dark between them, and three warm places in that dark | Who survives the way to the next one? |
+| **Caves** | a bright hall with a current, dark tunnels to both sides, a faint light hidden in two of them. Warm where the current rises, and at the ends of two tunnels | Can anything live off what drifts in, or find the hidden lights? |
+| **Whirls** | four whirlpools that turn opposite ways, each with a light in its eye. Warm around the rocks where they meet | Who stays in the eye, who gets thrown out? |
+| **Maze** | corridors of a random maze, 2 to 6 lights and 1 to 3 warm places somewhere in it, different in each new world | Who finds the way from light to light? |
 
 ## Stone
 
@@ -201,7 +204,8 @@ The river, caves and whirls scenarios are made of them, so they can be changed l
 
 **Heat.** The water above a vent is warm, shown as a reddish glow. It is hottest at the vent, follows the swaying plume and
 fades evenly to nothing 80 units above the floor. Weaker vents are cooler. Heat is not energy and not part of the budget:
-like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* (in the Newcomers window, or under *World* in the map editor) warms the water around its lights.
+like light, it only decides how fast something happens: how fast chemo cells take energy from the water, and where new life arises. A flat
+world has none at the start; the setting *Heat reaches* (in the Newcomers window, or under *World* in the map editor) warms the water around its lights.
 
 **Heat spots** (up to 16) warm the water anywhere, in either kind of world: by their *Strength* (1 is as hot as right at a vent of strength 1) in the
 middle, fading evenly to nothing at their *Radius*. They add to the heat of vents, lights and each other.
@@ -233,6 +237,9 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Eye** (white) | Sees food or creatures, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
 | **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
 | **Eyespot** (indigo) | Senses how bright it is and where the light comes from, see *Sensing light* | 0.01 |
+| **Chemo** (rust) | Takes 1.2 % of the energy in the water tile around it per second (*setting: Heat uptake*), multiplied by the heat there, see *Heat*. Light does not matter, so it works in the dark; in cold water it gets nothing | 0.06 |
+| **Vane** (pink) | Senses the water that flows past it, see *Sensing the flow* | 0.01 |
+| **Bladder** (pale blue) | Makes the body heavier or lighter than water, see *Floating*. Weighs 1 | 0.01, plus up to 0.05 depending on how full or empty it is |
 
 **Eating.** A mouth can eat **food** it finds and **prey**, which it bites off other creatures. How well it does with each is set in the
 DNA: two percentages that always add up to 100. A mouth is either made for only one of them (100 and 0 %) or for both, with
@@ -259,7 +266,7 @@ Upkeep is scaled by the setting *Upkeep*. Energy spent on it dissolves in the wa
 
 Consequences nobody programmed:
 
-- Crowded leaves drain their tile and starve each other, which limits plant growth.
+- Crowded leaves drain their tile and starve each other, which limits plant growth. Chemo cells do the same around a warm place.
 - A thruster away from the centre of mass makes the body spin.
 - The sinking water above the floor slows to nothing, so it carries floating creatures down but never quite to the food.
   Mouths sink the rest of the way and can live there without light.
@@ -281,8 +288,11 @@ itself. Signals are numbers from -1 to 1.
 | **Neuron** | the result of its function | any signals |
 | **Fat** | how full the reserve of the creature is, 0 to 1 | none |
 | **Spike** | how hard it presses against other creatures: 1 from the force of one thruster on | none |
-| **Eye** | three outputs, see *Vision* | none |
+| **Eye** | four outputs, see *Vision* | none |
 | **Eyespot** | two outputs, see *Sensing light* | none |
+| **Vane** | two outputs, see *Sensing the flow* | none |
+| **Chemo** | how warm it is: heat / (1 + heat), so 0 in cold water and 0.5 at heat 1 | none |
+| **Bladder** | how full it is, -1 to 1 | how full to be: -1 empty, 1 full, see *Floating* |
 | **Grab** | 1 while it touches a creature, food, the floor or the surface, otherwise 0 | how firmly to hold; 0 or less lets go |
 | **Shell** | always 0 | none |
 
@@ -291,7 +301,7 @@ itself. Signals are numbers from -1 to 1.
 - **Turning a thruster:** 0 is the direction set in the DNA, 0.5 a quarter turn clockwise of it, -0.5 a quarter turn the other way,
   -1 and 1 half a turn. It turns at once and costs nothing but the connection. With nothing connected to this input it stays as it is in the DNA.
   If only this input is connected, the *Push* trait says how hard it pushes.
-- These are the same angles that eyes and eyespots report, so one connection points a thruster at food or light if both face the same way.
+- These are the same angles that eyes, eyespots and vanes report, so one connection points a thruster at food or light if both face the same way.
   With weight -1 it turns the opposite way. At the back of a body that swings the front towards what is seen, like an outboard motor.
 - A signal takes one step (1/30 s) per connection. Loops are allowed and can act as memory or as a rhythm.
 - A creature can have up to 32 connections. Each costs 0.01 energy per second.
@@ -309,8 +319,12 @@ itself. Signals are numbers from -1 to 1.
 | **Memory** | moves slowly towards x: about two thirds of the way in 2 s |
 | **Rhythm** | swings between -1 and 1 by itself, once in 2 s. x shifts it by up to half a swing |
 | **Random** | a random number that changes every 2 s, times x. Without any input it is used as it is |
+| **Pain** | how damaged the most damaged cell of the body is: 0 whole, 0.5 half broken, 1 about to break, times x. Without any input it is used as it is |
 
-The 2 s are one setting for all three (*setting: Neuron time*). Results are limited to -1 to 1.
+The 2 s are one setting for Memory, Rhythm and Random (*setting: Neuron time*). Results are limited to -1 to 1.
+
+Pain reports damage from any cause: bites, spikes, wear and age. A sudden bite and slow ageing feel the same, but a Memory neuron
+follows slowly, so the difference between Pain and a Memory of it is large only right after an injury.
 
 ## Vision
 
@@ -327,18 +341,23 @@ area, so a narrow view reaches farther:
 With Sight 0.5 that is 8.5 in all directions, or 24 with 45 degrees. An eye costs 0.06 x Sight energy per second on top
 of its upkeep, so equal areas always cost the same.
 
-**Outputs.** Each connection that starts at an eye carries one of three, chosen in its gene:
+**Outputs.** Each connection that starts at an eye carries one of four, chosen in its gene:
 
 | Output | Value |
 |---|---|
 | **How much** | n / (n + 3) for n pieces of food or cells of creatures in view, so three give 0.5 |
 | **Near** | how near the nearest one is: 1 = here, 0 = at the edge of the view or nothing there |
 | **Angle** | where the nearest one is: 0 = straight ahead of the eye, 0.5 = a quarter turn clockwise of that, -0.5 = a quarter turn the other way, -1 and 1 = behind it |
+| **Alike** | how alike the nearest creature is to the eye's own: 1 if their *Mark* traits are the same, falling evenly to 0 when they differ by 0.1 (*setting: Kin*) or more. Always 0 for an eye that sees food |
 
 - A narrow view only gives small angles: with 90 degrees they stay between -0.25 and 0.25.
-- If nothing is in view, all three are 0.
+- If nothing is in view, all four are 0.
 - Eyes look six times per second, and only if something is connected to them.
-- Eyes cannot tell relatives from others, and never see their own body.
+- Eyes never see their own body.
+
+**Telling kin apart.** The *Mark* is an inherited trait that does nothing else. Like every trait it moves only a little from parent to
+child, so close relatives have nearly the same, and with Kin at 0.1 four in five random strangers look not alike at all. Whether a
+creature avoids, follows or bites those that look alike is up to its connections.
 
 Seeing does nothing by itself. A creature reacts only if connections lead from the eye to its thrusters, to set how hard they push or where they point.
 
@@ -358,6 +377,30 @@ the DNA and shown by its yellow spot. Each connection that starts at it carries 
 - In the dark, both are 0.
 - The angle is as clear in dim light as in bright light.
 - Through a Cos neuron, the angle becomes 1 when facing the light, 0 sideways and -1 when facing away.
+
+## Sensing the flow
+
+A vane senses the water that flows past it: the speed of the water there minus its own, which includes the turning of the body. It
+faces one of four directions, set in the DNA and shown by its dark spot. Each connection that starts at it carries one of two outputs:
+
+| Output | Value |
+|---|---|
+| **Flow** | how fast the water flows past: speed / (1 + speed), so 0.5 at 1 unit per second |
+| **Flow angle** | where the water comes from: 0 = from where it faces, 0.5 = a quarter turn clockwise of that, -0.5 = a quarter turn the other way, -1 or 1 = from behind |
+
+- A body that drifts with the water feels nothing, however fast the current. One that swims, or holds on, feels the water coming.
+- Without any flow, both are 0. Vanes work only if something is connected to them.
+
+## Floating
+
+A bladder makes the body sink or rise. Full, it weighs 1 more than water (*setting: Bladder*), as if one of the body's cells weighed 2;
+empty, 1 less, as if it weighed 0. Its input says how full it is, from -1 (empty) to 1 (full), or, with nothing connected, one of four
+levels set in the DNA: -1, -1/3, 1/3 or 1. In the window, the white middle of a bladder is larger the emptier it is.
+
+- It changes only how fast the body sinks or rises, like the weight of a cell does, not how heavy it is to push or turn.
+- Keeping it completely full or empty costs 0.05 energy per second (*setting: Floating*), half as full or empty half as much. That
+  energy dissolves in the water, like all upkeep. The lift itself brings no energy: it only decides where the body goes.
+- Where nothing sinks, in a flat world, it does nothing. That is why the type is locked out there at the start.
 
 ## Holding
 
@@ -446,7 +489,7 @@ What is left of the lost cell lies in that spot at first. Until it has drifted a
 ## DNA
 
 A creature inherits two things: a string of up to 1024 bits, which describes its cells and connections, and a value for
-each of the ten traits below, which are kept beside the string. Both are read once, at birth. After that the living
+each of the eleven traits below, which are kept beside the string. Both are read once, at birth. After that the living
 body is what counts: it can lose cells and grow them back, but it never reads its DNA again except to see which lost cell
 to grow back.
 
@@ -470,14 +513,14 @@ three of four random genes are cells.
 | kind | 2 | 0, 2 or 3: a cell |
 | back | 3 | the cell it is attached to: 0 = the cell built just before it, 7 = eight cells back. The first cell is attached to nothing |
 | side | 2 | on which side of that cell: right, below, left, above (as the body sees it) |
-| type | 7 | 0 to 127, divided by 10, the rest is the type: 0 leaf, 1 mouth, 2 thruster, 3 neuron, 4 shell, 5 fat, 6 spike, 7 eye, 8 grab, 9 eyespot |
-| setting | 7 | the same way, divided by what the type has: a thruster or eyespot 4 directions, a neuron 11 functions, a mouth 32 diets, an eye 128 settings (what it sees, where it faces, how wide). Other cells ignore it |
+| type | 7 | 0 to 127, divided by 13, the rest is the type: 0 leaf, 1 mouth, 2 thruster, 3 neuron, 4 shell, 5 fat, 6 spike, 7 eye, 8 grab, 9 eyespot, 10 chemo, 11 vane, 12 bladder |
+| setting | 7 | the same way, divided by what the type has: a thruster, eyespot or vane 4 directions, a bladder 4 levels, a neuron 12 functions, a mouth 32 diets, an eye 128 settings (what it sees, where it faces, how wide). Other cells ignore it |
 | link | 2 | 0 or 1: no connection. 2: a connection from the cell it is attached to into the new cell, 3: the other way |
 | weight | 5 | of that connection: 0 to 31 becomes -31 to 31 in steps of 2, never 0 |
-| output | 2 | which output it carries, if the first cell has several: main, nearness, angle |
+| output | 2 | which output it carries, if the first cell has several: main, nearness, angle, alike |
 | input | 1 | which input it leads to, if the second cell is a thruster: strength or turn |
 
-The fields are wider than they need to be (7 bits for 10 types), so that every type and setting is about equally likely
+The fields are wider than they need to be (7 bits for 13 types), so that every type and setting is about equally likely
 whatever a mutation turns the bits into.
 
 **A connection gene**, 24 bits with the marker:
@@ -492,7 +535,7 @@ whatever a mutation turns the bits into.
 the same direction to the first free place. So a body is always in one piece, and no two cells overlap. Cells beyond the 32nd,
 and cells more than 7 places from the first one, are skipped. The string has room for 29 cell genes.
 
-**Connections.** A connection must end at a cell with an input (thruster, neuron, grab, mouth). If the end of the link in a cell
+**Connections.** A connection must end at a cell with an input (thruster, neuron, grab, mouth, bladder). If the end of the link in a cell
 gene has none, the connection runs the other way, and if neither cell has one, there is none. A connection gene that ends at a cell
 without an input is skipped. Half of all cell genes bring a connection, so a new cell is often part of the network at once, and a
 copied gene brings its connection with it. After reading, the weights of all connections into the same input are scaled so that
@@ -541,6 +584,7 @@ to a value that everyone born from then on has. Once it is unlocked, they inheri
 | **Child side** | to which side of the body a child leaves, see *Division*: a full turn clockwise, 0 = right |
 | **Mutates** | how many of its children are changed: none at 0, all at 1 |
 | **Impact** | how much those are changed: 10 times this value, at least 1 |
+| **Mark** | nothing by itself; eyes compare it, see *Telling kin apart* |
 
 **Mutation.** How often and how much a creature's children change could itself be inherited. But most changes do harm, so creatures may
 evolve to stop changing at all. Therefore both are locked at the start: every child is changed (*Mutates* 1), 1.5 times on average
@@ -561,7 +605,7 @@ including its connections.
 - **Cell types.** A tick beside a type locks it out. Its genes then build nothing in creatures that are born, arise or are placed from
   then on, and lost cells of that type do not grow back. The genes are read like any other, so the cells after them attach as if they
   were not there, and they stay in the string: once the type is unlocked, the next children build it again. Creatures that are alive
-  keep their cells.
+  keep their cells. In a flat world bladders are locked out at the start.
 - **Body.** Ticked, children get the string of their parent unchanged, so the same cells and connections. Every change then moves a
   trait instead, as often and as far as before, but only the traits that are not locked themselves.
 
@@ -679,7 +723,8 @@ Places where one simple rule stands in for something more complex in nature:
 
 - Light brings no energy of its own; it only sets how fast leaves take it from the water. Heat brings none either.
 - Shade is worked out for squares of 2 x 2 units, not for each cell, and only cells cast it: stone and food do not.
-- Sinking depends only on the average weight of the cells, not on size or shape, and it does not turn the body.
+- Sinking depends only on the average weight of the cells, not on size or shape, and it does not turn the body. Neither does a bladder.
+- Relatives are told apart by one inherited number, the Mark, not by their DNA or their looks.
 - Creatures do not disturb the flow.
 - A mouth is also the stomach, and swallows instantly.
 - Damage to the DNA only makes cells wear faster. It is not passed on and causes no mutations.

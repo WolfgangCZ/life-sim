@@ -40,13 +40,19 @@ Built, see *Pace and ageing* in [MECHANICS.md](MECHANICS.md).
 
 ## 6. Connections between cells
 
-Built, see *Connections* in [MECHANICS.md](MECHANICS.md). Later cells get inputs and outputs too: a spike
-reports that it hit something, a fat cell how full it is.
+Built, see *Connections* in [MECHANICS.md](MECHANICS.md). A spike reports how hard it presses, a fat cell how full the
+reserve is, and a Pain neuron how damaged the body is.
 
 ## 7. Vision
 
-Built, see *Vision* in [MECHANICS.md](MECHANICS.md). Possible later: eyes that tell their own kind from others, and bodies
-that block the view.
+Built, see *Vision* in [MECHANICS.md](MECHANICS.md). Eyes tell how alike the creature they see is, by the inherited Mark.
+Possible later: bodies that block the view.
+
+## Heat, flow and floating
+
+Built, see *Cells*, *Sensing the flow* and *Floating* in [MECHANICS.md](MECHANICS.md): chemo cells live on warm water, vanes sense
+the flow, bladders make a body sink or rise. **Suggestion**: a filter cell that takes energy from the water in proportion to how fast
+it flows past, so that holding on in a current pays.
 
 ## Stone
 
