@@ -46,6 +46,33 @@ to 18,000 steps, with one thread, with a few and with all.
 In the window, in turbo, with the whole large world in view, a frame was 32 ms of simulating and 17.5 ms of
 drawing. Drawing now takes 8.5 ms, which raised the speed from 255 to 319 steps per second (first round).
 
+### After shade, exposure and connections with new cells
+
+These changed the rules, so the worlds are other ones than before and only part of the difference is the code.
+Measured in turns with the build before (e4f5530), while another program used two threads:
+
+| World | Threads | Before (e4f5530) | Now |
+|---|---|---|---|
+| Large world | 20 | 2.75 | 3.66 |
+| Large world, connections of new cells not read | 20 | | 3.08 |
+| Flat world, 3,000 creatures, mean of the first 10 minutes | 20 | 0.184 | 0.186 |
+| Ocean, 6,000 creatures, mean of the first 6 minutes | 20 | 0.339 | 0.289 |
+
+- **The large world is not the same world any more.** A cell gene is 7 bits longer, so random DNA of the same
+  length builds smaller bodies: 82,000 creatures of 3.8 cells where there were 70,000 of 4.6, with the same
+  310,000 cells. And 53,000 of them start with a connection, where it was 25,000.
+- **A creature with connections costs about half as much again as one without.** That is 0.6 ms of the difference:
+  0.25 ms in placing the cells (a wire to a grab or a mouth makes `touch_of` read the wiring and the signals)
+  and 0.4 ms in acting. After 12 hours of evolution a sixth to two fifths of the creatures have connections,
+  where it was a tenth, so worlds that have developed lose less than this one.
+- **Shade** (`update_shade`, every 15 steps) takes 0.02 ms per step in the large world (0.6 %) and 0.08 ms in a
+  flat world of that size (2 %). In a flat world of 640 x 400 it is 0.01 ms, which is 5 % of that step. The
+  ocean is worked out down the columns on all threads; around a lamp only four threads work, one per quarter.
+- **Open sides** (`open_sides`) compare every cell of a body with every other, but only when the body wears,
+  every 30 steps. Eating, wearing and moving went from 0.20 to 0.24 ms with 18 % more creatures.
+- The two smaller worlds cost what they did, but hold other creatures by then: 704 instead of 1,053 in the flat
+  one, 5,200 cells instead of 5,600 in the ocean.
+
 ## Where a step goes
 
 Large world, 2.49 ms per step on all 20 threads and 25.8 ms on one. `life_headless` prints this table at the end
@@ -182,12 +209,15 @@ Ordered by what they would bring to the large world on all cores. None of them i
    depend on the compiler's library.
 3. **Suggestion: signals of a cell side by side.** `Signals` holds three arrays of 32 numbers. As 12 bytes per cell,
    like `Cell`, a wired creature would need one line of memory instead of three. It only helps creatures with
-   wires; perhaps 1 %.
-4. **Suggestion: fill the list of squares on all cores.** Of the 8.5 ms a frame takes to draw, 3.7 ms is one thread
+   wires. That was perhaps 1 %; it is more since new cells bring connections (see above).
+4. **Suggestion: work out how firmly a wired grab or mouth holds while the creature acts**, when its wiring and
+   signals are at hand anyway, and keep it with the cell. Placing the cells would not read them a second time;
+   at most the 0.25 ms that wired creatures add to it in the large world.
+5. **Suggestion: fill the list of squares on all cores.** Of the 8.5 ms a frame takes to draw, 3.7 ms is one thread
    working out the corners of 260,000 cells. In two passes (count per chunk, then fill) it would take under 1 ms.
-5. **Suggestion: simulate while drawing.** In turbo the simulation stands still while a frame is drawn, 10 to 20 %
+6. **Suggestion: simulate while drawing.** In turbo the simulation stands still while a frame is drawn, 10 to 20 %
    of the time. A thread of its own for the simulation needs a second copy of everything the window shows.
-6. **The GCC build is 4 to 12 % slower** than the Visual Studio build on this machine. Nobody has looked into why.
+7. **The GCC build is 4 to 12 % slower** than the Visual Studio build on this machine. Nobody has looked into why.
 
 ## Graphics card
 
@@ -195,7 +225,7 @@ The full plan is in [GPU.md](GPU.md). In short:
 
 - **Built: squares as a list.** Each cell and each piece of food is five numbers (centre, half an axis, colour);
   a small program on the card works out the four corners.
-- **Next for drawing:** fill that list on all cores (item 4 above), then measure how busy the card itself is.
+- **Next for drawing:** fill that list on all cores (item 5 above), then measure how busy the card itself is.
 - **The simulation stays on the processor for now.** This machine's graphics share the memory that already
   limits a step. Moving only the search for contacts makes a step at most 2.2 times faster on any card; moving
   everything a creature does could bring more, but every mechanic would then be written twice. An experiment

@@ -20,13 +20,19 @@
 // More bits than needed, so that every value is about equally likely whatever their number
 #define TYPE_BITS 7   // CellType
 #define SETTING_BITS 7
+// A cell can bring a connection with the cell it is attached to, so that a new cell is not a loose part. It is
+// followed by WEIGHT_BITS, OUTPUT_BITS and INPUT_BITS like in a wire gene.
+#define LINK_BITS 2   // Link
 // A wire gene. Both ends count back from the latest cell, so a copied piece of body keeps its wiring.
 #define END_BITS 5
 #define WEIGHT_BITS 5
 #define OUTPUT_BITS 2
 #define INPUT_BITS 1
+#define WIRE_BITS (WEIGHT_BITS + OUTPUT_BITS + INPUT_BITS)  // what both kinds of genes say about a connection
 
 typedef enum { GENE_CELL, GENE_WIRE } GeneKind;  // every other value also means a cell
+// Which way the connection goes that a cell brings along. Half of the values mean none.
+typedef enum { LINK_NONE, LINK_NONE_TOO, LINK_FROM_BASE, LINK_TO_BASE } Link;
 
 #define MAX_PIECE 64   // longest piece of DNA that a mutation adds or loses, in bits
 #define TRAIT_STEP 0.1f  // how far a trait moves at most, for each unit of impact
@@ -68,8 +74,8 @@ static void move_trait(uint64_t *rng, float *trait, float impact) {
 }
 
 // Knows nothing about genes. Gaining and losing are equally likely, so length has no built-in trend.
-static void change_once(uint64_t *rng, Dna *dna, float impact) {
-    int change = rnd_int(rng, 4);
+static void change_once(uint64_t *rng, Dna *dna, float impact, bool string_kept) {
+    int change = string_kept ? 3 : rnd_int(rng, 4);
     if (change == 3) {
         move_trait(rng, &dna->traits[rnd_int(rng, TRAIT_COUNT)], impact);
         return;
@@ -99,8 +105,8 @@ static void change_once(uint64_t *rng, Dna *dna, float impact) {
     *dna = result;
 }
 
-void dna_mutate(uint64_t *rng, Dna *dna, float impact) {
-    for (int changes = 1 + (int)(rnd(rng) * (2 * impact - 1)); changes > 0; changes--) change_once(rng, dna, impact);
+void dna_mutate(uint64_t *rng, Dna *dna, float impact, bool string_kept) {
+    for (int changes = 1 + (int)(rnd(rng) * (2 * impact - 1)); changes > 0; changes--) change_once(rng, dna, impact, string_kept);
 }
 
 // --- Read -----------------------------------------------------------------
@@ -116,16 +122,43 @@ static bool occupied(const BodyPlan *p, int x, int y) {
     return false;
 }
 
-static void read_cell(const Dna *d, int *at, BodyPlan *p) {
+void add_wire(Wiring *w, Wire wire) {
+    w->wires[w->count++] = wire;
+    *(wire.input == INPUT_TURN ? &w->turned : &w->connected) |= 1u << wire.to;
+    w->read |= 1u << wire.from;
+}
+
+// What a gene says about a connection apart from its ends
+static Wire take_wire(const Dna *d, int *at) {
+    int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
+    int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT, input = take(d, at, INPUT_BITS);
+    return (Wire){.weight = (int16_t)weight, .output = (uint8_t)output, .input = (uint8_t)input};
+}
+
+// Connects two cells, if the one at the end takes connections, with an output and an input that these cells have
+static void add_connection(const BodyPlan *p, Wiring *w, int from, int to, Wire wire) {
+    if (w->count >= MAX_WIRES || !takes_input(p->cells[to].type)) return;
+    int type = p->cells[from].type;
+    if (wire.output == OUTPUT_NEAR && !has_output(type, wire.output)) wire.output = OUTPUT_ANGLE;  // makes the angle the likelier one of two
+    if (!has_output(type, wire.output)) wire.output = OUTPUT_MAIN;
+    if (!has_input(p->cells[to].type, wire.input)) wire.input = INPUT_MAIN;
+    wire.from = (uint8_t)from;
+    wire.to = (uint8_t)to;
+    add_wire(w, wire);
+}
+
+static void read_cell(const Dna *d, int *at, BodyPlan *p, Wiring *w, uint32_t left_out) {
     int back = take(d, at, BACK_BITS), side = take(d, at, SIDE_BITS);
     int type = take(d, at, TYPE_BITS) % CELL_TYPE_COUNT, setting = take(d, at, SETTING_BITS);
     setting %= type == CELL_NEURON ? NEURON_FUNCTION_COUNT : type == CELL_EYE ? EYE_SETTINGS : type == CELL_MOUTH ? DIET_MAX + 1 : 4;
-    if (*at > d->length || p->count >= MAX_BODY_CELLS) return;
-    int x = 0, y = 0;
-    if (p->count > 0) {
-        const BodyCell *base = &p->cells[back < p->count ? p->count - 1 - back : 0];
-        x = base->x;
-        y = base->y;
+    int link = take(d, at, LINK_BITS);
+    Wire wire = take_wire(d, at);
+    if (*at > d->length || p->count >= MAX_BODY_CELLS || (left_out >> type & 1)) return;
+    int x = 0, y = 0, base = 0, cell = p->count;
+    if (cell > 0) {
+        base = back < cell ? cell - 1 - back : 0;
+        x = p->cells[base].x;
+        y = p->cells[base].y;
         while (occupied(p, x, y)) {
             x += DX[side];
             y += DY[side];
@@ -133,27 +166,18 @@ static void read_cell(const Dna *d, int *at, BodyPlan *p) {
         if (abs(x) > MAX_OFFSET || abs(y) > MAX_OFFSET) return;
     }
     p->cells[p->count++] = (BodyCell){(int8_t)x, (int8_t)y, (uint8_t)type, (uint8_t)setting};
-}
-
-void add_wire(Wiring *w, Wire wire) {
-    w->wires[w->count++] = wire;
-    *(wire.input == INPUT_TURN ? &w->turned : &w->connected) |= 1u << wire.to;
-    w->read |= 1u << wire.from;
+    if (cell == 0 || link < LINK_FROM_BASE) return;
+    // If the cell at the end takes no connections, it goes the other way around
+    bool to_base = link == LINK_TO_BASE;
+    if (!takes_input(p->cells[to_base ? base : cell].type)) to_base = !to_base;
+    add_connection(p, w, to_base ? cell : base, to_base ? base : cell, wire);
 }
 
 static void read_wire(const Dna *d, int *at, const BodyPlan *p, Wiring *w) {
     int from = take(d, at, END_BITS), to = take(d, at, END_BITS);
-    int weight = 2 * take(d, at, WEIGHT_BITS) - ((1 << WEIGHT_BITS) - 1);  // odd, so never 0
-    int output = take(d, at, OUTPUT_BITS) % OUTPUT_COUNT, input = take(d, at, INPUT_BITS);
-    if (*at > d->length || p->count == 0 || w->count >= MAX_WIRES) return;
-    from = p->count - 1 - from % p->count;
-    to = p->count - 1 - to % p->count;
-    if (!takes_input(p->cells[to].type)) return;
-    int type = p->cells[from].type;
-    if (output == OUTPUT_NEAR && !has_output(type, output)) output = OUTPUT_ANGLE;  // makes the angle the likelier one of two
-    if (!has_output(type, output)) output = OUTPUT_MAIN;
-    if (!has_input(p->cells[to].type, input)) input = INPUT_MAIN;
-    add_wire(w, (Wire){(uint8_t)from, (uint8_t)to, (int16_t)weight, (uint8_t)output, (uint8_t)input});
+    Wire wire = take_wire(d, at);
+    if (*at > d->length || p->count == 0) return;
+    add_connection(p, w, p->count - 1 - from % p->count, p->count - 1 - to % p->count, wire);
 }
 
 void balance_weights(Wiring *w) {
@@ -163,7 +187,9 @@ void balance_weights(Wiring *w) {
         w->wires[i].weight = (int16_t)(w->wires[i].weight * WEIGHT_ONE / sum[w->wires[i].input][w->wires[i].to]);
 }
 
-void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
+void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) { dna_read_without(d, plan, wiring, 0); }
+
+void dna_read_without(const Dna *d, BodyPlan *plan, Wiring *wiring, uint32_t left_out) {
     *plan = (BodyPlan){0};
     *wiring = (Wiring){0};
     memcpy(plan->traits, d->traits, sizeof plan->traits);
@@ -174,7 +200,7 @@ void dna_read(const Dna *d, BodyPlan *plan, Wiring *wiring) {
         }
         at += MARKER_BITS;
         if (take(d, &at, KIND_BITS) == GENE_WIRE) read_wire(d, &at, plan, wiring);
-        else read_cell(d, &at, plan);
+        else read_cell(d, &at, plan, wiring, left_out);
     }
     balance_weights(wiring);
 }
@@ -189,7 +215,8 @@ Dna dna_random_body(uint64_t *rng, int cells, int wires) {
     Dna d = dna_random(rng, 0);
     for (int i = 0; i < cells + wires; i++) {
         start_gene(&d, i < cells ? GENE_CELL : GENE_WIRE);
-        append_bits(&d, rnd_u32(rng), i < cells ? BACK_BITS + SIDE_BITS + TYPE_BITS + SETTING_BITS : 2 * END_BITS + WEIGHT_BITS + OUTPUT_BITS + INPUT_BITS);
+        append_bits(&d, rnd_u32(rng), i < cells ? BACK_BITS + SIDE_BITS + TYPE_BITS + SETTING_BITS : 2 * END_BITS);
+        append_bits(&d, rnd_u32(rng), i < cells ? LINK_BITS + WIRE_BITS : WIRE_BITS);
     }
     return d;
 }
@@ -212,6 +239,7 @@ Dna dna_write(const BodyPlan *plan, const Wiring *wiring) {
         append_bits(&d, side, SIDE_BITS);
         append_bits(&d, c->type, TYPE_BITS);
         append_bits(&d, c->setting, SETTING_BITS);
+        append_bits(&d, LINK_NONE, LINK_BITS + WIRE_BITS);  // all connections follow as genes of their own
     }
     for (int i = 0; i < wiring->count; i++) {
         const Wire *w = &wiring->wires[i];

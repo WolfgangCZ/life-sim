@@ -118,9 +118,13 @@ static inline bool has_input(int type, int input) {
 
 Dna dna_random(uint64_t *rng, int length);
 Dna dna_random_body(uint64_t *rng, int cells, int wires);  // random genes for that many, without any useless bits
-void dna_mutate(uint64_t *rng, Dna *dna, float impact);  // how many changes, and how far traits move
+// impact: how many changes, and how far traits move. With string_kept, every change moves a trait and the string stays as it is.
+void dna_mutate(uint64_t *rng, Dna *dna, float impact, bool string_kept);
 // Any DNA can be read, but it may describe no cells at all
 void dna_read(const Dna *dna, BodyPlan *plan, Wiring *wiring);
+// The same, but genes for cells of the types in left_out (bit t for type t) build nothing. They are read like any
+// other, so the next cells attach as if the gene were not there, and the bits stay as they are.
+void dna_read_without(const Dna *dna, BodyPlan *plan, Wiring *wiring, uint32_t left_out);
 // The opposite, for creatures built by hand. Each cell must touch one of the 8 before it; otherwise the
 // result is empty. Weights are rounded.
 Dna dna_write(const BodyPlan *plan, const Wiring *wiring);

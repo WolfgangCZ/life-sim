@@ -61,7 +61,8 @@ static void put(Sim *s, Spec spec) {
 
 #define PUT(SHAPE, X, Y, ENERGY, ...) put(s, (Spec){.shape = SHAPE, .x = X, .y = Y, .energy = ENERGY, __VA_ARGS__})
 
-static void feed(Sim *s, float x, float y, float energy) { sim_drop_food(s, x, y, ENERGY(energy)); }
+// Food twice as heavy as water: where things sink, it falls 1 per second
+static void feed(Sim *s, float x, float y, float energy) { sim_drop_food(s, x, y, ENERGY(energy), 2); }
 
 // --- Looking --------------------------------------------------------------
 static int find(const Sim *s, uint32_t id) {
@@ -121,8 +122,52 @@ static bool check_crowd(const Sim *s, char *says, int size) {
     return alone > 1 && crowded > 0 && crowded < 0.9f * alone;
 }
 
+// The same leaf five times at the same depth: under open water, 4 below one fat cell, 4 below a layer of them, 36 below
+// such a layer, and below three layers. Without fading the numbers would be 89, 80, 80 and 51 %.
+static void setup_shade(Sim *s) {
+    s->params.light = 1;
+    s->params.shading = 1;
+    s->params.shade = 0.2f;
+    s->params.shade_reach = 16;
+    PUT("L", 7, 41, 1);
+    PUT("L", 19, 41, 1);
+    PUT("F", 19, 37, 5);
+    PUT("L", 31, 41, 1);
+    PUT("FF", 30.5f, 37, 5);
+    PUT("L", 43, 41, 1);
+    PUT("FF", 42.5f, 5, 5);
+    PUT("L", 55, 41, 1);
+    for (int i = 0; i < 3; i++) PUT("FF", 54.5f, 29 + 4.0f * i, 5);
+}
+static bool check_shade(const Sim *s, char *says, int size) {
+    float open = reserve(s, 1) - 1, cell = (reserve(s, 2) - 1) / open, layer = (reserve(s, 4) - 1) / open, far = (reserve(s, 6) - 1) / open;
+    float three = (reserve(s, 8) - 1) / open;
+    snprintf(says, size, "a leaf in the open gained %.2f; of that, under one cell %.0f %%, under a layer of cells %.0f %%, under three layers %.0f %%; under a layer far above %.0f %%",
+             open, 100 * cell, 100 * layer, 100 * three, 100 * far);
+    return open > 1 && near_to(cell, 0.911f, 0.02f) && near_to(layer, 0.832f, 0.02f) && near_to(three, 0.643f, 0.03f) && near_to(far, 0.958f, 0.02f);
+}
+
+// Flat world with the lamp in the middle. Three leaves are equally far from it: one in the open, one 10 behind a layer
+// of fat cells, one 10 behind a wall two cells thick. Without fading the numbers would be 80 and 64 %.
+static void setup_lamp_shade(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.light = 1;
+    s->params.shading = 1;
+    s->params.shade = 0.2f;
+    s->params.shade_reach = 16;
+    PUT("L", 69, 49, 1);
+    PUT("L", 49, 27, 1);
+    PUT("FF", 48.5f, 37.5f, 5);
+    PUT("L", 27, 49, 1);
+    PUT("FF/FF", 36.5f, 48.5f, 5);
+}
+static bool check_lamp_shade(const Sim *s, char *says, int size) {
+    float open = reserve(s, 1) - 1, layer = (reserve(s, 2) - 1) / open, wall = (reserve(s, 4) - 1) / open;
+    snprintf(says, size, "a leaf 21 from the lamp gained %.2f; of that, behind a layer of cells %.0f %%, behind two layers %.0f %%", open, 100 * layer, 100 * wall);
+    return open > 1 && near_to(layer, 0.87f, 0.02f) && near_to(wall, 0.767f, 0.02f);
+}
+
 static void setup_mouth(Sim *s) {
-    // On the floor, so that the food does not sink out of the way
     PUT("M<", 40, 63.5f, 5);
     PUT("<M", 88, 63.5f, 5);
     feed(s, 30, 63.7f, 4);
@@ -180,21 +225,25 @@ static bool check_death(const Sim *s, char *says, int size) {
 }
 
 static void setup_division(Sim *s) {
-    // Holds 30. The new cells cost 10 and dividing 3, so it can pay from 13 on.
+    // Holds 30. The new cells cost 10 and dividing 1, so it can pay from 11 on.
     PUT("LM#", 32, 12, 30);
     PUT("LM#", 32, 32, 22);
     PUT("LM#", 32, 52, 22, .divide_at = 0.5f);
+    PUT("L", 12, 32, 15);  // its one new cell costs 4, and dividing 1 as well
 }
 static bool check_division(const Sim *s, char *says, int size) {
-    snprintf(says, size, "full: %.1f left of 30, not full yet: %.1f of 22, half is enough: %.1f of 22; %ld born", reserve(s, 1),
-             reserve(s, 2), reserve(s, 3), s->births);
+    // What is gone after paying for the cells, from both halves together
+    float three = 30 - 10 - 2 * reserve(s, 1), one = 15 - 4 - 2 * reserve(s, 4);
+    snprintf(says, size, "full: %.1f left of 30, not full yet: %.1f of 22, half is enough: %.1f of 22; dividing used up %.1f for three cells, %.1f for one; %ld born",
+             reserve(s, 1), reserve(s, 2), reserve(s, 3), three, one, s->births);
     bool copies = true;
     for (int i = 0; i < s->creature_count; i++)
-        if (s->bodies[i].generation == 1) {
+        if (s->bodies[i].generation == 1 && sim_plan(s, i).count == 3) {
             BodyPlan child = sim_plan(s, i), parent = sim_plan(s, find(s, 1));
             copies &= child.count == parent.count && !memcmp(child.cells, parent.cells, sizeof child.cells);
         }
-    return s->births == 2 && copies && near_to(reserve(s, 1), 8.5f, 0.01f) && reserve(s, 2) == 22 && near_to(reserve(s, 3), 4.5f, 0.01f);
+    return s->births == 3 && copies && near_to(reserve(s, 1), 9.5f, 0.01f) && reserve(s, 2) == 22 && near_to(reserve(s, 3), 5.5f, 0.01f) &&
+           near_to(three, 1, 0.01f) && near_to(one, 1, 0.01f);
 }
 
 // The spike and the mouth would hurt the other one if they could
@@ -271,6 +320,23 @@ static bool check_growing(const Sim *s, char *says, int size) {
     }
     snprintf(says, size, "36 single leaves had %d children with one normal cell and %d with more", one, more);
     return one > 0 && more >= 3;
+}
+
+// Thrusters take connections, so whatever a new cell is, it can be connected to the one it grew from
+static void setup_wired_in(Sim *s) {
+    s->params.mutation_chance = 1;
+    s->params.thrust = 0;  // or they swim into each other
+    for (int i = 0; i < 400; i++) PUT(">", 4 + (i % 20) * 8.0f, 4 + (i / 20) * 8.0f, 15);
+}
+static bool check_wired_in(const Sim *s, char *says, int size) {
+    int larger = 0, wired = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        if (s->bodies[i].generation != 1 || s->bodies[i].cell_count < 2) continue;
+        larger++;
+        wired += s->wirings[i].count > 0;
+    }
+    snprintf(says, size, "of %d children that grew a new cell, %d came with a connection", larger, wired);
+    return larger >= 20 && wired * 6 >= larger;
 }
 
 // The water above the first vent is normal, above the second empty, above the third it has three times the energy
@@ -355,7 +421,8 @@ static bool check_edges(const Sim *s, char *says, int size) {
 
 static void setup_flow(Sim *s) {
     s->params.flow = 2;
-    for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = 48;
+    s->params.sink = 1;
+    for (int i = 0; i < s->params.vent_count; i++) s->params.vent_x[i] = 48;
     feed(s, 48, 85, 4);
     PUT("aa", 49, 78, 5);
     feed(s, 4, 40, 4);
@@ -380,6 +447,31 @@ static bool check_sinking(const Sim *s, char *says, int size) {
     return near_to(normal, 2, 0.3f) && near_to(mouth, 6, 0.5f) && near_to(shell, 20, 1) && near_to(food, 20, 1) && near_to(fat, 2, 0.3f);
 }
 
+// The same body three times. One lives, one breaks all at once, one only loses its shell.
+static void setup_remains(Sim *s) {
+    s->params.sink = 1;
+    PUT("LM#F", 8, 20, 20);
+    PUT("LM#F", 28, 20, 20);
+    PUT("F#", 48, 20, 20);
+    for (int k = 0; k < 4; k++) s->cells[1].of[k].damage = 5;
+    s->cells[2].of[1].damage = 5;
+}
+// How far the piece of food in this column sank, or -99 if there is none
+static float sank_at(const Sim *s, float x) {
+    for (int i = 0; i < s->food_count; i++)
+        if (fabsf(s->food[i].x - x) < 0.3f) return s->food[i].y - 20;
+    return -99;
+}
+static bool check_remains(const Sim *s, char *says, int size) {
+    float leaf = sank_at(s, 28), mouth = sank_at(s, 29), shell = sank_at(s, 30), fat = -sank_at(s, 31), whole = body(s, 1)->y - 20;
+    float shed = sank_at(s, 49), lighter = 20 - body(s, 3)->y;
+    snprintf(says, size, "what is left sank by: leaf %.1f, mouth %.1f, shell %.1f, fat rose %.1f; the same body alive sank %.1f; a shell that broke off sank %.1f, the fat it left rose %.1f",
+             leaf, mouth, shell, fat, whole, shed, lighter);
+    // Until they break, in the first second, the bodies sink as one. That is why the fat rose a little less than the leaf sank.
+    return s->food_count == 5 && near_to(leaf, 2, 0.4f) && near_to(mouth, 9.6f, 0.8f) && near_to(shell, 38, 2) && near_to(fat, 1.6f, 0.4f) &&
+           near_to(whole, 12, 1) && near_to(shed, 38, 2) && lighter > 0.5f && body(s, 3)->cell_count == 1;
+}
+
 // Two patches of food on the floor, a mouth above one and a leaf above the other. The last mouth finds nothing.
 static void setup_seabed(Sim *s) {
     s->params.sink = s->params.upkeep = 1;
@@ -400,6 +492,7 @@ static bool check_seabed(const Sim *s, char *says, int size) {
 }
 
 static void setup_pile(Sim *s) {
+    s->params.sink = 1;
     for (int i = 0; i < 240; i++) feed(s, 29 + (i % 8) * 0.75f + (i / 8 % 3) * 0.1f, 10 + (i / 8) * 0.9f, 4);
 }
 static bool check_pile(const Sim *s, char *says, int size) {
@@ -484,7 +577,6 @@ static bool check_neuron_time(const Sim *s, char *says, int size) {
 // --- Vision ---------------------------------------------------------------
 // They look all around, so they reach 8.5 far
 static void setup_vision(Sim *s) {
-    s->params.food_sink = 0;
     PUT("fa", 20, 20, 5, .wires = {{0, 1, 1}});
     feed(s, 20, 14, 4);  // above, 6 away
     PUT("fa", 60, 20, 5, .wires = {{0, 1, 1}});
@@ -506,7 +598,6 @@ static bool check_vision(const Sim *s, char *says, int size) {
 
 // One creature with an eye of each type and an eyespot around a neuron
 static void setup_mixed(Sim *s) {
-    s->params.food_sink = 0;
     s->params.light = 1;
     s->params.light_depth = 64;
     PUT("f/ae/l", 32, 30, 10, .wires = {{0, 1, 1}, {2, 1, 1}, {3, 1, 1}});
@@ -522,7 +613,6 @@ static bool check_mixed(const Sim *s, char *says, int size) {
 
 // All around, and 45 degrees down and to the left
 static void setup_narrow(Sim *s) {
-    s->params.food_sink = 0;
     s->params.upkeep = 1;
     PUT("fa", 72, 14, 20, .wires = {{0, 1, 1}});
     feed(s, 72, 34, 4);  // too far
@@ -542,7 +632,6 @@ static bool check_narrow(const Sim *s, char *says, int size) {
 }
 
 static void setup_watching(Sim *s) {
-    s->params.food_sink = 0;
     PUT("f<", 50, 20, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
     feed(s, 43, 20, 4);
     PUT("f<", 50, 50, 5, .wires = {{0, 1, 1, OUTPUT_NEAR}});
@@ -587,7 +676,6 @@ static bool check_steering(const Sim *s, char *says, int size) {
 static void setup_turning(Sim *s) {
     s->params.light_depth = 220;
     s->params.light = 1;
-    s->params.food_sink = 0;
     PUT(">l", 12, 48, 20, .wires = {{1, 0, 1, OUTPUT_ANGLE, INPUT_TURN}});
     PUT(">l", 36, 48, 20, .wires = {{1, 0, 1, OUTPUT_ANGLE}});  // to the other input: only sets how hard it pushes
     PUT(">f", 70, 22, 20, .push = 0.3f, .wires = {{1, 0, 1, OUTPUT_ANGLE, INPUT_TURN}});
@@ -605,7 +693,6 @@ static bool check_turning(const Sim *s, char *says, int size) {
 // Mouth in front, an eye that looks through it, and a thruster at the back that works like an outboard motor:
 // it turns the opposite way, so the mouth swings to the food
 static void setup_following(Sim *s) {
-    s->params.food_sink = 0;
     for (int i = 0; i < 2; i++) {
         float y = 24 + 48.0f * i;
         PUT(">fM", 12, y, 20, .view = 90, .wires = {{1, 0, i ? 0.0f : -1.0f, OUTPUT_ANGLE, INPUT_TURN}});
@@ -626,8 +713,8 @@ static void setup_lights(Sim *s) {
     s->params.light = 1;
     s->params.light_depth = 60;
     s->params.light_count = 2;
-    s->params.lights[0] = (Light){20, 48, 1, 1};
-    s->params.lights[1] = (Light){76, 48, 0.5f, 1};
+    s->params.lights[0] = (Light){.x = 20, .y = 48, .strength = 1, .reach = 1};
+    s->params.lights[1] = (Light){.x = 76, .y = 48, .strength = 0.5f, .reach = 1};
     PUT(">l", 38, 60, 20, .push = 0.3f, .wires = {{1, 0, 1, OUTPUT_ANGLE, INPUT_TURN}});
     PUT(">l", 66, 60, 20, .push = 0.3f, .wires = {{1, 0, 1, OUTPUT_ANGLE, INPUT_TURN}});
     PUT("L", 20, 36, 1);
@@ -669,6 +756,91 @@ static bool check_whirl(const Sim *s, char *says, int size) {
     float above = s->food[0].x - 48, below = s->food[1].x - 48;
     snprintf(says, size, "food above the light moved %+.1f, below it %+.1f", above, below);
     return above > 5 && below < -5;
+}
+
+// A bar shines from a line and a ring from a circle: what lies on them gets full light, the middle of the ring less
+static void setup_light_shapes(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    s->params.light = 1;
+    s->params.light_depth = 20;
+    s->params.light_count = 2;
+    s->params.lights[0] = (Light){.x = 48, .y = 14, .strength = 1, .reach = 1, .shape = LIGHT_BAR, .size = 60};
+    s->params.lights[1] = (Light){.x = 48, .y = 72, .strength = 1, .reach = 1, .shape = LIGHT_RING, .size = 16};
+    PUT("L", 76, 14, 1);  // on the bar, 28 from its middle
+    PUT("L", 48, 26, 1);  // 12 beside the bar
+    PUT("L", 64, 72, 1);  // on the ring
+    PUT("L", 48, 72, 1);  // in the middle of the ring
+}
+static bool check_light_shapes(const Sim *s, char *says, int size) {
+    float bar = reserve(s, 1) - 1, beside = reserve(s, 2) - 1, ring = reserve(s, 3) - 1, middle = reserve(s, 4) - 1;
+    snprintf(says, size, "leaves gained %.2f on the bar and %.2f beside it, %.2f on the ring and %.2f in its middle", bar, beside, ring, middle);
+    return bar > 0.1f && near_to(bar, ring, 0.15f * bar) && beside > 0.25f * bar && beside < 0.6f * bar && middle > 0.05f * ring && middle < 0.35f * ring;
+}
+
+// The left whirl turns clockwise, the right one the other way
+static void setup_whirls(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    sim_draw_whirl(s, 28, 48, 12, 4);
+    sim_draw_whirl(s, 68, 48, 12, -4);
+    feed(s, 28, 40, 4);
+    feed(s, 68, 40, 4);
+}
+static bool check_whirls(const Sim *s, char *says, int size) {
+    if (s->food_count != 2) return false;
+    float turned[2], away[2];
+    for (int i = 0; i < 2; i++) {
+        float dx = s->food[i].x - (i ? 68 : 28), dy = s->food[i].y - 48;
+        turned[i] = remainderf(atan2f(dy, dx) + 1.5707963f, 6.2831853f);  // clockwise on the screen is positive
+        away[i] = hypotf(dx, dy);
+    }
+    snprintf(says, size, "food went %.0f degrees clockwise around the left whirl, %.0f the other way around the right one, now %.1f and %.1f from their middles",
+             turned[0] * 57.29578f, -turned[1] * 57.29578f, away[0], away[1]);
+    return turned[0] > 0.8f && turned[1] < -0.8f && fabsf(away[0] - 8) < 3 && fabsf(away[1] - 8) < 3;
+}
+
+// Four vents of different strength: the water rises above each as strongly as its vent says
+static void setup_vents(Sim *s) {
+    s->params.flow = 3;
+    s->params.vent_count = 4;
+    static const float STRENGTH[4] = {1, 0, 0.5f, 1};
+    for (int i = 0; i < 4; i++) {
+        s->params.vent_x[i] = 24 + 48.0f * i;
+        s->params.vent_strength[i] = STRENGTH[i];
+        feed(s, 24 + 48.0f * i, 76, 4);
+    }
+}
+static bool check_vents(const Sim *s, char *says, int size) {
+    if (s->food_count != 4) return false;
+    float rose[4];
+    for (int i = 0; i < 4; i++) rose[i] = 76 - s->food[i].y;
+    snprintf(says, size, "food rose %.1f above the vent of strength 1, %.1f above 0, %.1f above 0.5 and %.1f above the fourth vent, again 1",
+             rose[0], rose[1], rose[2], rose[3]);
+    float half = (rose[2] - rose[1]) / (rose[0] - rose[1]);  // between the plumes the water sinks, so all are measured from the vent of strength 0
+    return rose[0] > 3 && near_to(rose[3], rose[0], 0.2f * rose[0]) && rose[1] < 0 && half > 0.3f && half < 0.7f;
+}
+
+// The top and the bottom meet: a swimmer leaves at the top and comes back at the bottom, two shells touch across the
+// edge, and a lamp near the top lights a leaf near the bottom
+static void setup_wrap(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    sim_set_wrap(s, true);
+    s->params.flow = 0;
+    s->params.light = 1;
+    s->params.light_depth = 20;
+    s->params.lights[0] = (Light){.x = 32, .y = 2, .strength = 1, .reach = 1};
+    PUT("L^L", 12, 10, 10);  // pushes through its middle, so it does not turn
+    PUT("L", 48, 0.3f, 1);  // a shell alone could store no energy
+    PUT("L", 48, 63.8f, 1);
+    PUT("L", 32, 58, 1);  // 8 from the lamp across the edge
+    PUT("L", 20, 24, 1);  // farther than it reaches
+}
+static bool check_wrap(const Sim *s, char *says, int size) {
+    float swum = body(s, 1)->y, apart = fabsf(wrap_delta(body(s, 2)->y - body(s, 3)->y, s->height)), lit = reserve(s, 4) - 1, dark = reserve(s, 5) - 1;
+    snprintf(says, size, "the swimmer is at y %.0f after starting at 10 and swimming up; two leaves that overlapped across the edge are %.2f apart; "
+             "leaves gained %.2f across the edge from the lamp, %.2f far from it", swum, apart, lit, dark);
+    return swum > 32 && apart > 0.9f && apart < 8 && lit > 0.1f && dark < 0.01f;
 }
 
 // The same world without random currents has a single eddy
@@ -736,7 +908,6 @@ static bool check_towing(const Sim *s, char *says, int size) {
 }
 
 static void setup_anchor(Sim *s) {
-    s->params.food_sink = 0;
     PUT("<g", 50, 12, 10);
     feed(s, 51.75f, 12, 4);
     PUT("<g", 50, 28, 10, .limp = true);
@@ -765,6 +936,7 @@ static bool check_release(const Sim *s, char *says, int size) {
 
 // --- Stone ----------------------------------------------------------------
 static void setup_stone(Sim *s) {
+    s->params.sink = 1;  // the two bodies are as heavy as water
     sim_paint_stone(s, 6, 42, 22, 42, 0, true);
     feed(s, 12, 34, 4);
     feed(s, 32, 34, 4);
@@ -942,6 +1114,46 @@ static bool check_lock(const Sim *s, char *says, int size) {
     return born > 20 && locked == born && moved > 3;
 }
 
+// The parents were built with their spikes, before the type was locked out. Their children are exact copies.
+static void setup_lock_type(Sim *s) {
+    for (int i = 0; i < 36; i++) PUT("LS", 6 + (i % 6) * 10.0f, 6 + (i / 6) * 10.0f, 30);
+    s->params.left_out = 1u << CELL_SPIKE;
+}
+static bool check_lock_type(const Sim *s, char *says, int size) {
+    int born = 0, spiked_children = 0, spiked_parents = 0, leaves = 0;
+    for (int i = 0; i < s->creature_count; i++)
+        for (int k = 0; k < s->bodies[i].cell_count; k++) {
+            int type = s->cells[i].of[k].type;
+            bool child = s->bodies[i].generation > 0;
+            born += child && k == 0;
+            spiked_children += child && type == CELL_SPIKE;
+            spiked_parents += !child && type == CELL_SPIKE;
+            leaves += child && type == CELL_LEAF;
+        }
+    snprintf(says, size, "%d born with %d leaves and %d spikes; the 36 parents still have %d spikes", born, leaves, spiked_children, spiked_parents);
+    return born > 20 && leaves == born && spiked_children == 0 && spiked_parents == 36;
+}
+
+// Children of a locked body are changed as often and as much as before, but only in their traits
+static void setup_lock_body(Sim *s) {
+    s->params.mutation_chance = 1;
+    s->params.locked = 0;
+    s->params.body_kept = 1;
+    for (int i = 0; i < 36; i++) PUT("L", 6 + (i % 6) * 10.0f, 6 + (i / 6) * 10.0f, 15);
+}
+static bool check_lock_body(const Sim *s, char *says, int size) {
+    int born = 0, same = 0, moved = 0;
+    const Dna *first = &s->dna[find(s, 1)];
+    for (int i = 0; i < s->creature_count; i++) {
+        if (s->bodies[i].generation == 0) continue;
+        born++;
+        same += s->dna[i].length == first->length && !memcmp(s->dna[i].words, first->words, sizeof first->words);
+        for (int t = 0; t < TRAIT_COUNT; t++) moved += s->dna[i].traits[t] != first->traits[t];
+    }
+    snprintf(says, size, "%d born, %d with the string of their parent, %d traits changed", born, same, moved);
+    return born > 20 && same == born && moved > born;
+}
+
 // Each leaf lives off the water tile it is in. Above, the tiles are full, below nearly empty.
 static void setup_pace(Sim *s) {
     s->params.light = s->params.upkeep = 1;
@@ -976,6 +1188,7 @@ static bool check_worn(const Sim *s, char *says, int size) {
 
 // Each loses its neuron at the start, and the thruster behind it with it
 static void setup_regrowth(Sim *s) {
+    s->params.sink = 5;  // what is left of the lost cells sinks away quickly. While it lies there, the place is not free.
     PUT("LFa/..v", 10, 20, 70, .regrow = 1, .wires = {{0, 2, 1}, {2, 3, 1}});
     PUT("LFa/..v", 30, 20, 70, .wires = {{0, 2, 1}, {2, 3, 1}});
     PUT("LFa/..v", 50, 20, 70, .regrow = 0.05f, .wires = {{0, 2, 1}, {2, 3, 1}});
@@ -988,6 +1201,35 @@ static bool check_regrowth(const Sim *s, char *says, int size) {
     // Two lost cells take 20 of the 70 along. Each new one costs 4 and 1 for growing.
     return body(s, 1)->cell_count == 4 && s->wirings[i].count == 2 && body(s, 1)->missing == 0 && near_to(reserve(s, 1), 40, 0.1f) &&
            s->cells[i].of[3].type == CELL_THRUSTER && body(s, 2)->cell_count == 2 && body(s, 3)->cell_count == 2;
+}
+
+// The same leaf alone, in a pair, and in blocks of nine: among leaves and in a coat of shells
+static void setup_exposure(Sim *s) {
+    s->params.wear = 0.02f;
+    PUT("L", 8, 12, 5);
+    PUT("LL", 24, 12, 5);
+    PUT("LLL/LLL/LLL", 40, 12, 5);
+    PUT("###/#L#/###", 40, 36, 5);
+}
+// Average damage of some cells of a creature
+static float damage_of_cells(const Sim *s, uint32_t id, const int *which, int count) {
+    float sum = 0;
+    for (int i = 0; i < count; i++) sum += damage_of(s, id, which[i]);
+    return sum / (float)count;
+}
+static bool check_exposure(const Sim *s, char *says, int size) {
+    static const int BOTH[] = {0, 1}, CORNERS[] = {0, 2, 6, 8}, SIDES[] = {1, 3, 5, 7};
+    float alone = damage_of(s, 1, 0), pair = damage_of_cells(s, 2, BOTH, 2), corner = damage_of_cells(s, 3, CORNERS, 4);
+    float side = damage_of_cells(s, 3, SIDES, 4), middle = damage_of(s, 3, 4), coat = damage_of_cells(s, 4, CORNERS, 4), coated = damage_of(s, 4, 4);
+    // What healing all of it would cost, for each cell of the body
+    const Params *p = &s->params;
+    float leaf = p->cells[CELL_LEAF].build_cost * p->heal_cost, shell = p->cells[CELL_SHELL].build_cost * p->heal_cost / p->cells[CELL_SHELL].toughness;
+    float cost_alone = alone * leaf, cost_block = (4 * corner + 4 * side + middle) * leaf / 9;
+    float cost_coat = (4 * coat + 4 * damage_of_cells(s, 4, SIDES, 4)) * shell / 9;
+    snprintf(says, size, "damage in 30 s: alone %.2f, pair %.2f, of nine: corner %.2f, side %.2f, middle %.2f; in shells %.2f, a shell %.2f of 5; healing per cell: alone %.2f, nine %.2f, in shells %.3f",
+             alone, pair, corner, side, middle, coated, coat, cost_alone, cost_block, cost_coat);
+    return near_to(alone, 0.6f, 0.2f) && near_to(pair, 0.45f, 0.1f) && near_to(corner, 0.3f, 0.08f) && near_to(side, 0.15f, 0.05f) && middle == 0 &&
+           coated == 0 && near_to(coat, 0.3f, 0.08f) && cost_block < 0.5f * cost_alone && cost_coat < 0.2f * cost_block;
 }
 
 // The costs are changed while a creature lives
@@ -1009,6 +1251,8 @@ static bool check_costs(const Sim *s, char *says, int size) {
 const Ground GROUNDS[] = {
     {"Light", "The leaf in the light lives, the one in the dark starves.", 64, 64, 40, setup_light, check_light},
     {"Crowded leaves", "Leaves that share a spot get less each than a leaf alone.", 64, 64, 30, setup_crowd, check_crowd},
+    {"Shade", "Cells take light from what lies below them: more cells take more, and far below them the light is back.", 64, 64, 30, setup_shade, check_shade},
+    {"Lamp shade", "In a flat world the shade falls away from the lamp.", 96, 96, 20, setup_lamp_shade, check_lamp_shade},
     {"Mouth side", "A mouth in front eats the food. A mouth behind only pushes it ahead.", 96, 64, 5, setup_mouth, check_mouth},
     {"Rival mouths", "Two mouths reach the same food: the closer one gets it.", 64, 64, 1, setup_rivals, check_rivals},
     {"Digestion", "Energy arrives bit by bit, minus 10 %. A full mouth leaves the rest.", 64, 64, 2, setup_digestion, check_digestion},
@@ -1020,6 +1264,7 @@ const Ground GROUNDS[] = {
     {"Crowded birth", "Parents packed in by food or others still divide, and everyone moves aside.", 64, 64, 10, setup_crowded_birth, check_crowded_birth},
     {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
+    {"Wired in", "A new cell often comes with a connection to the cell it grew from.", 160, 160, 1, setup_wired_in, check_wired_in},
     {"New life", "Small random creatures arise by themselves, more where the water is rich or warm.", 192, 64, 10, setup_new_life, check_new_life},
     {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},
     {"Push", "Half the push moves half as far and costs less.", 64, 64, 10, setup_push, check_push},
@@ -1027,7 +1272,8 @@ const Ground GROUNDS[] = {
     {"Collision", "Two equal creatures run into each other and hold each other in place.", 64, 64, 8, setup_collision, check_collision},
     {"Edges", "The sides are connected. The surface and the floor are solid.", 64, 64, 6, setup_edges, check_edges},
     {"Water flow", "Water above a vent lifts food and creatures. Elsewhere food sinks.", 96, 96, 15, setup_flow, check_flow},
-    {"Sinking", "Food sinks, and so do bodies that are heavier than water. Fat rises.", 64, 64, 20, setup_sinking, check_sinking},
+    {"Sinking", "Bodies that are heavier than water sink, and food of the same weight just as fast. Fat rises.", 64, 64, 20, setup_sinking, check_sinking},
+    {"Remains", "What is left of a cell sinks like the cell did: a shell fast, a leaf slowly, and fat rises.", 64, 64, 20, setup_remains, check_remains},
     {"Life on the floor", "A mouth sinks to the food and multiplies. A leaf sinks too slowly to get there.", 64, 64, 90, setup_seabed, check_seabed},
     {"Piles", "Pieces of food rest on each other instead of merging.", 64, 64, 90, setup_pile, check_pile},
     {"Connections", "Light drives the thruster, a negative weight reverses it, darkness stops it.", 64, 64, 4, setup_wires, check_wires},
@@ -1047,6 +1293,10 @@ const Ground GROUNDS[] = {
     {"Whirl", "In a flat world the water can turn around the light.", 96, 96, 5, setup_whirl, check_whirl},
     {"Random currents", "In a flat world there can be many eddies instead, which slowly change.", 96, 96, 8, setup_currents, check_currents},
     {"Drawn currents", "Water flows where it was drawn, at the speed that was chosen, until it is calmed.", 96, 96, 5, setup_drawn, check_drawn},
+    {"Drawn whirls", "The water turns around a whirl that was drawn, each the way it was drawn.", 96, 96, 3, setup_whirls, check_whirls},
+    {"Light shapes", "A bar shines from a line, a ring from a circle. In the middle of the ring it is darker.", 96, 96, 2, setup_light_shapes, check_light_shapes},
+    {"Vents", "Any number of vents, each as strong as it is set.", 192, 96, 4, setup_vents, check_vents},
+    {"Top and bottom", "Where the top and the bottom meet, bodies, contacts and light go across, as at the sides.", 64, 64, 8, setup_wrap, check_wrap},
     {"Towing", "A grab cell pulls another creature along, until something pulls harder.", 64, 64, 4, setup_towing, check_towing},
     {"Holding on", "Grab cells carry food and hold on to the floor.", 64, 64, 4, setup_anchor, check_anchor},
     {"Letting go", "The input decides whether a grab cell holds.", 64, 64, 4, setup_release, check_release},
@@ -1062,7 +1312,10 @@ const Ground GROUNDS[] = {
     {"Ageing", "Of the same age, the fast one is dead, the normal one is getting old, the slow one is still young.", 64, 64, 200, setup_ageing, check_ageing},
     {"Pace", "Fast bodies win where there is plenty, slow ones where there is little.", 64, 64, 10, setup_pace, check_pace},
     {"Locked trait", "All children get the locked pace. Their other traits still change.", 64, 64, 2, setup_lock, check_lock},
+    {"Locked cell type", "Spikes are locked out: the parents keep theirs, but their children grow none.", 64, 64, 2, setup_lock_type, check_lock_type},
+    {"Locked body", "With the body locked, children get the DNA string of their parent. Only their traits change.", 64, 64, 2, setup_lock_body, check_lock_body},
     {"Worn cells", "Cells that are half broken still do three quarters of their work.", 64, 64, 5, setup_worn, check_worn},
+    {"Exposure", "The water wears a cell through its open sides. Covered by its own body it is safe, and a shell outside hardly minds.", 64, 64, 30, setup_exposure, check_exposure},
     {"Regrowth", "Lost cells grow back with their connections, if the DNA says so.", 64, 64, 12, setup_regrowth, check_regrowth},
 };
 const int GROUND_COUNT = sizeof GROUNDS / sizeof GROUNDS[0];
@@ -1077,11 +1330,13 @@ double ground_start(Sim *s, const Ground *g) {
     sim_reset(s, 1, g->width, g->height, 0);
     // Everything is off until the setup switches it on
     s->params = sim_normal_params(WORLD_OCEAN);
+    sim_set_wrap(s, false);
     s->params.light = s->params.flow = s->params.upkeep = s->params.mutation_chance = 0;
+    s->params.shading = 0;
     s->params.wear = s->params.ageing = s->params.heal_rate = s->params.new_life = s->params.heat_reach = s->params.sink = 0;
     s->params.light_depth = s->height;
     s->params.food_half_life = 1e6f;
-    for (int i = 0; i < VENTS; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / VENTS;
+    for (int i = 0; i < s->params.vent_count; i++) s->params.vent_x[i] = s->width * (i + 0.5f) / s->params.vent_count;
     g->setup(s);
     return total_energy(s);
 }

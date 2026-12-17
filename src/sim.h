@@ -19,7 +19,7 @@
 #define TILE 2         // spatial grid; must be at least 1 (the contact distance)
 #define WATER_TILE 4  // resolution of the water: dissolved energy and flow; multiple of TILE
 #define MAX_TILES ((WORLD_MAX_W / TILE) * (WORLD_MAX_H / TILE))
-#define VENTS 3       // places on the floor where water is driven upwards
+#define MAX_VENTS 8   // places on the floor where water is driven upwards
 #define MAX_WATER_TILES ((WORLD_MAX_W / WATER_TILE) * (WORLD_MAX_H / WATER_TILE))
 
 // Creatures and food are processed in chunks of this size, the grid in stripes of rows.
@@ -183,26 +183,39 @@ typedef struct {
     float x, y, vx, vy;
     float fx, fy;  // during a step
     Energy energy;
+    float sink;  // how much heavier than water the cell was that it came from: it sinks like that cell, or rises if below 0
 } Food;
 
 // An ocean seen from the side, with light from above, or flat water seen from above, with lights in it
 typedef enum { WORLD_OCEAN, WORLD_FLAT, WORLD_KIND_COUNT } WorldKind;
 
 #define MAX_LIGHTS 8
+// A spot shines from one point, a bar from a line, a ring from a circle. Light fades with the distance from the nearest point of it.
+typedef enum { LIGHT_SPOT, LIGHT_BAR, LIGHT_RING, LIGHT_SHAPES } LightShape;
 typedef struct {
-    float x, y;
+    float x, y;             // its middle
     float strength, reach;  // these multiply Params.light and light_depth
+    int32_t shape;          // LightShape
+    float size;             // bar: its length, ring: its radius
+    float angle;            // bar: in degrees, clockwise on the screen from the right
+    float ux, uy;           // the direction of angle, see light_aim
 } Light;
 
 typedef struct {
     WorldKind world;      // set it with sim_set_world
+    int32_t wrap_y;       // flat world: 1 = what leaves at the top comes back at the bottom, like at the sides. Set it with sim_set_wrap.
     float light;          // strength where it is brightest, 1 = normal
     float light_depth;    // how far it reaches
     Light lights[MAX_LIGHTS];  // of a flat world; where they overlap, they add up
     int light_count;           // at least 1
+    int32_t shading;      // 1: cells take light from what lies behind them, 0: they do not, whatever the next number says
+    float shade;          // share of the light that a layer of cells, one cell thick, takes from what lies behind it
+    float shade_reach;    // how far behind the cells half of their shade is gone again, because light from the sides fills it in
     float flow;           // speed of the water above a vent, or of the currents in a flat world
     uint32_t currents;    // flat world: 0 = one whirl around the light, any other number = random currents, different for each
-    float vent_x[VENTS];
+    int32_t vent_count;   // ocean: at least 1
+    float vent_x[MAX_VENTS];
+    float vent_strength[MAX_VENTS];  // multiplies flow and heat above this vent
     float heat_reach;     // how high above a vent the water is warm, or how far around the light in a flat world
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
@@ -211,6 +224,8 @@ typedef struct {
     float mutation_chance, mutation_impact;
     uint32_t locked;                   // bit t: every new creature has the following value for trait t
     float locked_traits[TRAIT_COUNT];
+    uint32_t left_out;    // bit t: cells of type t are not built in creatures born or grown from now on; their genes stay
+    int32_t body_kept;    // 1: children get the DNA string of their parent unchanged, only traits mutate
     int32_t newcomers;    // 1: creatures arise by themselves, 0: they do not, whatever the numbers below say
     float new_life;       // creatures that arise by themselves per minute and 1000 energy in cold water
     float new_life_cells; // the largest of them have this many cells
@@ -220,13 +235,13 @@ typedef struct {
     float push_upkeep;    // energy per second of a thruster at full power, on top of the cell's own
     float wire_upkeep;    // energy per second and wire
     float neuron_time;    // seconds in which a memory follows its input, a rhythm swings once and a random neuron changes
-    float divide_cost;    // energy used up per new cell, when dividing or growing back
+    float divide_cost;    // energy used up per child, whatever its size, and per cell that grows back
     float digest_cost;    // share of the food that digesting uses up
     float digest_rate;    // energy a mouth digests per second
     float mouth_size;     // energy that fits in a mouth
     float leaf_rate;      // share of the tile's energy a leaf takes per second in light 1
     float water_spread;   // share of a difference between tiles levelled out per second
-    float wear;           // damage per second to every cell
+    float wear;           // damage per second to a cell with all four sides open to the water; a cell of its own body on a side keeps a quarter out
     float ageing;         // how much that grows per second of age
     float heal_rate;      // damage healed per second and cell
     float heal_cost;      // energy for healing a cell completely, as a share of what building it costs
@@ -234,8 +249,7 @@ typedef struct {
     float thrust;         // force of a thruster at full power
     float drag;           // how quickly things take on the speed of the water
     float spin_drag;
-    float food_sink;      // speed at which food falls through still water
-    float sink;           // the same for a body twice as heavy as water; one as heavy as water floats
+    float sink;           // speed at which a body twice as heavy as water falls through still water; one as heavy as water floats
     float spike_damage;   // per second and unit of force
     float bite;           // damage per second to a cell that is bitten
     float bite_upkeep;    // energy per second of biting at full strength, on top of the cell's own
@@ -253,6 +267,7 @@ typedef struct {
     X(PART_WATER, "water moves (every 5 steps)") X(PART_REORDER, "creatures are sorted in memory (every 30 steps)") \
     X(PART_PLACE, "cells are placed") X(PART_PLACE_FOOD, "food is placed") \
     X(PART_STRIPES, "items are handed to stripes") X(PART_SORT, "stripes are sorted by tile") \
+    X(PART_SHADE, "shade is cast (every 15 steps)") \
     X(PART_ACT, "creatures act") X(PART_PUSH_FOOD, "food is pushed") X(PART_MOVE_FOOD, "food moves") \
     X(PART_FINISH, "creatures eat, wear and move") X(PART_APPLY_WATER, "changes reach the water") \
     X(PART_EVENTS, "births, lost cells and deaths") X(PART_ARISE, "new life and lineages")
@@ -270,6 +285,10 @@ typedef struct {
     float width, height;     // world size
     int grid_w, grid_h;      // the same in TILEs
     int water_w, water_h;  // the same in WATER_TILEs
+    // Whether the top and the bottom meet, see Params.wrap_y. If so, wrap_h is the height, else so large that
+    // wrap_delta(dy, wrap_h) changes nothing, and top_edge and bottom_edge are where touch_edges pushes back.
+    bool wraps;
+    float wrap_h, top_edge, bottom_edge;
 
     struct Jobs *jobs;
     Lineages *lineages;
@@ -320,6 +339,12 @@ typedef struct {
     int sorted_owner[MAX_ITEMS + 8];
     uint8_t sorted_touch[MAX_ITEMS];
 
+    // How much of the light is left in each tile after the cells it passed on its way there, see update_shade
+    bool shaded;                     // whether shade[] is up to date and in use
+    float shade[MAX_TILES];
+    uint8_t shade_cells[MAX_TILES];  // how many cells each tile holds
+    float shade_lit[MAX_TILES], shade_all[MAX_TILES];  // flat world: the light of all lamps that arrives, and that would without cells
+
     int food_count;
     Food food[MAX_FOOD];
     uint64_t food_claim[MAX_FOOD];  // closest mouth: distance and creature
@@ -352,6 +377,9 @@ typedef struct {
     int leaf_only, mouth_only, mixed, neither;  // by how they gain energy
     int movers;
     int wired;  // with at least one connection
+    int wires;  // connections of all creatures together
+    int by_size[5];  // creatures with 1, 2, 3 to 4, 5 to 8 and more cells
+    float avg_traits[TRAIT_COUNT];
     int max_generation;
     float avg_cells;
     double energy_living, energy_food, energy_water;  // the sum never changes
@@ -361,6 +389,8 @@ Sim *sim_create(uint64_t seed, int threads);  // threads: 0 = all cores
 Params sim_normal_params(WorldKind world);  // for a world of 640 x 400
 // Changes the light, the flow and how things sink to what is normal there. Other numbers stay, and so does what lives.
 void sim_set_world(Sim *s, WorldKind world);
+// Makes the top and the bottom of a flat world meet, or not. An ocean has a surface and a floor anyway.
+void sim_set_wrap(Sim *s, bool wrap);
 void sim_destroy(Sim *s);
 // Keeps params, stone and drawn currents; these, the light and the vents are scaled with the world. The size is clamped and rounded down to whole water tiles.
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count);
@@ -372,15 +402,25 @@ bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radiu
 // Makes the water along a line flow in its direction, on top of the currents that are there anyway. It returns on both
 // sides. Drawing again does not add up. A speed of 0 calms what was drawn there.
 void sim_draw_current(Sim *s, float x0, float y0, float x1, float y1, float radius, float speed);
+// Makes the water turn around a point, clockwise on the screen if the speed is above 0, the other way if below.
+// Each whirl adds to what is there.
+void sim_draw_whirl(Sim *s, float x, float y, float radius, float speed);
 void sim_clear_drawn(Sim *s);
 void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
 // For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
 bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
-void sim_drop_food(Sim *s, float x, float y, Energy energy);
+void sim_drop_food(Sim *s, float x, float y, Energy energy, float weight);  // weight: 1 floats, 2 sinks like a body twice as heavy as water
 void sim_step(Sim *s);
+// The whole world as bytes, so that it goes on exactly as it would have after sim_load. Only this version of the
+// program reads them. free() the result; NULL if there is no memory.
+void *sim_save(const Sim *s, size_t *size);
+// Returns false, and leaves the world as it was, if the bytes are not a world saved by this version
+bool sim_load(Sim *s, const void *data, size_t size);
+void sim_settle_loaded(Sim *s);  // for sim_load: works out what follows from the loaded state
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_radius(const Sim *s, int creature);  // how far its cells reach from its middle
+int sim_open_sides(const Sim *s, int creature, int cell);  // how many of its four sides have no cell of its own body beside them
 // A living body in the form in which the DNA describes one: a copy, for everything that is not in a hurry
 BodyPlan living_plan(const Body *b, const Cells *cells, const Traits *traits);
 BodyPlan sim_plan(const Sim *s, int creature);
@@ -391,12 +431,12 @@ void sim_copy(const Sim *s, int creature, Specimen *copy);
 void sim_exhibit(Sim *s, const Specimen *copy);  // until the next step, everything that reads a creature can read EXHIBIT
 Specimen sim_newborn(const Sim *s, const Dna *dna);  // what this DNA grows into
 
-// For x only: brings a coordinate that left the world by less than its size back in
+// For x, and for y where Sim.wraps: brings a coordinate that left the world by less than its size back in
 static inline float wrap_position(float v, float size) {
     return v < 0 ? v + size : v >= size ? v - size : v;
 }
 
-// For x only: shortest way between two coordinates, possibly across the edge
+// For x, and for y with size Sim.wrap_h: shortest way between two coordinates, possibly across the edge
 static inline float wrap_delta(float d, float size) {
     return d > size * 0.5f ? d - size : d < -size * 0.5f ? d + size : d;
 }
@@ -406,6 +446,32 @@ static inline float light_left(float away, float reach) {
     return left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left;
 }
 
+// Sets the direction of a light from its angle. sim_step does it for all lights.
+static inline void light_aim(Light *l) {
+    l->ux = cosf(l->angle * 0.0174532925f);
+    l->uy = sinf(l->angle * 0.0174532925f);
+}
+
+// (dx, dy) goes in as where a place lies from the middle of a light, and comes out as where it lies from the nearest
+// point of the light
+static inline void light_offset(const Light *l, float *dx, float *dy) {
+    if (l->shape == LIGHT_BAR) {
+        float along = *dx * l->ux + *dy * l->uy, half = 0.5f * l->size;
+        along = along < -half ? -half : along > half ? half : along;
+        *dx -= along * l->ux;
+        *dy -= along * l->uy;
+    } else if (l->shape == LIGHT_RING) {
+        float d = sqrtf(*dx * *dx + *dy * *dy);
+        if (d < 1e-6f) {  // the very middle: all of the ring is as far
+            *dx = l->size;
+            return;
+        }
+        float k = (d - l->size) / d;
+        *dx *= k;
+        *dy *= k;
+    }
+}
+
 // Full strength at the surface, or at each light of a flat world, fading to nothing at light_depth
 static inline float sim_light(const Sim *s, float x, float y) {
     const Params *p = &s->params;
@@ -413,10 +479,20 @@ static inline float sim_light(const Sim *s, float x, float y) {
     float sum = 0;
     for (int i = 0; i < p->light_count; i++) {
         const Light *l = &p->lights[i];
-        float dx = wrap_delta(x - l->x, s->width), dy = y - l->y;
+        float dx = wrap_delta(x - l->x, s->width), dy = wrap_delta(y - l->y, s->wrap_h);
+        light_offset(l, &dx, &dy);
         sum += l->strength * light_left(sqrtf(dx * dx + dy * dy), p->light_depth * l->reach);
     }
     return p->light * sum;
+}
+
+// How much of that light is left at a place after the cells it passed on its way there: 1 where nothing was in the way
+static inline float sim_shade(const Sim *s, float x, float y) {
+    if (!s->shaded) return 1.0f;
+    int tx = (int)x / TILE, ty = (int)y / TILE;
+    tx = tx < 0 ? 0 : tx >= s->grid_w ? s->grid_w - 1 : tx;
+    ty = ty < 0 ? 0 : ty >= s->grid_h ? s->grid_h - 1 : ty;
+    return s->shade[ty * s->grid_w + tx];
 }
 
 static inline void water_velocity(const Sim *s, float x, float y, float *vx, float *vy) {

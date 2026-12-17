@@ -4,6 +4,7 @@
 
 #include "../src/census.h"
 #include "../src/grounds.h"
+#include "../src/history.h"
 #include "../src/terrain.h"
 #include "../src/sim.c"  // gives access to the internal functions
 
@@ -23,7 +24,7 @@ static Body touch_everything(Sim *s, int i) {
         for (int j = 0; j < s->item_count; j++) {
             if (s->sorted_owner[j] == i) continue;
             float dx = wrap_delta(s->sorted_x[j] - s->item_x[k], s->width);
-            float dy = s->sorted_y[j] - s->item_y[k];
+            float dy = wrap_delta(s->sorted_y[j] - s->item_y[k], s->wrap_h);
             float d2 = dx * dx + dy * dy;
             if (d2 < 1.0f) {
                 Toucher t = toucher(s, i, k - s->first_cell[i]);
@@ -103,10 +104,14 @@ static void test_newcomers(void) {
     sim_destroy(s);
 }
 
+static bool wrapping;  // test_world makes the top and the bottom of flat worlds meet
+
 static void test_world(int width, int height, int steps, TerrainKind terrain) {
     Sim *s = sim_create(1, 0), *single = sim_create(1, 1);
     int creatures = width * height / 100;
-    if (terrain >= TERRAIN_WILD) sim_set_world(s, WORLD_FLAT), sim_set_world(single, WORLD_FLAT);
+    if (terrain >= TERRAIN_WILD || wrapping) sim_set_world(s, WORLD_FLAT), sim_set_world(single, WORLD_FLAT);
+    sim_set_wrap(s, wrapping);
+    sim_set_wrap(single, wrapping);
     sim_reset(s, 7, width, height, 0);
     sim_reset(single, 7, width, height, 0);
     terrain_build(s, terrain);
@@ -151,7 +156,7 @@ static void test_world(int width, int height, int steps, TerrainKind terrain) {
     }
     check(open, "nothing lives inside stone", width, height);
     check(solid, "no water flows through stone", width, height);
-    for (int i = 0; i < s->creature_count; i++) inside &= s->bodies[i].y > 0 && s->bodies[i].y < s->height;
+    for (int i = 0; i < s->creature_count; i++) inside &= s->bodies[i].y >= 0 && s->bodies[i].y < s->height && (wrapping || s->bodies[i].y > 0);
     for (int i = 0; i < s->water_w * s->water_h; i++) balanced &= s->water[i] >= 0;
     check(inside, "creatures stay between surface and floor", width, height);
     check(balanced, "no water tile owes energy", width, height);
@@ -249,7 +254,7 @@ static void test_dna(void) {
         struct { BodyPlan plan; Wiring wiring; } before, now;
         dna_read(&d, &before.plan, &before.wiring);
         for (int i = 0; i < 2000; i++) {
-            dna_mutate(&rng, &d, 3);
+            dna_mutate(&rng, &d, 3, false);
             dna_read(&d, &now.plan, &now.wiring);
             valid &= body_is_valid(&now.plan, &now.wiring);
             for (int b = d.length; b < MAX_DNA_BITS; b++) clean &= !(d.words[b >> 5] >> (b & 31) & 1);
@@ -489,9 +494,61 @@ static void test_census(void) {
     sim_destroy(s);
 }
 
+// A saved world goes on after loading exactly as the original does
+static void test_save(void) {
+    Sim *a = sim_create(9, 0), *b = sim_create(3, 0);
+    sim_set_world(a, WORLD_FLAT);
+    sim_set_wrap(a, true);
+    sim_reset(a, 9, 260, 160, 0);
+    terrain_build(a, TERRAIN_MAP);
+    sim_draw_whirl(a, 60, 40, 20, 5);
+    sim_spawn_random(a, 500);
+    for (int i = 0; i < 100; i++) sim_step(a);
+    size_t size = 0;
+    void *data = sim_save(a, &size);
+    bool loaded = data && sim_load(b, data, size);
+    bool refused = !sim_load(b, data, size - 1);  // and a broken one is refused
+    for (int i = 0; i < 200; i++) {
+        sim_step(a);
+        sim_step(b);
+    }
+    bool same = loaded && a->creature_count == b->creature_count && a->rng == b->rng && a->food_count == b->food_count &&
+                !memcmp(a->water, b->water, sizeof(Energy) * a->water_w * a->water_h);
+    for (int i = 0; same && i < a->creature_count; i++)
+        same = a->bodies[i].x == b->bodies[i].x && a->bodies[i].y == b->bodies[i].y && a->bodies[i].energy == b->bodies[i].energy;
+    for (int i = 0; same && i < a->food_count; i++) same = a->food[i].x == b->food[i].x && a->food[i].energy == b->food[i].energy;
+    check(same && refused, "a loaded world goes on exactly as the saved one", 260, 160);
+    printf("      %.1f MB saved for %d creatures\n", size / 1e6, a->creature_count);
+    free(data);
+    sim_destroy(a);
+    sim_destroy(b);
+}
+
+// The history keeps the whole run in its samples, however long, and in order
+static void test_history(void) {
+    Sim *s = sim_create(6, 1);
+    sim_reset(s, 6, 320, 200, 300);
+    static History h;
+    history_reset(&h);
+    bool ordered = true;
+    for (int k = 0; k < 3000; k++) {
+        if (k % 100 == 0) sim_step(s);
+        s->time = k;
+        history_note(&h, s);
+        for (int i = 1; i < h.count; i++) ordered &= h.samples[i].time > h.samples[i - 1].time;
+    }
+    SimStats st = sim_stats(s);
+    const HistorySample *last = &h.samples[h.count - 1];
+    bool whole = h.count <= HISTORY_SAMPLES && h.samples[0].time <= 4 && last->time >= 2990 && h.every == 4;
+    bool same = last->value[H_CREATURES] == st.creatures && last->value[H_CELLS] == st.cells && last->value[H_WIRES] == st.wires;
+    check(ordered && whole && same, "the history keeps the whole run", 320, 200);
+    sim_destroy(s);
+}
+
 int main(void) {
     test_grounds();
     puts("Building blocks");
+    test_history();
     test_dna();
     test_dna_write();
     test_signal_delay();
@@ -514,6 +571,15 @@ int main(void) {
     test_world(68, 1000, 300, TERRAIN_WILD);
     for (int t = TERRAIN_SEAS; t < TERRAIN_KIND_COUNT; t++) test_world(260, 160, 300, t);
     test_maps();
+    puts("The top and the bottom meet");
+    wrapping = true;
+    test_world(64, 64, 600, TERRAIN_OPEN);
+    test_world(1000, 68, 300, TERRAIN_OPEN);
+    test_world(260, 160, 900, TERRAIN_MAP);
+    test_world(260, 160, 900, TERRAIN_WILD);
+    test_world(68, 1000, 300, TERRAIN_WILD);
+    wrapping = false;
+    test_save();
     puts(failures ? "FAILED" : "All passed");
     return failures != 0;
 }

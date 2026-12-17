@@ -111,10 +111,12 @@ static void block(Map *m, float x0, float y0, float x1, float y1, bool stone) { 
 
 static void boulder(Map *m, float x, float y, float radius) { carve(m, rock, (float[]){(x - 0.5f) * m->w / m->size, y, radius * fminf(1, m->w / m->size)}); }
 
-static void lights(Sim *s, Map *m, const Light *shares, int count) {  // never in stone
+typedef struct { float x, y, strength, reach; } Lamp;  // a round light; place as a share of the world
+
+static void lights(Sim *s, Map *m, const Lamp *shares, int count) {  // never in stone
     s->params.light_count = count;
     for (int i = 0; i < count; i++) {
-        s->params.lights[i] = (Light){shares[i].x * s->width, shares[i].y * s->height, shares[i].strength, shares[i].reach};
+        s->params.lights[i] = (Light){.x = shares[i].x * s->width, .y = shares[i].y * s->height, .strength = shares[i].strength, .reach = shares[i].reach};
         m->stone[(int)(shares[i].y * m->h) * m->w + (int)(shares[i].x * m->w)] = 0;
     }
 }
@@ -128,7 +130,7 @@ static void build_seas(Sim *s, Map *m) {
         block(m, (i + 0.5f) / 3 - half_door, 0.5f, (i + 0.5f) / 3 + half_door, 0.5f, false);
         for (int k = 0; k < 2; k++) block(m, i / 3.0f, k * 0.5f + 0.25f - 1.5f / m->h, i / 3.0f, k * 0.5f + 0.25f + 1.5f / m->h, false);
     }
-    lights(s, m, (Light[]){{1 / 6.0f, 0.3f, 1.2f, 0.4f}, {0.5f, 0.2f, 0.5f, 0.4f}, {5 / 6.0f, 0.3f, 0.9f, 0.25f},
+    lights(s, m, (Lamp[]){{1 / 6.0f, 0.3f, 1.2f, 0.4f}, {0.5f, 0.2f, 0.5f, 0.4f}, {5 / 6.0f, 0.3f, 0.9f, 0.25f},
                         {1 / 6.0f, 0.7f, 0.6f, 0.25f}, {0.5f, 0.8f, 1, 0.4f}, {5 / 6.0f, 0.7f, 0.4f, 0.6f}}, 6);
 }
 
@@ -138,14 +140,14 @@ static void build_river(Sim *s, Map *m) {
                                        {0.24f, 0.25f, 0.06f}, {0.74f, 0.27f, 0.05f}, {0.02f, 0.76f, 0.06f}, {0.5f, 0.78f, 0.05f}};
     for (int i = 0; i < (int)(sizeof ISLANDS / sizeof ISLANDS[0]); i++) boulder(m, ISLANDS[i][0], ISLANDS[i][1], ISLANDS[i][2]);
     for (int i = 0; i < 8; i++) sim_draw_current(s, i / 8.0f * s->width, 0.5f * s->height, (i + 1) / 8.0f * s->width, 0.5f * s->height, 0.09f * s->height, 5);
-    lights(s, m, (Light[]){{0.1f, 0.15f, 1, 0.45f}, {0.5f, 0.2f, 0.8f, 0.35f}, {0.25f, 0.83f, 0.8f, 0.35f}, {0.75f, 0.82f, 1, 0.45f}}, 4);
+    lights(s, m, (Lamp[]){{0.1f, 0.15f, 1, 0.45f}, {0.5f, 0.2f, 0.8f, 0.35f}, {0.25f, 0.83f, 0.8f, 0.35f}, {0.75f, 0.82f, 1, 0.45f}}, 4);
 }
 
 // Between them there is only what drifts there
 static void build_oases(Sim *s, Map *m, uint32_t seed) {
     terrain_new_currents(s, seed);
     s->params.flow = 2;
-    static const Light OASES[] = {{0.12f, 0.2f, 2.0f, 0.27f}, {0.45f, 0.12f, 1.7f, 0.21f}, {0.8f, 0.25f, 2.2f, 0.24f},
+    static const Lamp OASES[] = {{0.12f, 0.2f, 2.0f, 0.27f}, {0.45f, 0.12f, 1.7f, 0.21f}, {0.8f, 0.25f, 2.2f, 0.24f},
                                   {0.28f, 0.62f, 2.2f, 0.24f}, {0.6f, 0.58f, 1.7f, 0.3f}, {0.9f, 0.75f, 2.0f, 0.21f}, {0.5f, 0.9f, 2.0f, 0.24f}};
     int count = (int)(sizeof OASES / sizeof OASES[0]);
     for (int i = 0; i < count; i++) boulder(m, OASES[i].x + 0.07f * m->size / m->w, OASES[i].y + 0.07f, 0.03f);
@@ -160,7 +162,7 @@ static void build_caves(Sim *s, Map *m) {
         block(m, 0.66f, i / 6.0f, 1, i / 6.0f, true);
     }
     sim_draw_current(s, 0.5f * s->width, 0.95f * s->height, 0.5f * s->width, 0.05f * s->height, 0.08f * s->height, 5);
-    lights(s, m, (Light[]){{0.5f, 0.35f, 1.2f, 0.4f}, {0.5f, 0.7f, 1, 0.35f}, {0.06f, 0.25f, 0.5f, 0.15f}, {0.94f, 0.75f, 0.5f, 0.15f}}, 4);
+    lights(s, m, (Lamp[]){{0.5f, 0.35f, 1.2f, 0.4f}, {0.5f, 0.7f, 1, 0.35f}, {0.06f, 0.25f, 0.5f, 0.15f}, {0.94f, 0.75f, 0.5f, 0.15f}}, 4);
 }
 
 // Neighbours turn opposite ways, so their streams run together where they meet
@@ -175,7 +177,7 @@ static void build_whirls(Sim *s, Map *m) {
     }
     boulder(m, 0.5f, 0.5f, 0.06f);
     boulder(m, 0.02f, 0.5f, 0.05f);
-    lights(s, m, (Light[]){{0.25f, 0.25f, 1.8f, 0.45f}, {0.75f, 0.25f, 1.2f, 0.45f}, {0.25f, 0.75f, 1.2f, 0.45f}, {0.75f, 0.75f, 1.8f, 0.45f}}, 4);
+    lights(s, m, (Lamp[]){{0.25f, 0.25f, 1.8f, 0.45f}, {0.75f, 0.25f, 1.2f, 0.45f}, {0.25f, 0.75f, 1.2f, 0.45f}, {0.75f, 0.75f, 1.8f, 0.45f}}, 4);
 }
 
 // Walks at random to rooms that were not visited yet, and opens the walls on its way
@@ -248,12 +250,24 @@ void terrain_new_lights(Sim *s, uint32_t seed) {
         }
         light->strength = rnd_range(&rng, 0.5f, 1.2f);
         light->reach = rnd_range(&rng, 0.3f, 0.7f);
+        // Every fourth a bar, every fourth a ring
+        float size = fminf(s->width, s->height), shape = rnd(&rng);
+        light->shape = shape < 0.5f ? LIGHT_SPOT : shape < 0.75f ? LIGHT_BAR : LIGHT_RING;
+        light->size = light->shape == LIGHT_BAR ? size * rnd_range(&rng, 0.15f, 0.4f) : light->shape == LIGHT_RING ? size * rnd_range(&rng, 0.06f, 0.15f) : 0;
+        light->angle = light->shape == LIGHT_BAR ? floorf(rnd(&rng) * 12) * 15 : 0;
+        light_aim(light);
     }
 }
 
 void terrain_new_currents(Sim *s, uint32_t seed) {
     uint64_t rng = seed;
-    for (int i = 0; i < VENTS && s->params.world == WORLD_OCEAN; i++) s->params.vent_x[i] = rnd(&rng) * s->width;
+    if (s->params.world == WORLD_OCEAN) {
+        s->params.vent_count = 2 + rnd_int(&rng, 4);
+        for (int i = 0; i < s->params.vent_count; i++) {
+            s->params.vent_x[i] = rnd(&rng) * s->width;
+            s->params.vent_strength[i] = rnd_range(&rng, 0.5f, 1.1f);
+        }
+    }
     if (s->params.world == WORLD_FLAT) s->params.currents = seed | 1;  // never 0
     if (s->params.flow == 0) s->params.flow = 4;
     sim_clear_drawn(s);

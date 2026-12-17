@@ -50,7 +50,7 @@ that block the view.
 
 ## Stone
 
-Built, see *Stone* in [MECHANICS.md](MECHANICS.md). Possible later: shadows, stone that hides things from eyes, and saving maps.
+Built, see *Stone* in [MECHANICS.md](MECHANICS.md). Possible later: stone that casts shade like cells do (see *Light*), stone that hides things from eyes, and saving maps.
 
 ## 8. Grab cells
 

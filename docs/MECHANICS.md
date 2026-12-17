@@ -16,15 +16,15 @@ which everything else is switched off.
 
 ## World
 
-There are two kinds of world, chosen in the *New world* window that Restart opens:
+There are two kinds of world, chosen in the *New world* window (*New simulation* in the main menu, or key R):
 
 | | Ocean | Flat |
 |---|---|---|
 | Seen | from the side | from above |
 | Light | comes from the surface | one light in the middle, which can be dragged elsewhere. There can be up to 8, see *Map editor* |
-| Food and heavy bodies | sink | stay where they are |
-| Water | rises from three vents on the floor | is still; *Flow* makes it turn around the light. A wild world has random currents |
-| Top and bottom | surface and floor | walls |
+| Bodies and food that are heavier than water | sink, and lighter ones rise | stay where they are |
+| Water | rises from vents on the floor, three at the start | is still; *Flow* makes it turn around the light. A wild world has random currents |
+| Top and bottom | surface and floor | walls, or connected like the sides |
 | The map of stone | hills on the floor and ledges in the light | two broken rings around the light, rocks in the corners |
 | Wild stone | none | random rocks and islands, different in each new world |
 | Scenarios | none | six ready-made worlds with their own stone, lights and currents, see below |
@@ -32,8 +32,12 @@ There are two kinds of world, chosen in the *New world* window that Restart open
 That is all that differs, and it can be changed afterwards. Everything below describes the ocean; where a flat world is different, it
 says so. Choosing the other kind sets light depth, flow, heat and sinking to what is normal there; all other numbers stay as they are.
 
-In both, top and bottom are solid. Left and right are connected: whatever leaves on one side enters on the other, and
-creatures touch, eat and divide across that edge as anywhere else.
+Left and right are connected: whatever leaves on one side enters on the other, and
+creatures touch, eat and divide across that edge as anywhere else. Top and bottom are solid, unless a flat world has
+*The top and the bottom meet* ticked, in the New world window or the map editor. Then they are connected in the same way:
+creatures swim, touch, see and shade across that edge, light shines across it, and drawn currents and whirls flow on
+through it. The world is then a torus with no edge anywhere, and the window shows copies of it above and below. An ocean
+always keeps its surface and floor.
 
 Width (64 to 1920), height (64 to 1200) and the number of random creatures at the start are chosen
 in the same window. Sizes are rounded down to a multiple of 4.
@@ -72,15 +76,21 @@ random rocks cover 15 % of it, fewer near the lights, and the water has random c
 |---|---|
 | **Stone**, **Erase** (B, E) | draw stone and take it away |
 | **Current** (C) | dragging makes the water flow that way, at the chosen speed. It returns on both sides and goes around stone |
-| **Calm** | calms drawn currents |
-| **Light** | in a flat world, clicking adds a light and dragging moves one; in the ocean, sets how deep the light reaches |
+| **Whirl** | each click makes the water turn around that place, clockwise or the other way, at the chosen speed and as wide as the brush. Clicks add up |
+| **Calm** | calms drawn currents and whirls |
+| **Light** | in a flat world, clicking adds a light and dragging moves one; each light is a spot, a bar or a ring, see *Light*. In the ocean, sets how deep the light reaches |
+| **Vents** | ocean only: clicking adds a vent on the floor below (up to 8), dragging moves one. Each has its own strength, see *Water flow* |
 
 - Drawn currents come on top of the others and stay until they are calmed. Drawing over one again does not make it faster, drawing the other way
   turns it around. The water never piles up, and nothing flows through walls, the floor or the surface.
 - With *Current* and *Calm*, lines show how the water flows: from their faint to their bright end, longer where it is faster.
-- Each light of a flat world has its own strength and reach. Both multiply the sliders *Light* and *Light reach*, so those still change all lights at once.
-  *Random lights* replaces them by 2 to 6 others. The last one cannot be removed, but its strength can be 0.
-- *Random rocks* replaces all stone. *Random currents* replaces all currents; in the ocean it moves the vents. *Still water* ends all of them.
+- Each light of a flat world has its own strength, reach and shape. Strength and reach multiply the sliders *Light* and *Light reach*, so those
+  still change all lights at once. *Random lights* replaces them by 2 to 6 others: half of them spots, a quarter bars and a quarter rings.
+  The last one cannot be removed, but its strength can be 0.
+- *Random rocks* replaces all stone. *Random currents* replaces all currents; in the ocean it puts 2 to 5 vents of random strength
+  (0.5 to 1.1) at random places. *Still water* ends all of them. The last vent cannot be removed, but its strength can be 0.
+- In a flat world, *The top and the bottom meet, like the sides* connects them at once, see *World*. Creatures that lie across the
+  old wall are then simply on both sides of the edge.
 - A new world keeps stone and currents if *Keep* is chosen.
 
 ## Energy
@@ -119,16 +129,43 @@ evenly to nothing at a certain depth (*slider: Light depth*, 220 at the start, o
     light = strength x (1 - y / depth)
 
 In a flat world it fades in the same way with the distance from the light, in all directions (*slider: Light reach*, 250 at the start).
-Where the light of several overlaps, it adds up.
+Where the light of several overlaps, it adds up. A light has one of three shapes, all with the same fading:
+
+| Shape | Where it is brightest | Distance that the light fades with |
+|---|---|---|
+| **Spot** | at one point | from that point |
+| **Bar** | along a line (*Length*, *Angle* in the map editor) | from the nearest point of the line, so it is a long bright stripe with round ends |
+| **Ring** | along a circle (*Radius*) | from the circle, so the middle is dark when the radius is larger than the reach |
+
+Eyespots sense the light as coming from the nearest point of the shape. A bar or a ring casts shade as if it were a row of
+spots along it, at most 16 units apart (no more than 24), so a cell between two of them shades in two directions.
+
+**Shade.** Every cell takes some of the light that passes it, so whatever lies behind cells gets less: below them in the
+ocean, farther from the lamp in a flat world, where every lamp casts its own shade. A layer of cells one cell thick takes
+a fifth of the light (*setting: Light taken*) and passes the rest on to the next. So more layers take more, but the light
+never ends at one cell.
+
+A shadow does not reach forever either. Light from the sides fills it in again: 16 units behind the cells half of it is
+gone (*setting: Shade reach*), after 32 units three quarters. So right behind a layer of cells there is 80 % of the
+light, 16 units behind it 90 %, and far behind it nearly all. Without this, the few creatures that sit right at a lamp
+would darken a whole flat world.
+
+Leaves take up less in the shade, and eyespots see less. It makes no difference whose cells they are: a body shades its
+own leaves as well. Food and stone cast no shade. It can be switched off (*setting: Shade*), and then light passes
+through everything.
+
+Shade is worked out twice a second, for squares of 2 x 2 units. The cells inside one square do not shade each other,
+only what lies behind the square. A single cell covers half the width of its square, so it takes about a tenth.
 
 Light adds no energy to the world. It only sets how fast leaves can draw energy from the water. Below
 that depth leaves do not work at all, so creatures there live on their reserve or on food.
 
 ## Water flow
 
-Three vents on the floor drive water upwards, up to 4 units per second (*slider: Flow*). It rises in
-swaying plumes, spreads out below the surface, sinks slowly everywhere else and returns along the
-floor. Vents can be dragged sideways.
+Vents on the floor drive water upwards, up to 4 units per second (*slider: Flow*) times the strength of each vent. At the start
+there are three, of strength 1, 0.7 and 0.85; the *Vents* tool of the map editor adds, moves and removes them (up to 8) and sets their
+strength (0 to 2). The water rises in swaying plumes, spreads out below the surface, sinks slowly everywhere else and returns along the
+floor. Vents can also be dragged sideways by their handle below the floor.
 
 - The flow pulls creatures and food along. Thrusters push against it.
 - It carries dissolved energy, and so brings energy from the dark up into the light.
@@ -143,8 +180,13 @@ like light, it only decides how fast something happens, so far only where new li
 
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
-Food sinks, at 1 unit per second in still water, and collects in piles on the floor. The flow along the
-floor sweeps it towards the vents, where the rising water can lift it again.
+What is left of a cell sinks as fast as a body made of that cell would, see *Physics*: the remains of a shell by 2 units
+per second in still water, those of a mouth by 0.5, those of most other cells by only 0.1, and those of fat rise by 0.1.
+So heavy remains drop to the floor and collect in piles, and the flow along the floor sweeps them towards the vents. Light
+remains mostly go where the water goes: slowly down with it, along the floor and up again at a vent. Close to the floor the
+water hardly rises. At a vent it lifts the remains of most cells from about 2 units above the floor, those of a mouth from
+about 10 (8 at the strongest vent, 12 at the weakest), those of a shell only from 40 to 80. What rots on the floor
+dissolves, and that energy rises with the water.
 
 ## Cells
 
@@ -332,14 +374,26 @@ It is at once the speed of its metabolism and of its ageing.
 | What leaves take up and mouths digest | a fifth | 1 | five times |
 | Upkeep of the body | 1/25 | 1 | 25 times |
 | Wear, healing and ageing | a fifth | 1 | five times |
-| Age at which it grows old | about 670 s | about 130 s | about 27 s |
+| Age at which a cell alone grows old | about 670 s | about 130 s | about 27 s |
 
 Upkeep grows with the square of the pace, because running fast is wasteful. So a fast body wins where there is plenty: it has
 children sooner. Where there is little, it starves on what still feeds a slow one. What muscles, bites and grips use does not
 depend on the pace. Nothing says who should be fast.
 
-**Wear.** Every cell takes 0.004 damage per second, at random moments more or less. This grows by 0.00012 for
-each second of the creature's age, because its DNA gets damaged.
+**Wear.** The water wears a cell through its open sides. A cell with nothing beside it takes 0.004 damage per second
+(*setting: Wear*), at random moments more or less, and every side that is covered by a cell of its own body keeps a quarter
+of that out. So its exposure is 100, 75, 50, 25 or 0 %: a cell alone takes all of it, each of two cells three quarters,
+the corner of a block half, and a cell enclosed on all four sides none. Cells of other creatures and stone do not cover.
+
+On top of that every cell, covered or not, takes 0.00012 more for each second of the creature's age, because its DNA gets
+damaged. So covered cells grow old as well, an enclosed one about a quarter later than a cell alone.
+
+What the wear does to a cell depends on its toughness. A shell on the outside takes the same wear as any other cell
+there, but it withstands five times as much and costs a tenth as much to heal, and it covers the cells behind it.
+
+*Wear* says how rough the water is. Up to 0.02, which is what a cell heals, a young cell alone keeps up with it. Above that
+it cannot, and breaks sooner or later, while cells with a covered side still can; above 0.027 those need two covered sides,
+above 0.04 three, and above 0.08 only enclosed cells stay whole.
 
 **Healing.** Every cell heals 0.02 damage per second, if it has any. Healing a cell completely costs half of what building it
 does; this energy dissolves in the water. A creature that cannot pay does not heal.
@@ -349,29 +403,92 @@ quickly, and normal cells break about as long after that as it took to get there
 when its last cell breaks, or when the worn ones no longer gain enough energy.
 
 **Regrowth.** The trait *Regrow* says how much of its reserve a creature spends on growing back a lost cell: at 1 up to all of it,
-at 0.5 up to half. It costs building the cell, which goes into it, and 1 for growing it, which dissolves in the water.
+at 0.5 up to half. It costs building the cell, which goes into it, and 1 for growing it (*setting: Birth*), which dissolves in the water.
 One cell can grow back per second, where the DNA wants it, if that spot touches the body and is free. Its connections return with it.
+What is left of the lost cell lies in that spot at first. Until it has drifted away, been eaten or rotted, the spot is not free.
 
 ## DNA
 
-A creature inherits a string of up to 1024 bits, which describes its cells and connections, and a value for each of the
-traits below. It is read once, at birth.
+A creature inherits two things: a string of up to 1024 bits, which describes its cells and connections, and a value for
+each of the ten traits below, which are kept beside the string. Both are read once, at birth. After that the living
+body is what counts: it can lose cells and grow them back, but it never reads its DNA again except to see which lost cell
+to grow back.
 
-**Reading.** Genes can start anywhere. Reading moves along the string until it finds the marker `1000`,
-takes the gene behind it, and goes on from there. Everything in between is ignored, and so is a gene cut off by the end. So any string can
-be read, and unused stretches are raw material for later changes.
+### How the string is read
 
-| Gene | Contains | Bits, with marker |
+The string is read from its first bit to its last, like a tape. Reading looks for the **marker** `1000`. Wherever it
+finds one, a gene begins right behind it: reading takes the gene's bits, builds what they say, and goes on looking for
+the next marker behind the gene. Bits that are not part of a marker or a gene are skipped. A gene that the end of the
+string cuts off builds nothing. So there is no wrong DNA: any string of bits can be read, at worst into a body with no
+cells (such a creature is never born).
+
+Each gene is a row of **fields**, each a whole number of a few bits. A number is written with its lowest bit first. The
+two bits right after the marker say what kind of gene it is: the value 1 means a connection, the other three a cell. So
+three of four random genes are cells.
+
+**A cell gene**, 35 bits with the marker:
+
+| Field | Bits | Read as |
 |---|---|---|
-| **Cell** | type, direction it faces, neuron function, diet or what it sees, and where it is attached: to which of the last 8 cells, and on which side | 23 |
-| **Connection** | from which cell, to which cell, its weight, which output it carries if the first cell has several, and to which input it leads if it ends at a thruster | 24 |
+| marker | 4 | `1000` |
+| kind | 2 | 0, 2 or 3: a cell |
+| back | 3 | the cell it is attached to: 0 = the cell built just before it, 7 = eight cells back. The first cell is attached to nothing |
+| side | 2 | on which side of that cell: right, below, left, above (as the body sees it) |
+| type | 7 | 0 to 127, divided by 10, the rest is the type: 0 leaf, 1 mouth, 2 thruster, 3 neuron, 4 shell, 5 fat, 6 spike, 7 eye, 8 grab, 9 eyespot |
+| setting | 7 | the same way, divided by what the type has: a thruster or eyespot 4 directions, a neuron 11 functions, a mouth 32 diets, an eye 128 settings (what it sees, where it faces, how wide). Other cells ignore it |
+| link | 2 | 0 or 1: no connection. 2: a connection from the cell it is attached to into the new cell, 3: the other way |
+| weight | 5 | of that connection: 0 to 31 becomes -31 to 31 in steps of 2, never 0 |
+| output | 2 | which output it carries, if the first cell has several: main, nearness, angle |
+| input | 1 | which input it leads to, if the second cell is a thruster: strength or turn |
 
-- If the side is taken, the cell slides on in that direction to the first free place. Bodies are therefore
-  always in one piece.
-- Cells beyond the 32nd, or more than 7 places from the first cell, are skipped.
-- A connection counts both cells back from the latest one. If it leads to a cell without an input, it is skipped.
+The fields are wider than they need to be (7 bits for 10 types), so that every type and setting is about equally likely
+whatever a mutation turns the bits into.
 
-Three of four genes are cells, the fourth is a connection.
+**A connection gene**, 24 bits with the marker:
+
+| Field | Bits | Read as |
+|---|---|---|
+| marker, kind | 4 + 2 | `1000`, then 1 |
+| from, to | 5 + 5 | the two cells, counted back from the latest cell built so far: 0 is that cell, 1 the one before it, and so on, around again if the body has fewer |
+| weight, output, input | 5 + 2 + 1 | as in a cell gene |
+
+**Placing a cell.** A new cell goes to the chosen side of the cell it is attached to. If that place is taken, it slides on in
+the same direction to the first free place. So a body is always in one piece, and no two cells overlap. Cells beyond the 32nd,
+and cells more than 7 places from the first one, are skipped. The string has room for 29 cell genes.
+
+**Connections.** A connection must end at a cell with an input (thruster, neuron, grab, mouth). If the end of the link in a cell
+gene has none, the connection runs the other way, and if neither cell has one, there is none. A connection gene that ends at a cell
+without an input is skipped. Half of all cell genes bring a connection, so a new cell is often part of the network at once, and a
+copied gene brings its connection with it. After reading, the weights of all connections into the same input are scaled so that
+their sizes add up to 1.
+
+**An example.** Below, `....` stands for any bits that contain no marker. This string builds a leaf with a thruster on its right,
+which the leaf drives:
+
+    ....  1000 00 000 00 0000000 0000000 00 00000 00 0  ....  1000 00 000 00 0100000 0000000 01 11111 00 0  ....
+          marker, cell, leaf, setting 0, no link            marker, cell, back 0, right, type 2 = thruster,
+                                                            setting 0, link 2 = from the leaf, weight 31, main output and input
+
+The thruster's type field `0100000` is the number 2, written lowest bit first. Its link `01` is 2: a connection from the cell it is
+attached to (the leaf) into the thruster, with the largest weight. In light, the leaf's output drives the thruster.
+
+### What changes do to it
+
+A mutation changes the string without knowing what the bits mean (see *Mutation* below). What happens depends on where it hits:
+
+- **A flipped bit in a field** changes one thing: the type or setting of a cell, where it sits, whether it brings a connection, or a weight.
+- **A flipped bit in a marker** removes that gene. The bits behind it are then read from the next marker on, which may lie in what
+  was skipped before. A flip elsewhere can just as well create a new marker, and so a new gene out of bits that did nothing so far.
+- **A lost piece** removes genes, or parts of them. A cut gene is read together with the bits that now follow it.
+- **A gained piece** is random, or a copy of another part of the string. Because a cell attaches to the cells just before it and a
+  connection gene counts back from the latest cell, a copied piece of genes builds a copy of that part of the body with its wiring:
+  a second arm, a second eye with its thruster.
+- **Order matters.** A gene that moves earlier or later changes which cells come before it, and so where later cells attach.
+
+So most changes do little or nothing, some change one cell, and a few rebuild much of the body. Stretches without markers are
+spare material: they do nothing until a change turns part of them into a gene.
+
+### Traits
 
 Every creature has all of these traits, each from 0 to 1. At the start they are random. The Mechanics window can lock any of them
 to a value that everyone born from then on has. Once it is unlocked, they inherit and change it again.
@@ -403,7 +520,16 @@ one of the traits moves. A gained piece is either random or copied from elsewher
 Because cells attach to the ones just before them, a copied piece of DNA can repeat a whole part of the body,
 including its connections.
 
-Random creatures start with 128 to 384 random bits, which is mostly 2 to 8 cells. About a third of them
+**Locks.** Besides the traits, the Mechanics window can lock two parts of the genetics, for experiments:
+
+- **Cell types.** A tick beside a type locks it out. Its genes then build nothing in creatures that are born, arise or are placed from
+  then on, and lost cells of that type do not grow back. The genes are read like any other, so the cells after them attach as if they
+  were not there, and they stay in the string: once the type is unlocked, the next children build it again. Creatures that are alive
+  keep their cells.
+- **Body.** Ticked, children get the string of their parent unchanged, so the same cells and connections. Every change then moves a
+  trait instead, as often and as far as before, but only the traits that are not locked themselves.
+
+Random creatures start with 128 to 384 random bits, which is mostly 2 to 7 cells. About two thirds of them
 have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle
@@ -413,7 +539,7 @@ its water: on average 0.03 per minute for every 1000 energy. So the more energy 
 Heat multiplies the chance: at a vent it is 100 times higher. If all energy of the default world were in the water, about 15 per minute
 would arise all over it and about as many again near the vents, in the dark, from where the rising water carries them up.
 
-Each has 1 to 5 cells (*setting: Its size*), all numbers equally likely, and from none to as many connections as cells. Everything about them is
+Each has 1 to 5 cells (*setting: Its size*), all numbers equally likely, and from none to as many connection genes as cells, besides the connections that its cells bring along. Everything about them is
 random, so most are useless, and now and then one works. The water around the spot pays for the cells and a half full reserve.
 If it cannot, or something is in the way, nothing arises. A shell never arises alone, because it cannot hold any energy.
 
@@ -423,7 +549,7 @@ If it cannot, or something is in the way, nothing arises. A shell never arises a
      (*setting: Dividing*), and they cannot hurt, eat or hold each other. Once they have separated, they are like any other two creatures.
    - The mutations of the next child are decided right after the last one. The child then stays the same until it
      is born, so a parent can save up for an expensive one.
-   - It costs the building of its cells and 1 per cell for dividing, which dissolves in the water.
+   - It costs the building of its cells and 1 for dividing, whatever its size (*setting: Birth*). That 1 dissolves in the water.
    - The parent divides when its reserve reaches a level between that cost and full. *Divide at* says where.
    - The two then share what is left equally, as far as the new one can store its half.
    - Food and other creatures do not prevent a birth, they are pushed aside. Only stone does: then the parent tries again
@@ -436,7 +562,8 @@ Consequences nobody programmed:
 - Dividing early gives many offspring with little reserve, dividing late gives few that are well supplied.
 - When energy is short, smaller offspring succeed more often, because they cost less.
 - A parent can only have children that cost less than it can store. A single leaf stores 15, so it can have children
-  of two normal cells (10) but not of three (15). Growing larger goes step by step, or with fat, which stores more.
+  of three normal cells (13) but not of four (17). Growing larger goes step by step, or with fat, which stores more.
+- Dividing costs a large body the same 1 as a small one, so per cell it is cheaper to have large children.
 
 ## Physics
 
@@ -444,8 +571,9 @@ Consequences nobody programmed:
 - Creatures move only through forces: thrusters, contacts, sinking and the flow of the water. Without any of them they stay exactly where they are.
 - The water is thick: without thrust, everything soon drifts at the speed of the water around it.
 - A cell of weight 1 is as heavy as water. Bodies that are heavier on average sink: at weight 2 by 1 unit per second
-  (*setting: Bodies sink*), so a lone mouth by 0.5, a lone shell by 2 and most
-  others by only 0.1. Lighter ones rise: fat by 0.1.
+  (*setting: Sinking*), so a lone mouth by 0.5, a lone shell by 2 and most
+  others by only 0.1. Lighter ones rise: fat by 0.1. What is left of a cell keeps the weight of that cell, and sinks or
+  rises like it.
 - Cells of different creatures collide as discs of diameter 1, with a spring, damping and friction.
 - Food is solid too, also to other food, with diameter 0.6 and a quarter of a cell's mass. Any cell can push it, and the
   creature feels it in return. Creatures that arise from the water need a spot free of both, children do not.
@@ -466,18 +594,48 @@ An extinct lineage is kept as long as a lineage that descends from it lives. *Sh
 on the first body of a lineage, shows this history: the first creature of each branch from the oldest to the selected one. Each
 can be clicked and inspected. At most 100,000 lineages are kept; beyond that, no more branches begin.
 
+## The window
+
+None of this changes what happens in the world; it is how it is watched and kept.
+
+**Main menu.** It opens when the program starts and with Escape (when nothing else is open) or *Menu* in the panel. The world
+waits while it is open. *Continue*, *New simulation* (the New world window), *Save*, *Load*, *Proving grounds*, *Settings*, *Quit*.
+
+**Saving.** A save holds the whole world exactly as it is: every creature with its DNA and wiring, the food, the water and its
+energy, stone, currents, heat, shade, lights, vents, all settings, the lineages and the random numbers. So a loaded world
+goes on step by step exactly as the saved one would have; `life_test` checks this. It also holds what the window remembers
+of it: the History, the population graph and how the world was set up. Files go to `saves/` beside the program, packed with
+DEFLATE (raylib's `CompressData`), about 0.8 MB for 1500 creatures. A file from another version of the program is refused
+rather than read wrongly. Proving grounds are not saved; saving while one runs saves the real world waiting behind it.
+
+**Settings** are kept in `settings.txt` beside the program:
+
+| Graphics | What is drawn |
+|---|---|
+| **Fine** (normal) | cells seen up close have a dark rim and a lighter middle, food is drawn as diamonds, lamps glow in their shape and light falls into the ocean in slowly swaying rays |
+| **Plain** | flat squares and no glow |
+| **Evolution only** | the world is not drawn at all, and each frame may spend 0.1 s instead of 0.03 s on steps. The panel and the windows still work. Proving grounds are drawn anyway |
+
+*Full screen* fills the screen with the window.
+
+**History** (key H, or *History* in the panel) shows how the world changed since it began, in seven charts: population
+(creatures, cells, food, connections, generations, lineages), body sizes, cell types, ways of living, where the energy is,
+births and deaths per minute, and the average of each trait. A sample is taken every simulated second; when 1024 are
+full, each two become one and samples are taken half as often, so the whole run always fits. Each line can be switched off,
+and a chart can show shares instead of numbers. Proving grounds are not recorded.
+
 ## Shortcuts
 
 Places where one simple rule stands in for something more complex in nature:
 
 - Light brings no energy of its own; it only sets how fast leaves take it from the water. Heat brings none either.
-- Nothing casts a shadow.
+- Shade is worked out for squares of 2 x 2 units, not for each cell, and only cells cast it: stone and food do not.
 - Sinking depends only on the average weight of the cells, not on size or shape, and it does not turn the body.
 - Creatures do not disturb the flow.
 - A mouth is also the stomach, and swallows instantly.
 - Damage to the DNA only makes cells wear faster. It is not passed on and causes no mutations.
 - Dividing does not split the body: a complete second one appears. The first keeps its age and its DNA.
 - A creature has one reserve for its whole body, not one per cell.
-- Eyes see through other creatures and food.
+- Eyes see through other creatures and food, although light does not pass them unchanged.
 - Energy returns from use instead of being lost as heat.
 - Fat always weighs the same, full or empty.

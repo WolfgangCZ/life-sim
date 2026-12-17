@@ -1,4 +1,4 @@
-// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat|map|wild|seas|river|oases|caves|whirls|maze]
+// Runs the simulation without a window: life_headless [seconds] [seed] [creatures] [width] [height] [threads] [flat|map|wild|seas|river|oases|caves|whirls|maze] [wrap]
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,7 +49,7 @@ static uint64_t checksum(const Sim *s) {
     for (int i = 0; i < s->food_count; i++) {
         const Food *f = &s->food[i];
         if (f->energy == 0) continue;  // eaten, and only waiting to be cleaned up
-        ADD(f->x), ADD(f->y), ADD(f->vx), ADD(f->vy), ADD(f->energy);
+        ADD(f->x), ADD(f->y), ADD(f->vx), ADD(f->vy), ADD(f->energy), ADD(f->sink);
         food++;
     }
     ADD(food);
@@ -74,6 +74,7 @@ int main(int argc, char **argv) {
         if (argv[7][0] == name[0] + 'a' - 'A' && strcmp(argv[7] + 1, name + 1) == 0) terrain = i;
     }
     if (argc > 7) sim_set_world(s, WORLD_FLAT);
+    if (argc > 8 && strcmp(argv[8], "wrap") == 0) sim_set_wrap(s, true);  // the top and the bottom meet
     sim_reset(s, seed, width, height, 0);
     if (terrain) terrain_build(s, terrain);
     sim_spawn_random(s, count);
