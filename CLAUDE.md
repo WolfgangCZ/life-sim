@@ -16,10 +16,11 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
      atomics; births and deaths happen one after another at the end of the step.
    - No heap allocation during a step. All pools are allocated once in `sim_create`.
    - Keep per-step data (`Body`, cell arrays) small and packed. Rarely used data
-     (`Dna`, `Wiring`) lives in separate arrays. New data per creature goes into `CREATURE_ARRAYS` in `sim.h`.
+     (`Dna`, `Wiring`) lives in separate arrays. New data per creature goes into `CREATURE_ARRAYS_WHOLE` in `sim.h`.
    - Compute sin/cos once per creature, never per cell.
    - Draw in batches and skip what is off screen.
-   - Measure before and after changing `sim_step` with `life_headless`, and report ms/step.
+   - Measure before and after changing `sim_step` with `life_headless`, and report ms/step. It also prints where the
+     step went and a checksum of the whole state; a change that is only meant to be faster must leave the checksum as it was.
    - A comment that starts with `Speed:` marks code that is written in a roundabout way on purpose, because it
      was measured to be faster. Keep it that way, or measure again before simplifying it.
 2. **Emergence.** Set rules and let different kinds of creatures emerge; never target an exact behaviour.
@@ -38,8 +39,12 @@ What is planned next is in [docs/PLAN.md](docs/PLAN.md); move items to MECHANICS
 - The simulation core (`src/sim.*`, `src/dna.*`) never includes raylib. It must run headless.
 - Same seed and same build give the same result, whatever the number of threads. Parallel code uses
   `creature_rng`, the rest `s->rng`; nothing may depend on the order in which threads finish.
-- DNA is read only at birth. After that, `plans` is the living body and can lose cells (`lose_cells`), so anything
-  stored per cell must be moved there too. In the DNA, every string of bits must be readable. Mutation never looks at what the bits mean.
+- DNA is read only at birth. After that, `cells` is the living body (a `Cell` holds everything about one cell) and can
+  lose cells (`lose_cells`), so anything stored per cell must be moved there too. `sim_plan` gives it as a `BodyPlan`.
+  Places for cells and wires that are not in use stay 0, because only the part in use is moved when creatures are
+  sorted in memory (`copy_reordered`).
+- In the DNA, every string of bits must be readable. Mutation never looks at what the bits mean.
+- Numbers below the smallest normal float count as zero inside `jobs_run` (see `tiny_as_zero` in `jobs.c`).
 - Run `life_test` after changing anything but the window. It takes a few seconds.
 - The code must build with both MSVC and GCC.
 - Stone is changed only through `sim_set_stone`, which also keeps the energy total and what follows from the stone up to date.

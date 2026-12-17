@@ -7,6 +7,56 @@
 #include "sim.h"
 #include "terrain.h"
 
+// One number for the whole state of the world. Two programs that print the same one after the same run work out
+// the same world, so a change that is only meant to be faster can be checked with it. It goes through the values one
+// by one, so it does not depend on how they are stored.
+static uint64_t sum;
+static void add_bytes(const void *data, size_t size) {
+    const unsigned char *bytes = data;
+    for (size_t i = 0; i < size; i++) sum = (sum ^ bytes[i]) * 0x100000001B3ull;
+}
+#define ADD(value) add_bytes(&(value), sizeof(value))
+
+static uint64_t checksum(const Sim *s) {
+    sum = 0xCBF29CE484222325ull;
+    ADD(s->creature_count), ADD(s->step), ADD(s->rng), ADD(s->next_id);
+    ADD(s->births), ADD(s->deaths), ADD(s->cells_lost), ADD(s->arisen), ADD(s->starved), ADD(s->aged), ADD(s->killed);
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        const Cell *cells = s->cells[i].of;
+        const Wiring *wiring = &s->wirings[i];
+        float radius = sim_radius(s, i);
+        int cell_count = b->cell_count, missing = b->missing;
+        ADD(b->x), ADD(b->y), ADD(b->angle), ADD(b->co), ADD(b->si), ADD(b->vx), ADD(b->vy), ADD(b->spin);
+        ADD(b->inv_mass), ADD(b->inv_inertia), ADD(b->com_x), ADD(b->com_y), ADD(radius);
+        ADD(b->energy), ADD(b->max_energy), ADD(b->divide_at), ADD(b->conceived), ADD(b->push), ADD(b->upkeep), ADD(b->effort);
+        ADD(b->age), ADD(b->pace), ADD(b->dna_damage), ADD(cell_count), ADD(missing), ADD(b->generation), ADD(b->id);
+        ADD(b->parting_from), ADD(b->wired);
+        ADD(cell_count), ADD(s->traits[i].of);
+        for (int k = 0; k < cell_count; k++) {
+            ADD(cells[k].x), ADD(cells[k].y), ADD(cells[k].type), ADD(cells[k].setting);
+            ADD(cells[k].damage), ADD(cells[k].content);
+            ADD(s->signals[i].of[k]), ADD(s->signals[i].nearness[k]), ADD(s->signals[i].angle[k]);
+        }
+        ADD(wiring->count), ADD(wiring->connected), ADD(wiring->turned), ADD(wiring->read);
+        for (int w = 0; w < wiring->count; w++) {
+            const Wire *wire = &wiring->wires[w];
+            ADD(wire->from), ADD(wire->to), ADD(wire->weight), ADD(wire->output), ADD(wire->input);
+        }
+        ADD(s->dna[i].length), ADD(s->dna[i].words), ADD(s->dna[i].traits), ADD(s->prices[i].of), ADD(s->lineage_of[i]);
+    }
+    int food = 0;
+    for (int i = 0; i < s->food_count; i++) {
+        const Food *f = &s->food[i];
+        if (f->energy == 0) continue;  // eaten, and only waiting to be cleaned up
+        ADD(f->x), ADD(f->y), ADD(f->vx), ADD(f->vy), ADD(f->energy);
+        food++;
+    }
+    ADD(food);
+    add_bytes(s->water, sizeof s->water[0] * s->water_w * s->water_h);
+    return sum;
+}
+
 int main(int argc, char **argv) {
     int seconds = argc > 1 ? atoi(argv[1]) : 1200;
     uint64_t seed = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
@@ -27,6 +77,7 @@ int main(int argc, char **argv) {
     sim_reset(s, seed, width, height, 0);
     if (terrain) terrain_build(s, terrain);
     sim_spawn_random(s, count);
+    s->timed = true;
 
     int report = seconds > 12 ? seconds / 12 : 1;
     double last = wall_seconds();
@@ -46,6 +97,14 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 30; i++) sim_step(s);
     }
     printf("births %ld, deaths %ld, cells lost %ld\n", s->births, s->deaths, s->cells_lost);
+    printf("checksum %016llx\n", (unsigned long long)checksum(s));
+
+    double all = 0;
+    for (int part = 0; part < STEP_PART_COUNT; part++) all += s->part_seconds[part];
+    printf("Where the steps went, in ms per step:\n");
+    for (int part = 0; part < STEP_PART_COUNT; part++)
+        printf("  %7.4f %5.1f%%  %s\n", 1000 * s->part_seconds[part] / (double)s->step, 100 * s->part_seconds[part] / all, STEP_PART_NAMES[part]);
+    printf("  %7.4f         all\n", 1000 * all / (double)s->step);
 
     static const char *const TITLES[LINEAGE_ORDERS] = {"Largest lineages now", "Longest", "Largest ever"};
     printf("%u lineages so far, %d alive\n", s->lineages->count, s->lineages->living);

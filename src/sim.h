@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "dna.h"
@@ -25,13 +26,16 @@
 // Both are fixed, so results do not depend on the number of threads.
 #define CHUNK 512
 #define STRIPE_ROWS 8
-#define MAX_CHUNKS ((MAX_CREATURES + CHUNK - 1) / CHUNK + (MAX_FOOD + CHUNK - 1) / CHUNK)
+#define MAX_CREATURE_CHUNKS ((MAX_CREATURES + CHUNK - 1) / CHUNK)
+#define MAX_CHUNKS (MAX_CREATURE_CHUNKS + (MAX_FOOD + CHUNK - 1) / CHUNK)
 #define MAX_STRIPES ((WORLD_MAX_H / TILE + STRIPE_ROWS - 1) / STRIPE_ROWS)
 
 #define MAX_CREATURES 100000
 #define MAX_FOOD 200000
-#define MAX_CELLS (MAX_CREATURES * MAX_BODY_CELLS)
-#define MAX_ITEMS (MAX_CELLS + MAX_FOOD)
+// Every chunk of creatures has places for all the cells it could have, so that no chunk has to wait for the ones
+// before it to learn where its items go. The food follows the last chunk that is in use.
+#define CHUNK_ITEMS (CHUNK * MAX_BODY_CELLS)
+#define MAX_ITEMS (MAX_CREATURE_CHUNKS * CHUNK_ITEMS + MAX_FOOD)
 
 // What a cell does to others that touch it, in one byte: 1 to TOUCH_GRIP is how firmly it holds, the values above up
 // to TOUCH_BITE how hard it bites, TOUCH_SHARP is a spike
@@ -67,17 +71,28 @@ typedef struct {
 
 extern const CellDef CELL_DEFS[CELL_TYPE_COUNT];
 
-// Everything a step needs for each creature. DNA and body plans are stored separately.
+// Everything a step needs for each creature but its cells. DNA and traits are stored separately.
+// Speed: a body is exactly two lines of memory (see BODY_LINE), and which half a number is in matters. The first is
+// all that placing its cells and creatures that touch it read, and it changes only when the body moves. Acting writes
+// only to the second. So a step brings far less memory to the processor, and threads that work on neighbours do not
+// take each other's lines away. Put new numbers where they are used, and keep both halves full lines.
+#define BODY_LINE 64
 typedef struct {
     float x, y, angle;
     float co, si;  // cos/sin of angle, kept in sync by the integrator
     float vx, vy, spin;
-    float fx, fy, torque;  // accumulated during a step
-
-    float inv_mass, inv_inertia;
     float com_x, com_y;  // centre of mass in lattice coordinates
-    float radius;
+    float grip, bite;    // how firmly grab cells hold and how hard mouths bite that nothing is connected to, 0 to 1
+    uint32_t id;
+    uint32_t parting_from;  // id of the parent, until the two have separated for the first time, then 0
+    int generation;
+    uint8_t cell_count;
+    uint8_t missing;     // cells lost and not grown back
+    bool wired;          // has connections, so its signals matter
+    bool touch_wired;    // something is connected to one of its grab cells or mouths, see touch_of
 
+    float fx, fy, torque;  // accumulated during a step
+    float inv_mass, inv_inertia;
     Energy energy, max_energy;
     Energy divide_at;  // divides when it has this much; depends on what the next child costs
     uint32_t conceived;  // number of children decided on so far, born or given up
@@ -87,19 +102,18 @@ typedef struct {
     float age;
     float pace;        // how fast it gains energy, wears out, ages and heals; 1 = normal
     float dna_damage;  // grows with age and makes cells wear out faster, see Params.ageing
-
-    int cell_count;
-    int missing;     // cells lost and not grown back
-    int first_cell;  // index into Sim.item_x / item_y
-    int generation;
-    uint32_t id;
-    uint32_t parting_from;  // id of the parent, until the two have separated for the first time, then 0
-    bool on_parent;         // whether they touched in this step
+    bool on_parent;    // whether it touched its parent in this step
     bool reaches_food;
-    bool injured;  // a cell broke in this step
-    bool wired;  // has connections, so its signals matter
-    bool acts_on_touch;  // has grab cells or mouths; how firmly they hold or bite is worked out whenever its cells are placed
+    bool injured;      // a cell broke in this step
 } Body;
+_Static_assert(sizeof(Body) == 2 * BODY_LINE && offsetof(Body, fx) == BODY_LINE, "a body is two lines of memory");
+
+// How far the cells of a body reach from its middle at most: they are connected, and none is farther than MAX_OFFSET
+// from the first. Costs nothing, so it serves to leave out what is out of sight. sim_radius gives the real distance.
+static inline float body_reach(const Body *b) {
+    float across = b->cell_count - 1.0f, most = 2.83f * MAX_OFFSET;
+    return (across < most ? across : most) + 0.71f;
+}
 
 // What each type of cell cost when the creature was built. It is released again when a cell is lost,
 // so changing the costs later creates no energy.
@@ -114,7 +128,7 @@ typedef struct {
     Prices prices;
 } Creature;
 
-// The output of each cell, from -1 to 1. Stays 0 in creatures without wires.
+// The output of each cell, from -1 to 1. Stays 0 in creatures without wires, and for cells that are not there.
 typedef struct {
     float of[MAX_BODY_CELLS];
     float nearness[MAX_BODY_CELLS], angle[MAX_BODY_CELLS];  // more outputs of eyes, eyespots and thrusters
@@ -129,15 +143,31 @@ typedef struct {
     float range, middle, half_width;
 } View;
 
-// Food being digested in each mouth
-typedef struct { Energy of[MAX_BODY_CELLS]; } Contents;
+// One cell of a living body: what the DNA made it, and what has happened to it since.
+// Speed: everything about a cell lies together, and five cells fill one line of memory (see BODY_LINE). Most
+// creatures are no larger, so a step reads one line for all their cells.
+typedef struct {
+    int8_t x, y;      // these four as in BodyCell
+    uint8_t type;
+    uint8_t setting;
+    float damage;     // it breaks when this reaches its toughness
+    Energy content;   // food being digested, in mouths
+} Cell;
 
-typedef struct { float of[MAX_BODY_CELLS]; } Damage;  // a cell breaks when it reaches its toughness
+// The living body, which can lose cells. Body.cell_count says how many it has. Places that are not in use must be 0,
+// here, in Signals and in the wires of a Wiring: copy_reordered moves only the part in use.
+typedef struct { Cell of[MAX_BODY_CELLS]; } Cells;
+_Static_assert(sizeof(Cells) % BODY_LINE == 0, "the cells of a creature begin where a line of memory begins");
 
-// Everything stored per creature, each kind in its own array: X(type, name)
-#define CREATURE_ARRAYS(X) X(Body, bodies) X(BodyPlan, plans) X(Dna, dna) X(Wiring, wirings) \
-    X(Signals, signals) X(Contents, contents) X(Damage, damage) X(Prices, prices) \
+typedef struct { float of[TRAIT_COUNT]; } Traits;
+
+// Everything stored per creature, each kind in its own array: X(type, name).
+// Speed: the three large ones are mostly empty, and what is not in use in them is 0. When creatures are sorted
+// in memory, only the part in use is moved (see copy_reordered), so they are listed apart. Anything new is moved
+// whole and goes into the first list.
+#define CREATURE_ARRAYS_WHOLE(X) X(Body, bodies) X(Traits, traits) X(Dna, dna) X(Prices, prices) \
     X(int, lineage_of)  // index into lineages->slots
+#define CREATURE_ARRAYS(X) CREATURE_ARRAYS_WHOLE(X) X(Cells, cells) X(Wiring, wirings) X(Signals, signals)
 
 // One creature with everything stored about it
 typedef struct {
@@ -217,6 +247,23 @@ typedef struct {
     float sight_cost;     // energy per second of an eye that covers the largest area
 } Params;
 
+// The parts of a step, in the order in which they run: X(name, description). See Sim.part_seconds.
+#define STEP_PARTS(X) \
+    X(PART_FOOD_DECAY, "food decays (every 15 steps)") X(PART_FLOW, "currents and heat (every 15 steps)") \
+    X(PART_WATER, "water moves (every 5 steps)") X(PART_REORDER, "creatures are sorted in memory (every 30 steps)") \
+    X(PART_PLACE, "cells are placed") X(PART_PLACE_FOOD, "food is placed") \
+    X(PART_STRIPES, "items are handed to stripes") X(PART_SORT, "stripes are sorted by tile") \
+    X(PART_ACT, "creatures act") X(PART_PUSH_FOOD, "food is pushed") X(PART_MOVE_FOOD, "food moves") \
+    X(PART_FINISH, "creatures eat, wear and move") X(PART_APPLY_WATER, "changes reach the water") \
+    X(PART_EVENTS, "births, lost cells and deaths") X(PART_ARISE, "new life and lineages")
+typedef enum {
+#define X(name, description) name,
+    STEP_PARTS(X)
+#undef X
+    STEP_PART_COUNT
+} StepPart;
+extern const char *const STEP_PART_NAMES[STEP_PART_COUNT];
+
 typedef struct {
     Params params;        // may be changed between steps
     Params measured;      // those the bodies were last measured with
@@ -230,32 +277,41 @@ typedef struct {
     uint64_t seed, rng;
     double time;
     uint64_t step;
+    bool timed;                             // set it to have the steps measured
+    double part_seconds[STEP_PART_COUNT];   // how long each part of the steps took so far
+    double lap;
     uint32_t next_id;
     long births, deaths, cells_lost;
     long arisen;                 // out of the water, not born
     long starved, aged, killed;  // the deaths by cause
 
     int creature_count;
-    // plans holds the living body, which can lose cells. The DNA still describes all of it.
+    // cells holds the living body, which can lose cells. The DNA still describes all of it.
 #define X(type, name) type *name, *spare_##name;  // spare: target when creatures are reordered
     CREATURE_ARRAYS(X)
 #undef X
     int order[MAX_CREATURES];
+    uint16_t reorder_keys[MAX_CREATURES];
     uint8_t event[MAX_CREATURES];  // what happened to a creature in this step
     int bitten_by[MAX_CREATURES];   // who bit off what it lost in this step, or -1
+    Creature *children;             // those about to be born in this step, see carry_out_division
+    int to_plan[MAX_CREATURES], to_plan_count;  // those whose division has to be planned again, see plan_later
 
-    // Everything that takes up space: first all cells in creature order, then all food.
-    // The owner is the creature, or ~index for food.
-    int cell_count, item_count;
+    // Everything that takes up space: first all cells in creature order, then all food. Between the chunks of
+    // creatures there are places that are not in use, see CHUNK_ITEMS. The owner is the creature, or ~index for food.
+    int item_count;   // how many there are
+    int food_items;   // where the food begins
+    int first_cell[MAX_CREATURES];  // where the cells of each creature begin
     float item_x[MAX_ITEMS], item_y[MAX_ITEMS];
     int item_tile[MAX_ITEMS];
     int item_owner[MAX_ITEMS];
     uint8_t item_touch[MAX_ITEMS];  // what it does to others, see TOUCH_GRIP
     uint8_t item_stripe[MAX_ITEMS];  // which stripe of tile rows it is in
     int items_by_stripe[MAX_ITEMS];
+    int chunk_items[MAX_CHUNKS];     // how many items each chunk of creatures or food has
+    int chunk_stripes[MAX_CHUNKS][2];  // the first and the last stripe that any of them is in
     int stripe_fill[MAX_CHUNKS][MAX_STRIPES];
     int stripe_start[MAX_STRIPES + 1];
-    int chunk_first_item[MAX_CHUNKS + 1];
 
     // The same items sorted by tile: tile t owns [tile_start[t], tile_start[t + 1])
     int tile_start[MAX_TILES + 1];
@@ -324,6 +380,10 @@ void sim_drop_food(Sim *s, float x, float y, Energy energy);
 void sim_step(Sim *s);
 SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
+float sim_radius(const Sim *s, int creature);  // how far its cells reach from its middle
+// A living body in the form in which the DNA describes one: a copy, for everything that is not in a hurry
+BodyPlan living_plan(const Body *b, const Cells *cells, const Traits *traits);
+BodyPlan sim_plan(const Sim *s, int creature);
 float sim_leaf_income(const Sim *s, float x, float y);  // energy per second for a leaf at this place
 float sim_input(const Sim *s, int creature, int cell, Input input);  // what arrives at a cell right now, -1 to 1
 View sim_view(const Sim *s, int creature, int eye);
@@ -372,9 +432,10 @@ static inline void water_velocity(const Sim *s, float x, float y, float *vx, flo
     *vy = (through_top + (through_bottom - through_top) * fy) / WATER_TILE;
 }
 
+// Where the cell at (cell_x, cell_y) on the lattice of the body is in the world.
 // Not wrapped: may lie slightly outside when the body is at the edge
-static inline void body_cell_position(const Body *b, const BodyCell *cell, float *x, float *y) {
-    float lx = cell->x - b->com_x, ly = cell->y - b->com_y;
+static inline void body_cell_position(const Body *b, int cell_x, int cell_y, float *x, float *y) {
+    float lx = cell_x - b->com_x, ly = cell_y - b->com_y;
     *x = b->x + lx * b->co - ly * b->si;
     *y = b->y + lx * b->si + ly * b->co;
 }

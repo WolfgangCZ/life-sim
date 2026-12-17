@@ -102,6 +102,21 @@ static uint64_t creature_rng(const Sim *s, const Body *b) {
     return mix(s->seed ^ mix(((uint64_t)b->id << 32) + s->step));
 }
 
+// --- Measuring ------------------------------------------------------------
+const char *const STEP_PART_NAMES[STEP_PART_COUNT] = {
+#define X(name, description) description,
+    STEP_PARTS(X)
+#undef X
+};
+
+// The time since the last call belongs to this part of the step
+static void lap(Sim *s, StepPart part) {
+    if (!s->timed) return;
+    double now = wall_seconds();
+    s->part_seconds[part] += now - s->lap;
+    s->lap = now;
+}
+
 // Speed: comments that start like this one mark code that is shaped the way it is to be fast. It was
 // measured; measure again (life_headless) before making it simpler.
 
@@ -261,18 +276,22 @@ static Energy storage(const Params *p, const BodyPlan *g) {
 
 // Works out everything that follows from the cells. Needed again when the body loses some
 // or the numbers change.
-static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires) {
-    b->cell_count = g->count;
+static void body_measure(const Params *p, Body *b, const BodyPlan *g, const Wiring *wiring) {
+    int wires = wiring->count;
+    b->cell_count = (uint8_t)g->count;
     b->max_energy = storage(p, g);
     b->push = g->traits[TRAIT_PUSH];
+    b->grip = g->traits[TRAIT_GRIP];
+    b->bite = g->traits[TRAIT_BITE];
     b->wired = wires > 0;
-    b->acts_on_touch = false;
-    for (int i = 0; i < g->count; i++) b->acts_on_touch |= g->cells[i].type == CELL_GRAB || g->cells[i].type == CELL_MOUTH;
+    b->touch_wired = false;
+    for (int i = 0; i < g->count; i++)
+        b->touch_wired |= (g->cells[i].type == CELL_GRAB || g->cells[i].type == CELL_MOUTH) && (wiring->connected >> i & 1);
     b->pace = powf(p->pace_range, 2 * g->traits[TRAIT_PACE] - 1);
     b->upkeep = p->wire_upkeep * wires;
 
     float mass = 0, inertia = 0;
-    b->com_x = b->com_y = b->radius = 0;
+    b->com_x = b->com_y = 0;
     for (int i = 0; i < g->count; i++) {
         const CellStats *cell = &p->cells[g->cells[i].type];
         b->com_x += g->cells[i].x * cell->mass;
@@ -288,19 +307,17 @@ static void body_measure(const Params *p, Body *b, const BodyPlan *g, int wires)
     b->com_y /= mass;
     for (int i = 0; i < g->count; i++) {
         float dx = g->cells[i].x - b->com_x, dy = g->cells[i].y - b->com_y;
-        float r2 = dx * dx + dy * dy;
-        inertia += p->cells[g->cells[i].type].mass * (r2 + 1.0f / 6.0f);
-        b->radius = fmaxf(b->radius, sqrtf(r2) + 0.71f);
+        inertia += p->cells[g->cells[i].type].mass * (dx * dx + dy * dy + 1.0f / 6.0f);
     }
     b->inv_mass = 1.0f / mass;
     b->inv_inertia = 1.0f / inertia;
 }
 
-static Body body_make(const Params *p, uint64_t *rng, const BodyPlan *g, int wires, float x, float y, Energy energy, int generation) {
+static Body body_make(const Params *p, uint64_t *rng, const BodyPlan *g, const Wiring *wiring, float x, float y, Energy energy, int generation) {
     Body b = {.x = x, .y = y, .angle = rnd(rng) * TAU, .energy = energy, .generation = generation};
     b.co = cosf(b.angle);
     b.si = sinf(b.angle);
-    body_measure(p, &b, g, wires);
+    body_measure(p, &b, g, wiring);
     return b;
 }
 
@@ -332,7 +349,7 @@ static void plan_division(Sim *s, int i) {
         Creature child;
         Energy cost = conceive(s, i, &child);
         if (cost < 0 || cost >= b->max_energy) continue;
-        b->divide_at = cost + (Energy)(s->plans[i].traits[TRAIT_DIVIDE_AT] * (float)(b->max_energy - cost));
+        b->divide_at = cost + (Energy)(s->traits[i].of[TRAIT_DIVIDE_AT] * (float)(b->max_energy - cost));
         return;
     }
     b->divide_at = INT32_MAX;  // no chance until the numbers or the body change
@@ -342,21 +359,48 @@ static void plan_divisions(void *context, int begin, int end) {
     for (int i = begin; i < end; i++) plan_division(context, i);
 }
 
+// Speed: planning reads the DNA of the next child, which takes long, and births and lost cells are dealt with on
+// one thread. So what happens there to a creature is only noted, and all of them are planned together on all
+// threads, see sim_step. Nothing in between looks at when a creature divides.
+static void plan_later(Sim *s, int i) { s->to_plan[s->to_plan_count++] = i; }
+
+static void plan_noted(void *context, int begin, int end) {
+    Sim *s = context;
+    for (int n = begin; n < end; n++) plan_division(s, s->to_plan[n]);
+}
+
+// A cell as the DNA describes it, whole and with nothing in it
+static Cell new_cell(BodyCell from) {
+    return (Cell){.x = from.x, .y = from.y, .type = from.type, .setting = from.setting};
+}
+
+BodyPlan living_plan(const Body *b, const Cells *cells, const Traits *traits) {
+    BodyPlan plan = {.count = b->cell_count};
+    for (int k = 0; k < plan.count; k++) plan.cells[k] = (BodyCell){cells->of[k].x, cells->of[k].y, cells->of[k].type, cells->of[k].setting};
+    memcpy(plan.traits, traits->of, sizeof plan.traits);
+    return plan;
+}
+
+BodyPlan sim_plan(const Sim *s, int creature) {
+    return living_plan(&s->bodies[creature], &s->cells[creature], &s->traits[creature]);
+}
+
 // A child belongs to the lineage of its parent or a new branch of it. Without a parent (-1) a new lineage begins.
-static void creature_add(Sim *s, const Creature *c, int parent) {
+// Returns where it is. Its division still has to be planned.
+static int creature_add(Sim *s, const Creature *c, int parent) {
     int i = s->creature_count++;
     s->bodies[i] = c->body;
     s->bodies[i].id = ++s->next_id;
-    s->plans[i] = c->plan;
+    s->cells[i] = (Cells){0};
+    for (int k = 0; k < c->plan.count; k++) s->cells[i].of[k] = new_cell(c->plan.cells[k]);
+    memcpy(s->traits[i].of, c->plan.traits, sizeof c->plan.traits);
     s->wirings[i] = c->wiring;
     s->dna[i] = c->dna;
     s->prices[i] = c->prices;
     s->signals[i] = (Signals){0};
-    s->contents[i] = (Contents){0};
-    s->damage[i] = (Damage){0};
     if (parent < 0) s->lineage_of[i] = lineage_begin(s->lineages, &c->plan, &c->dna, s->time);
     else s->lineage_of[i] = lineage_birth(s->lineages, s->lineage_of[parent], &c->plan, &c->dna, c->body.generation, s->params.branch_at, s->time);
-    plan_division(s, i);
+    return i;
 }
 
 static void creature_remove(Sim *s, int i) {
@@ -379,14 +423,14 @@ static void food_drop(Sim *s, float x, float y, Energy energy) {
 }
 
 // The share of what it eats that a mouth can use, of food it finds or of prey
-static float diet_share(const BodyCell *mouth, bool prey) {
-    return prey ? prey_share(mouth->setting) : 1 - prey_share(mouth->setting);
+static float diet_share(int diet, bool prey) {
+    return prey ? prey_share(diet) : 1 - prey_share(diet);
 }
 
 // Whether the cell is a mouth that can use this and has space for it
 static bool can_eat(const Sim *s, int i, int k, bool prey) {
-    const BodyCell *cell = &s->plans[i].cells[k];
-    return cell->type == CELL_MOUTH && diet_share(cell, prey) > 0 && s->contents[i].of[k] < ENERGY(s->params.mouth_size);
+    const Cell *cell = &s->cells[i].of[k];
+    return cell->type == CELL_MOUTH && diet_share(cell->setting, prey) > 0 && cell->content < ENERGY(s->params.mouth_size);
 }
 
 // Takes from what is offered as much as fits into the mouth. Returns what it cannot use; that dissolves in the water.
@@ -401,10 +445,11 @@ static Energy take_in(const Sim *s, Energy *content, float share, Energy *offere
 // What was bitten off goes to the mouths of the biter. Returns what does not fit.
 static Energy swallow(Sim *s, int biter, Energy energy) {
     if (biter < 0) return energy;
-    for (int k = 0; k < s->plans[biter].count; k++) {
+    const Body *b = &s->bodies[biter];
+    for (int k = 0; k < b->cell_count; k++) {
         if (!can_eat(s, biter, k, true)) continue;
-        const Body *b = &s->bodies[biter];
-        s->water[water_at(s, b->x, b->y)] += take_in(s, &s->contents[biter].of[k], diet_share(&s->plans[biter].cells[k], true), &energy);
+        Cell *mouth = &s->cells[biter].of[k];
+        s->water[water_at(s, b->x, b->y)] += take_in(s, &mouth->content, diet_share(mouth->setting, true), &energy);
     }
     return energy;
 }
@@ -415,12 +460,12 @@ static void creature_decompose(Sim *s, int i, int biter) {
     const Body *b = &s->bodies[i];
     Energy rest = b->energy;
     for (int k = 0; k < b->cell_count; k++) {
-        const BodyCell *g = &s->plans[i].cells[k];
+        const Cell *g = &s->cells[i].of[k];
         Energy share = rest / (b->cell_count - k);
         rest -= share;
         float x, y;
-        body_cell_position(b, g, &x, &y);
-        food_drop(s, x, y, swallow(s, biter, s->prices[i].of[g->type] + share + s->contents[i].of[k]));
+        body_cell_position(b, g->x, g->y, &x, &y);
+        food_drop(s, x, y, swallow(s, biter, s->prices[i].of[g->type] + share + g->content));
     }
 }
 
@@ -429,7 +474,8 @@ static void creature_decompose(Sim *s, int i, int biter) {
 static void remeasure(Sim *s, int i) {
     Body *b = &s->bodies[i];
     float old_x = b->com_x, old_y = b->com_y;
-    body_measure(&s->params, b, &s->plans[i], s->wirings[i].count);
+    BodyPlan plan = sim_plan(s, i);
+    body_measure(&s->params, b, &plan, &s->wirings[i]);
     float lx = b->com_x - old_x, ly = b->com_y - old_y;
     float rx = lx * b->co - ly * b->si, ry = lx * b->si + ly * b->co;
     b->x = wrap_position(b->x + rx, s->width);
@@ -493,44 +539,42 @@ static Wiring keep_wires(const Wiring *from, uint32_t keep, const int *moved_to)
 // Returns false, and changes nothing, if nothing would be left.
 static bool lose_cells(Sim *s, int i, int biter) {
     Body *b = &s->bodies[i];
-    BodyPlan *plan = &s->plans[i];
+    Cell *cells = s->cells[i].of;
+    BodyPlan plan = sim_plan(s, i);
+    int count = b->cell_count;
     uint32_t keep = 0;
-    for (int k = 0; k < plan->count; k++)
-        if (s->damage[i].of[k] < s->params.cells[plan->cells[k].type].toughness) keep |= 1u << k;
-    keep = largest_piece(plan, keep);
+    for (int k = 0; k < count; k++)
+        if (cells[k].damage < s->params.cells[cells[k].type].toughness) keep |= 1u << k;
+    keep = largest_piece(&plan, keep);
     if (keep == 0) return false;
 
     Energy reserve = b->energy;
     int moved_to[MAX_BODY_CELLS], kept = 0;
-    for (int k = 0; k < plan->count; k++) {
-        BodyCell cell = plan->cells[k];
+    for (int k = 0; k < count; k++) {
+        Cell cell = cells[k];
         if (keep >> k & 1) {
-            plan->cells[kept] = cell;
+            cells[kept] = cell;
             move_signal(&s->signals[i], kept, &s->signals[i], k);
-            s->contents[i].of[kept] = s->contents[i].of[k];
-            s->damage[i].of[kept] = s->damage[i].of[k];
             moved_to[k] = kept++;
             continue;
         }
         Energy share = b->max_energy ? (Energy)((int64_t)reserve * ENERGY(s->params.cells[cell.type].storage) / b->max_energy) : 0;
         b->energy -= share;
         float x, y;
-        body_cell_position(b, &cell, &x, &y);
-        bool broken = s->damage[i].of[k] >= s->params.cells[cell.type].toughness;
-        food_drop(s, x, y, swallow(s, broken ? biter : -1, s->prices[i].of[cell.type] + share + s->contents[i].of[k]));
+        body_cell_position(b, cell.x, cell.y, &x, &y);
+        bool broken = cell.damage >= s->params.cells[cell.type].toughness;
+        food_drop(s, x, y, swallow(s, broken ? biter : -1, s->prices[i].of[cell.type] + share + cell.content));
         s->cells_lost++;
     }
-    for (int k = kept; k < plan->count; k++) {  // unused places stay empty
-        plan->cells[k] = (BodyCell){0};
+    for (int k = kept; k < count; k++) {  // unused places stay empty
+        cells[k] = (Cell){0};
         move_signal(&s->signals[i], k, &(Signals){0}, 0);
-        s->damage[i].of[k] = 0;
-        s->contents[i].of[k] = 0;
     }
-    b->missing += plan->count - kept;
-    plan->count = kept;
+    b->missing = (uint8_t)(b->missing + count - kept);
+    b->cell_count = (uint8_t)kept;
     s->wirings[i] = keep_wires(&s->wirings[i], keep, moved_to);
     remeasure(s, i);
-    plan_division(s, i);
+    plan_later(s, i);
     return true;
 }
 
@@ -553,70 +597,76 @@ static bool spot_is_free(const Sim *s, float x, float y, int creature) {
 static bool space_is_free(const Sim *s, const Body *b, const BodyPlan *g) {
     for (int i = 0; i < g->count; i++) {
         float x, y;
-        body_cell_position(b, &g->cells[i], &x, &y);
+        body_cell_position(b, g->cells[i].x, g->cells[i].y, &x, &y);
         if (!spot_is_free(s, x, y, EATEN)) return false;
     }
     return true;
+}
+
+// The lost cell that can grow back now: the first that the DNA wants, that is attached to the living body, that
+// the creature spends enough for and that has space. Returns its place in the whole body, which it reads from the
+// DNA, or -1. now_at says where each cell of the whole body is in the living one, or -1.
+static int cell_to_regrow(const Sim *s, int i, BodyPlan *whole, Wiring *wiring, int now_at[MAX_BODY_CELLS], Energy *cost) {
+    const Body *b = &s->bodies[i];
+    const Cell *cells = s->cells[i].of;
+    int count = b->cell_count;
+    dna_read(&s->dna[i], whole, wiring);
+    for (int k = 0; k < whole->count; k++) {
+        now_at[k] = -1;
+        for (int j = 0; j < count; j++)
+            if (cells[j].x == whole->cells[k].x && cells[j].y == whole->cells[k].y) now_at[k] = j;
+    }
+    for (int k = 0; k < whole->count; k++) {
+        const BodyCell *cell = &whole->cells[k];
+        if (now_at[k] >= 0) continue;
+        bool attached = false;
+        for (int j = 0; j < count; j++) attached |= abs(cells[j].x - cell->x) + abs(cells[j].y - cell->y) == 1;
+        *cost = s->prices[i].of[cell->type] + ENERGY(s->params.divide_cost);  // it will give back the same price when it is lost again
+        float x, y;
+        body_cell_position(b, cell->x, cell->y, &x, &y);
+        if (attached && (float)*cost < s->traits[i].of[TRAIT_REGROW] * (float)b->energy && spot_is_free(s, x, y, i)) return k;
+    }
+    return -1;
 }
 
 // Grows back one lost cell where the DNA wants it, if the creature spends enough and there is space.
 // Its connections return with it.
 static void regrow(Sim *s, int i) {
     Body *b = &s->bodies[i];
-    BodyPlan *plan = &s->plans[i], whole;
+    BodyPlan whole;
     Wiring wiring;
-    dna_read(&s->dna[i], &whole, &wiring);
-
-    int now_at[MAX_BODY_CELLS];  // where each cell of the whole body is in the living one, or -1
-    for (int k = 0; k < whole.count; k++) {
-        now_at[k] = -1;
-        for (int j = 0; j < plan->count; j++)
-            if (plan->cells[j].x == whole.cells[k].x && plan->cells[j].y == whole.cells[k].y) now_at[k] = j;
-    }
-    int grown = -1;
+    int now_at[MAX_BODY_CELLS];
     Energy used = ENERGY(s->params.divide_cost), cost = 0;
-    for (int k = 0; k < whole.count && grown < 0; k++) {
-        const BodyCell *cell = &whole.cells[k];
-        if (now_at[k] >= 0) continue;
-        bool attached = false;
-        for (int j = 0; j < plan->count; j++) attached |= abs(plan->cells[j].x - cell->x) + abs(plan->cells[j].y - cell->y) == 1;
-        cost = s->prices[i].of[cell->type] + used;  // it will give back the same price when it is lost again
-        float x, y;
-        body_cell_position(b, cell, &x, &y);
-        if (attached && (float)cost < plan->traits[TRAIT_REGROW] * (float)b->energy && spot_is_free(s, x, y, i)) grown = k;
-    }
+    int grown = cell_to_regrow(s, i, &whole, &wiring, now_at, &cost);
     if (grown < 0) return;
     b->energy -= cost;
     s->water[water_at(s, b->x, b->y)] += used;
 
     // Put everything in the order of the DNA again
     Signals signals = {0};
-    Contents contents = {0};
-    Damage damage = {0};
+    Cells cells = {0};
     uint32_t keep = 0;
     int moved_to[MAX_BODY_CELLS] = {0}, count = 0;
     for (int k = 0; k < whole.count; k++) {
         int from = now_at[k];
         if (from < 0 && k != grown) continue;
+        cells.of[count] = new_cell(whole.cells[k]);
         if (from >= 0) {
             move_signal(&signals, count, &s->signals[i], from);
-            contents.of[count] = s->contents[i].of[from];
-            damage.of[count] = s->damage[i].of[from];
+            cells.of[count].damage = s->cells[i].of[from].damage;
+            cells.of[count].content = s->cells[i].of[from].content;
         }
         keep |= 1u << k;
-        moved_to[k] = count;
-        whole.cells[count++] = whole.cells[k];
+        moved_to[k] = count++;
     }
-    for (int k = count; k < whole.count; k++) whole.cells[k] = (BodyCell){0};
-    whole.count = count;
-    *plan = whole;
+    s->cells[i] = cells;
+    memcpy(s->traits[i].of, whole.traits, sizeof whole.traits);
     s->signals[i] = signals;
-    s->contents[i] = contents;
-    s->damage[i] = damage;
     s->wirings[i] = keep_wires(&wiring, keep, moved_to);
+    b->cell_count = (uint8_t)count;
     b->missing--;
     remeasure(s, i);
-    plan_division(s, i);
+    plan_later(s, i);
 }
 
 // Builds the next child on top of its parent, half a cell to the side its DNA says and turned the same way. The two
@@ -629,10 +679,10 @@ static bool divide(const Sim *s, int i, Creature *child) {
     if (cost < 0 || p->energy <= cost) return false;
 
     uint64_t rng = creature_rng(s, p) + 1;
-    child->body = body_make(&s->params, &rng, &child->plan, child->wiring.count, p->x, p->y, 0, p->generation + 1);
+    child->body = body_make(&s->params, &rng, &child->plan, &child->wiring, p->x, p->y, 0, p->generation + 1);
     Body *b = &child->body;
     b->energy = mini((p->energy - cost) / 2, b->max_energy);
-    float a = p->angle + s->plans[i].traits[TRAIT_CHILD_SIDE] * TAU;
+    float a = p->angle + s->traits[i].of[TRAIT_CHILD_SIDE] * TAU;
     b->angle = p->angle;
     b->co = p->co;
     b->si = p->si;
@@ -645,28 +695,42 @@ static bool divide(const Sim *s, int i, Creature *child) {
     // What sticks out of the surface or the floor moves the child inside
     float out_above = 0, out_below = 0, x, y;
     for (int k = 0; k < child->plan.count; k++) {
-        body_cell_position(b, &child->plan.cells[k], &x, &y);
+        body_cell_position(b, child->plan.cells[k].x, child->plan.cells[k].y, &x, &y);
         out_above = fmaxf(out_above, 0.5f - y);
         out_below = fmaxf(out_below, y - (s->height - 0.5f));
     }
     b->y += out_above - out_below;
     for (int k = 0; k < child->plan.count; k++) {
-        body_cell_position(b, &child->plan.cells[k], &x, &y);
+        body_cell_position(b, child->plan.cells[k].x, child->plan.cells[k].y, &x, &y);
         if (in_stone(s, wrap_position(x, s->width), y, 0.5f)) return false;
     }
     return true;
 }
 
-static void carry_out_division(Sim *s, int i) {
-    Creature child;
-    if (s->creature_count >= MAX_CREATURES || !divide(s, i, &child)) return;
+// Speed: a child is worked out where its parent finishes the step, on all threads, and kept here until it is born:
+// a few for each chunk of creatures. Only if more are born in one chunk are they worked out again.
+#define FINISH_CHUNK (CHUNK / 4)
+#define KEPT_CHILDREN 4
+static Creature *kept_child(const Sim *s, int parent, int nth) {
+    return nth < KEPT_CHILDREN ? &s->children[parent / FINISH_CHUNK * KEPT_CHILDREN + nth] : NULL;
+}
+
+// nth: how many were born in its chunk before it in this step
+static void carry_out_division(Sim *s, int i, int nth) {
+    Creature again;
+    const Creature *child = kept_child(s, i, nth);
+    if (s->creature_count >= MAX_CREATURES) return;
+    if (!child) {
+        if (!divide(s, i, &again)) return;
+        child = &again;
+    }
     Body *p = &s->bodies[i];
-    Energy used = ENERGY(s->params.divide_cost) * child.plan.count;
-    p->energy -= build_cost(&child.prices, &child.plan) + used + child.body.energy;
+    Energy used = ENERGY(s->params.divide_cost) * child->plan.count;
+    p->energy -= build_cost(&child->prices, &child->plan) + used + child->body.energy;
     s->water[water_at(s, p->x, p->y)] += used;
     p->conceived++;
-    plan_division(s, i);
-    creature_add(s, &child, i);
+    plan_later(s, i);
+    plan_later(s, creature_add(s, child, i));
     s->births++;
 }
 
@@ -681,104 +745,127 @@ static inline float health_of(float damage, float per_toughness) {
     return above_zero(1 - broken * broken);
 }
 
-// How strongly a cell acts that has a fixed strength unless something is connected to it, 0 to 1
-static float strength_of(const Sim *s, int i, int k, float strength) {
-    // Speed: most creatures have no wires. Asking the body first saves reading their (empty) wiring from memory.
-    if (s->bodies[i].wired && s->wirings[i].connected >> k & 1) {
+// What a cell does to everything that touches it, see TOUCH_GRIP: most nothing, a spike always the same,
+// and for a grab or a mouth it has to be worked out (touch_of)
+static const uint8_t TOUCH_ALWAYS[CELL_TYPE_COUNT] = {[CELL_SPIKE] = TOUCH_SHARP};
+
+// What does not depend on the creature when a touch is worked out.
+// Speed: read once for many creatures, see act_chunk.
+typedef struct {
+    float per_toughness[CELL_TYPE_COUNT];
+    Energy mouth_full;
+} TouchRules;
+
+static TouchRules touch_rules(const Params *p) {
+    TouchRules rules = {.mouth_full = ENERGY(p->mouth_size)};
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) rules.per_toughness[t] = 1 / p->cells[t].toughness;
+    return rules;
+}
+
+// For a grab or a mouth: how firmly it holds or how hard it bites. Both have a fixed strength, a trait, unless
+// something is connected to them, and a damaged cell is weaker. A mouth bites only if it can use prey and has space.
+ALWAYS_INLINE uint8_t touch_of(const Sim *s, int i, int k, const TouchRules *rules) {
+    const Body *b = &s->bodies[i];
+    const Cell *cell = &s->cells[i].of[k];
+    bool mouth = cell->type == CELL_MOUTH;
+    float share = mouth ? prey_share(cell->setting) : 1;
+    if (mouth && (share <= 0 || cell->content >= rules->mouth_full)) return 0;
+    float strength = mouth ? b->bite : b->grip;
+    // Speed: few creatures have a wire to a grab or a mouth. Asking the body first saves reading the wiring of all others.
+    if (b->touch_wired && s->wirings[i].connected >> k & 1) {
         const Wiring *wiring = &s->wirings[i];
         strength = 0;
         for (int w = 0; w < wiring->count; w++)
             if (wiring->wires[w].to == k) strength += wire_source(&s->signals[i], wiring->wires[w]) * (float)wiring->wires[w].weight / WEIGHT_ONE;
     }
-    return clampf(strength, 0, 1) * health_of(s->damage[i].of[k], 1 / s->params.cells[s->plans[i].cells[k].type].toughness);
-}
-
-// What the cell does to everything that touches it, see TOUCH_GRIP
-static uint8_t touch_of(const Sim *s, int i, int k) {
-    switch (s->plans[i].cells[k].type) {
-        case CELL_SPIKE: return TOUCH_SHARP;
-        case CELL_GRAB: return (uint8_t)(TOUCH_GRIP * strength_of(s, i, k, s->plans[i].traits[TRAIT_GRIP]));
-        case CELL_MOUTH: {
-            if (!can_eat(s, i, k, true)) return 0;
-            int bite = (int)ceilf((TOUCH_BITE - TOUCH_GRIP) * strength_of(s, i, k, s->plans[i].traits[TRAIT_BITE]) * diet_share(&s->plans[i].cells[k], true));
-            return bite > 0 ? (uint8_t)(TOUCH_GRIP + bite) : 0;
-        }
-        default: return 0;
-    }
+    strength = clampf(strength, 0, 1) * health_of(cell->damage, rules->per_toughness[cell->type]);
+    if (!mouth) return (uint8_t)(TOUCH_GRIP * strength);
+    // Rounded up, so that the weakest bite is still one. Speed: ceilf is a real function call with Visual Studio.
+    float exact = (TOUCH_BITE - TOUCH_GRIP) * strength * share;
+    int bite = (int)exact;
+    bite += (float)bite < exact;
+    return bite > 0 ? (uint8_t)(TOUCH_GRIP + bite) : 0;
 }
 
 static float bite_strength(int touch) {
     return touch > TOUCH_GRIP && touch <= TOUCH_BITE ? (float)(touch - TOUCH_GRIP) / (TOUCH_BITE - TOUCH_GRIP) : 0;
 }
 
-static void count_chunk_cells(void *context, int begin, int end) {
-    Sim *s = context;
-    int n = 0;
-    for (int i = begin; i < end; i++) n += s->bodies[i].cell_count;
-    s->chunk_first_item[begin / CHUNK + 1] = n;
+// Where the items of a chunk of creatures or food begin
+static int chunk_first_item(const Sim *s, int chunk) {
+    int creature_chunks = s->food_items / CHUNK_ITEMS;
+    return chunk < creature_chunks ? chunk * CHUNK_ITEMS : s->food_items + (chunk - creature_chunks) * CHUNK;
 }
 
 static void place_chunk_cells(void *context, int begin, int end) {
     Sim *s = context;
-    int n = s->chunk_first_item[begin / CHUNK];
-    int *count = s->stripe_fill[begin / CHUNK];
+    int chunk = begin / CHUNK, n = chunk * CHUNK_ITEMS, low = MAX_STRIPES, high = 0;
+    int *count = s->stripe_fill[chunk];
+    const TouchRules rules = touch_rules(&s->params);
     memset(count, 0, sizeof s->stripe_fill[0]);
     for (int i = begin; i < end; i++) {
-        Body *b = &s->bodies[i];
-        const BodyCell *cells = s->plans[i].cells;
+        const Body *b = &s->bodies[i];
+        const Cell *cells = s->cells[i].of;
         // Speed: see FETCH. Only bodies of this chunk are looked at, others are being written by other threads.
         int later = i + FETCH_AHEAD_PLACE;
-        FETCH(&s->plans[later]);
-        if (later < end && s->bodies[later].acts_on_touch) {  // what touch_of reads
-            FETCH(s->plans[later].traits);
-            FETCH(&s->damage[later]);
-            FETCH(&s->contents[later]);
-            if (s->bodies[later].wired) fetch_wiring(s, later);
-        }
-        b->first_cell = n;
+        FETCH(&s->cells[later]);
+        if (later < end && s->bodies[later].touch_wired) fetch_wiring(s, later);  // what touch_of reads
+        s->first_cell[i] = n;
         for (int k = 0; k < b->cell_count; k++, n++) {
             float x, y;
-            body_cell_position(b, &cells[k], &x, &y);
+            body_cell_position(b, cells[k].x, cells[k].y, &x, &y);
             x = wrap_position(x, s->width);
-            int ty = clampi((int)y / TILE, 0, s->grid_h - 1);
+            int ty = clampi((int)y / TILE, 0, s->grid_h - 1), stripe = ty / STRIPE_ROWS;
             s->item_x[n] = x;
             s->item_y[n] = y;
             s->item_tile[n] = ty * s->grid_w + mini((int)x / TILE, s->grid_w - 1);
             s->item_owner[n] = i;
-            s->item_touch[n] = touch_of(s, i, k);
-            s->item_stripe[n] = (uint8_t)(ty / STRIPE_ROWS);
-            count[ty / STRIPE_ROWS]++;
+            // Speed: measured against a switch for all types, and against marking the grabs and mouths first
+            // and working them out in a loop of their own. This was the fastest of the three.
+            int type = cells[k].type;
+            s->item_touch[n] = type == CELL_GRAB || type == CELL_MOUTH ? touch_of(s, i, k, &rules) : TOUCH_ALWAYS[type];
+            s->item_stripe[n] = (uint8_t)stripe;
+            count[stripe]++;
+            if (stripe < low) low = stripe;
+            if (stripe > high) high = stripe;
         }
     }
+    s->chunk_items[chunk] = n - chunk * CHUNK_ITEMS;
+    s->chunk_stripes[chunk][0] = low;
+    s->chunk_stripes[chunk][1] = high;
 }
 
 static void place_chunk_food(void *context, int begin, int end) {
     Sim *s = context;
-    int chunk = (s->creature_count + CHUNK - 1) / CHUNK + begin / CHUNK;
+    int chunk = s->food_items / CHUNK_ITEMS + begin / CHUNK, low = MAX_STRIPES, high = 0;
     int *count = s->stripe_fill[chunk];
     memset(count, 0, sizeof s->stripe_fill[0]);
     for (int i = begin; i < end; i++) {
         const Food *f = &s->food[i];
-        int n = s->cell_count + i, t = tile_at(s, f->x, f->y);
+        int n = s->food_items + i, t = tile_at(s, f->x, f->y), stripe = t / s->grid_w / STRIPE_ROWS;
         s->item_x[n] = f->x;
         s->item_y[n] = f->y;
         s->item_tile[n] = t;
         s->item_owner[n] = f->energy > 0 ? ~i : EATEN;
         s->item_touch[n] = 0;
-        s->item_stripe[n] = (uint8_t)(t / s->grid_w / STRIPE_ROWS);
-        count[s->item_stripe[n]]++;
+        s->item_stripe[n] = (uint8_t)stripe;
+        count[stripe]++;
+        if (stripe < low) low = stripe;
+        if (stripe > high) high = stripe;
     }
+    s->chunk_items[chunk] = end - begin;
+    s->chunk_stripes[chunk][0] = low;
+    s->chunk_stripes[chunk][1] = high;
 }
 
 static void hand_to_stripes(void *context, int begin, int end) {
     Sim *s = context;
-    int chunk = begin;
+    int chunk = begin, first = chunk_first_item(s, chunk);
     int *fill = s->stripe_fill[chunk];
     (void)end;
     // Speed: the stripe was noted when the item was placed. Working it out from the tile here would take
     // a division per item.
-    for (int n = s->chunk_first_item[chunk]; n < s->chunk_first_item[chunk + 1]; n++)
-        s->items_by_stripe[fill[s->item_stripe[n]]++] = n;
+    for (int n = first; n < first + s->chunk_items[chunk]; n++) s->items_by_stripe[fill[s->item_stripe[n]]++] = n;
 }
 
 static void sort_stripe(void *context, int begin, int end) {
@@ -813,31 +900,34 @@ static void index_items(Sim *s) {
     int creature_chunks = (s->creature_count + CHUNK - 1) / CHUNK;
     int chunks = creature_chunks + (s->food_count + CHUNK - 1) / CHUNK;
     int stripes = (s->grid_h + STRIPE_ROWS - 1) / STRIPE_ROWS;
-    int *first = s->chunk_first_item;
 
-    jobs_run(s->jobs, s->creature_count, CHUNK, count_chunk_cells, s);
-    first[0] = 0;
-    for (int c = 0; c < creature_chunks; c++) first[c + 1] += first[c];
-    s->cell_count = first[creature_chunks];
-    s->item_count = s->cell_count + s->food_count;
-    for (int c = creature_chunks; c < chunks; c++) first[c + 1] = mini(first[c] + CHUNK, s->item_count);
-
+    s->food_items = creature_chunks * CHUNK_ITEMS;
     jobs_run(s->jobs, s->creature_count, CHUNK, place_chunk_cells, s);
+    lap(s, PART_PLACE);
     jobs_run(s->jobs, s->food_count, CHUNK, place_chunk_food, s);
-    int at = 0;
+    lap(s, PART_PLACE_FOOD);
+
+    // Where the items of each chunk go in each stripe: one stripe after the other, and in each the chunks in turn.
+    // Speed: a chunk lies in a few stripes only, so the others are not even looked at.
+    int next[MAX_STRIPES + 1] = {0};
+    for (int c = 0; c < chunks; c++)
+        for (int r = s->chunk_stripes[c][0]; r <= s->chunk_stripes[c][1]; r++) next[r + 1] += s->stripe_fill[c][r];
     for (int r = 0; r < stripes; r++) {
-        s->stripe_start[r] = at;
-        for (int c = 0; c < chunks; c++) {
-            int count = s->stripe_fill[c][r];
-            s->stripe_fill[c][r] = at;
-            at += count;
-        }
+        s->stripe_start[r] = next[r];
+        next[r + 1] += next[r];
     }
-    s->stripe_start[stripes] = at;
-    s->tile_start[s->grid_w * s->grid_h] = at;
+    s->item_count = s->stripe_start[stripes] = s->tile_start[s->grid_w * s->grid_h] = next[stripes];
+    for (int c = 0; c < chunks; c++)
+        for (int r = s->chunk_stripes[c][0]; r <= s->chunk_stripes[c][1]; r++) {
+            int count = s->stripe_fill[c][r];
+            s->stripe_fill[c][r] = next[r];
+            next[r] += count;
+        }
 
     jobs_run(s->jobs, chunks, 1, hand_to_stripes, s);
+    lap(s, PART_STRIPES);
     jobs_run(s->jobs, stripes, 1, sort_stripe, s);
+    lap(s, PART_SORT);
 }
 
 // Position on a Z-shaped curve: blocks close in the world are mostly close on it
@@ -847,23 +937,52 @@ static int reorder_key(const Body *b) {
     return key;
 }
 
+// Copies the part in use of something whose rest is 0 to a place where a part of the given size was in use before
+ALWAYS_INLINE void move_used(void *to, const void *from, size_t used, size_t before) {
+    memcpy(to, from, used);
+    if (before > used) memset((char *)to + used, 0, before - used);
+}
+
+// Speed: this only moves memory, 1.4 KB per creature, and no more can be moved per second than the memory delivers.
+// Half of it is places for cells and wires that most creatures do not have. Those are 0 here and, beyond what the
+// creature that was there before used, also where they go. So only what is in use is moved, and what the one
+// before used on top of that is cleared. The result is the same as if everything had been copied.
 static void copy_reordered(void *context, int begin, int end) {
     Sim *s = context;
     for (int i = begin; i < end; i++) {
         int from = s->order[i];
+        const Signals *signals = &s->signals[from];
+        const Wiring *wiring = &s->wirings[from];
+        Signals *signals_to = &s->spare_signals[i];
+        Wiring *wiring_to = &s->spare_wirings[i];
+        size_t cells = s->bodies[from].cell_count, cells_before = s->spare_bodies[i].cell_count;
+        size_t wires = (size_t)wiring->count, wires_before = (size_t)wiring_to->count;
 #define X(type, name) s->spare_##name[i] = s->name[from];
-        CREATURE_ARRAYS(X)
+        CREATURE_ARRAYS_WHOLE(X)
 #undef X
+        move_used(s->spare_cells[i].of, s->cells[from].of, cells * sizeof(Cell), cells_before * sizeof(Cell));
+        move_used(signals_to->of, signals->of, cells * sizeof(float), cells_before * sizeof(float));
+        move_used(signals_to->nearness, signals->nearness, cells * sizeof(float), cells_before * sizeof(float));
+        move_used(signals_to->angle, signals->angle, cells * sizeof(float), cells_before * sizeof(float));
+        memcpy(wiring_to, wiring, offsetof(Wiring, wires));
+        move_used(wiring_to->wires, wiring->wires, wires * sizeof(Wire), wires_before * sizeof(Wire));
     }
+}
+
+static void key_chunk(void *context, int begin, int end) {
+    Sim *s = context;
+    for (int i = begin; i < end; i++) s->reorder_keys[i] = (uint16_t)reorder_key(&s->bodies[i]);
 }
 
 // Keeps creatures that are close in the world close in memory
 static void reorder_creatures(Sim *s) {
     static const int KEYS = REORDER_KEYS;
     int start[REORDER_KEYS + 1] = {0};
-    for (int i = 0; i < s->creature_count; i++) start[reorder_key(&s->bodies[i]) + 1]++;
+    // Speed: the keys are worked out on all threads and kept, because reading every body takes far longer than sorting
+    jobs_run(s->jobs, s->creature_count, CHUNK, key_chunk, s);
+    for (int i = 0; i < s->creature_count; i++) start[s->reorder_keys[i] + 1]++;
     for (int k = 0; k < KEYS; k++) start[k + 1] += start[k];
-    for (int i = 0; i < s->creature_count; i++) s->order[start[reorder_key(&s->bodies[i])]++] = i;
+    for (int i = 0; i < s->creature_count; i++) s->order[start[s->reorder_keys[i]]++] = i;
     jobs_run(s->jobs, s->creature_count, CHUNK, copy_reordered, s);
 
 #define X(type, name) { type *old = s->name; s->name = s->spare_##name; s->spare_##name = old; }
@@ -925,7 +1044,7 @@ typedef struct {
 
 // (inline only so that compilers do not complain: here just the tests use it, see act_chunk)
 ALWAYS_INLINE Toucher toucher(const Sim *s, int creature, int cell) {
-    int n = s->bodies[creature].first_cell + cell;
+    int n = s->first_cell[creature] + cell;
     return (Toucher){.creature = creature, .cell = cell, .x = s->item_x[n], .y = s->item_y[n], .touch = s->item_touch[n]};
 }
 
@@ -967,9 +1086,9 @@ static void touch_item(Sim *s, Toucher *t, int other, int other_touch, float dx,
         t->touches = t->meets = true;
         if (other_touch > TOUCH_GRIP) {
             bool bitten = other_touch != TOUCH_SHARP;
-            float *damage = &s->damage[t->creature].of[t->cell];
-            *damage += (bitten ? bite_strength(other_touch) * s->params.bite : pressure * s->params.spike_damage) * SIM_DT;
-            if (*damage >= s->params.cells[s->plans[t->creature].cells[t->cell].type].toughness) {
+            Cell *cell = &s->cells[t->creature].of[t->cell];
+            cell->damage += (bitten ? bite_strength(other_touch) * s->params.bite : pressure * s->params.spike_damage) * SIM_DT;
+            if (cell->damage >= s->params.cells[cell->type].toughness) {
                 a->injured = true;
                 if (bitten) s->bitten_by[t->creature] = other;
             }
@@ -1015,13 +1134,19 @@ static void touch_stone(const Sim *s, Body *b, Toucher *t) {
 }
 
 #ifdef USE_SSE2
-// Which of the four items from j on are closer than 1 to a position and belong to someone else, as bits
-ALWAYS_INLINE int near_four(const Sim *s, int j, __m128 x4, __m128 y4, __m128 shift_x4, __m128i creature4) {
+// Which of the four items from j on are closer than the root of reach2 to a position and do not belong to owner, as bits
+ALWAYS_INLINE int near_four(const Sim *s, int j, __m128 x4, __m128 y4, __m128 shift_x4, __m128i owner4, __m128 reach2) {
     __m128 dx = _mm_add_ps(_mm_sub_ps(_mm_loadu_ps(&s->sorted_x[j]), x4), shift_x4);
     __m128 dy = _mm_sub_ps(_mm_loadu_ps(&s->sorted_y[j]), y4);
-    __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), _mm_set1_ps(1.0f));
-    __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), creature4);
+    __m128 near4 = _mm_cmplt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), reach2);
+    __m128i own = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)&s->sorted_owner[j]), owner4);
     return _mm_movemask_ps(_mm_andnot_ps(_mm_castsi128_ps(own), near4));
+}
+
+// The same for the eight items from j on, of which only the first `left` count
+ALWAYS_INLINE int near_eight(const Sim *s, int j, int left, __m128 x4, __m128 y4, __m128 shift_x4, __m128i owner4, __m128 reach2) {
+    int hits = near_four(s, j, x4, y4, shift_x4, owner4, reach2) | near_four(s, j + 4, x4, y4, shift_x4, owner4, reach2) << 4;
+    return hits & ((1 << (left < 8 ? left : 8)) - 1);
 }
 #endif
 
@@ -1033,14 +1158,12 @@ ALWAYS_INLINE int near_four(const Sim *s, int j, __m128 x4, __m128 y4, __m128 sh
 ALWAYS_INLINE void touch_run(Sim *s, Toucher *t, int from, int to, float shift_x) {
     float x = t->x, y = t->y;
 #ifdef USE_SSE2
-    __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), shift_x4 = _mm_set1_ps(shift_x);
+    __m128 x4 = _mm_set1_ps(x), y4 = _mm_set1_ps(y), shift_x4 = _mm_set1_ps(shift_x), reach2 = _mm_set1_ps(1.0f);
     __m128i creature4 = _mm_set1_epi32(t->creature);
     int j = from;
     do {
-        int left = to - j;
-        int hits = near_four(s, j, x4, y4, shift_x4, creature4) | near_four(s, j + 4, x4, y4, shift_x4, creature4) << 4;
         // Items past the end can be real neighbours from the next row and would count twice
-        hits &= (1 << (left < 8 ? left : 8)) - 1;
+        int hits = near_eight(s, j, to - j, x4, y4, shift_x4, creature4, reach2);
         while (hits) {
             int k = j + lowest_bit(hits);
             hits &= hits - 1;
@@ -1091,35 +1214,57 @@ ALWAYS_INLINE void touch_neighbours(Sim *s, Toucher *t) {
 
 // Force of everything that touches a piece of food. Contacts between two pieces are weaker, like their
 // mass. Being solid to each other also limits how many fit in a tile, which keeps this fast.
+// The force of item j on a piece of food, which is at (dx, dy) from it and closer than FOOD_REACH
+ALWAYS_INLINE void push_food_from(const Sim *s, const Food *f, int j, float dx, float dy, float *fx, float *fy) {
+    float d2 = dx * dx + dy * dy;
+    int other = s->sorted_owner[j];
+    if (d2 < 1e-8f || other == EATEN) return;  // also itself
+    float x, y, part = 1;
+    if (other < 0) {
+        const Food *o = &s->food[~other];
+        if (d2 >= 4 * FOOD_RADIUS * FOOD_RADIUS) return;
+        contact_force(dx, dy, d2, 2 * FOOD_RADIUS, o->vx - f->vx, o->vy - f->vy, (Hold){0}, &x, &y);
+        part = FOOD_MASS;
+    } else {
+        const Body *b = &s->bodies[other];
+        Hold hold = hold_between(s, s->sorted_touch[j], 0);
+        hold.friction *= FOOD_MASS;
+        float to_contact = 0.5f / FOOD_REACH;
+        float rx = wrap_delta(s->sorted_x[j] - dx * to_contact - b->x, s->width);
+        float ry = s->sorted_y[j] - dy * to_contact - b->y;
+        contact_force(dx, dy, d2, FOOD_REACH, (b->vx - b->spin * ry) - f->vx, (b->vy + b->spin * rx) - f->vy, hold, &x, &y);
+    }
+    *fx += x * part;
+    *fy += y * part;
+}
+
 static void push_food(const Sim *s, int food, float *fx, float *fy) {
     const Food *f = &s->food[food];
     Range ranges[9];
     int n = nearby(s, f->x, f->y, FOOD_REACH, ranges);
     *fx = *fy = 0;
+#ifdef USE_SSE2
+    // Speed: like touch_run, eight items at a time. Most food touches nothing.
+    __m128 x4 = _mm_set1_ps(f->x), y4 = _mm_set1_ps(f->y), reach2 = _mm_set1_ps(FOOD_REACH * FOOD_REACH);
+    __m128i none4 = _mm_set1_epi32(EATEN);
+    for (int r = 0; r < n; r++) {
+        __m128 shift_x4 = _mm_set1_ps(ranges[r].shift_x);
+        for (int j = ranges[r].from; j < ranges[r].to; j += 8) {
+            int hits = near_eight(s, j, ranges[r].to - j, x4, y4, shift_x4, none4, reach2);
+            while (hits) {
+                int k = j + lowest_bit(hits);
+                hits &= hits - 1;
+                push_food_from(s, f, k, s->sorted_x[k] - f->x + ranges[r].shift_x, s->sorted_y[k] - f->y, fx, fy);
+            }
+        }
+    }
+#else
     for (int r = 0; r < n; r++)
         for (int j = ranges[r].from; j < ranges[r].to; j++) {
             float dx = s->sorted_x[j] - f->x + ranges[r].shift_x, dy = s->sorted_y[j] - f->y;
-            float d2 = dx * dx + dy * dy;
-            int other = s->sorted_owner[j];
-            if (d2 >= FOOD_REACH * FOOD_REACH || d2 < 1e-8f || other == EATEN) continue;
-            float x, y, part = 1;
-            if (other < 0) {
-                const Food *o = &s->food[~other];
-                if (d2 >= 4 * FOOD_RADIUS * FOOD_RADIUS) continue;
-                contact_force(dx, dy, d2, 2 * FOOD_RADIUS, o->vx - f->vx, o->vy - f->vy, (Hold){0}, &x, &y);
-                part = FOOD_MASS;
-            } else {
-                const Body *b = &s->bodies[other];
-                Hold hold = hold_between(s, s->sorted_touch[j], 0);
-                hold.friction *= FOOD_MASS;
-                float to_contact = 0.5f / FOOD_REACH;
-                float rx = wrap_delta(s->sorted_x[j] - dx * to_contact - b->x, s->width);
-                float ry = s->sorted_y[j] - dy * to_contact - b->y;
-                contact_force(dx, dy, d2, FOOD_REACH, (b->vx - b->spin * ry) - f->vx, (b->vy + b->spin * rx) - f->vy, hold, &x, &y);
-            }
-            *fx += x * part;
-            *fy += y * part;
+            if (dx * dx + dy * dy < FOOD_REACH * FOOD_REACH) push_food_from(s, f, j, dx, dy, fx, fy);
         }
+#endif
 }
 
 // Runs when creatures are done looking at food, but before they move themselves
@@ -1204,7 +1349,7 @@ static void gather_inputs(const Wiring *wiring, const Signals *signals, Inputs *
 // before is what it put out in the step before
 static float neuron_output(const Sim *s, const Body *b, int k, float sum, float first, bool connected, float before) {
     float result = sum, time = fmaxf(s->params.neuron_time, SIM_DT);
-    switch (s->plans[b - s->bodies].cells[k].setting) {
+    switch (s->cells[b - s->bodies].of[k].setting) {
         case NEURON_RELU: result = fmaxf(0, sum); break;
         case NEURON_COS: result = cosf(sum * TAU / 2); break;
         case NEURON_TAN: result = tanf(sum * TAU / 4); break;
@@ -1236,9 +1381,8 @@ static float turn_between(float from, float to) {  // the shorter way, -TAU / 2 
 
 // The area is the same for every view, so a narrow one reaches farther
 static View view_of(const Sim *s, int creature, int eye) {
-    const BodyPlan *plan = &s->plans[creature];
-    int setting = plan->cells[eye].setting, width = eye_width(setting);
-    float range = s->params.sight * sqrtf(plan->traits[TRAIT_SIGHT] * EYE_DIRECTIONS / width);
+    int setting = s->cells[creature].of[eye].setting, width = eye_width(setting);
+    float range = s->params.sight * sqrtf(s->traits[creature].of[TRAIT_SIGHT] * EYE_DIRECTIONS / width);
     return (View){.range = fminf(range, s->width / 2 - TILE),  // or it would see things twice
                   .middle = s->bodies[creature].angle + TAU / EYE_DIRECTIONS * eye_faces(setting),
                   .half_width = TAU / EYE_DIRECTIONS / 2 * width};
@@ -1286,7 +1430,7 @@ static void look(Sim *s, int creature, int eye, float x, float y, float health) 
     Signals *out = &s->signals[creature];
     View v = view_of(s, creature, eye);
     float nearest = 0, dx = 0, dy = 0;
-    bool food = eye_sees(s->plans[creature].cells[eye].setting) == SEES_FOOD;
+    bool food = eye_sees(s->cells[creature].of[eye].setting) == SEES_FOOD;
     int seen = v.range > 0 ? look_for_things(s, creature, &v, food, x, y, &nearest, &dx, &dy) : 0;
     out->of[eye] = health * seen / (seen + SEEN_HALF);
     out->nearness[eye] = seen ? health * (1 - nearest / v.range) : 0;
@@ -1362,15 +1506,12 @@ static void act_chunk(void *context, int begin, int end) {
     WaterNote water = {0};
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
-        const BodyCell *cells = s->plans[i].cells;
+        Cell *cells = s->cells[i].of;
         // Speed: see FETCH. Only bodies of this chunk are looked at, others are being written by other threads.
         int later = i + FETCH_AHEAD_ACT;
-        FETCH(&s->plans[later]);
-        FETCH(&s->damage[later]);
-        FETCH(&s->contents[later]);
+        FETCH(&s->cells[later]);
         if (later < end && s->bodies[later].wired) fetch_wiring(s, later);
         float *signal = s->signals[i].of;
-        const float *damage = s->damage[i].of;
         const float pace = b->pace;
         bool wired = b->wired;  // without wires nobody reads the signals
         uint32_t connected = wired ? s->wirings[i].connected : 0, turned = wired ? s->wirings[i].turned : 0;
@@ -1387,7 +1528,7 @@ static void act_chunk(void *context, int begin, int end) {
         b->reaches_food = b->injured = b->on_parent = false;
         s->bitten_by[i] = -1;
         b->effort = 0;
-        int first = b->first_cell, count = b->cell_count;
+        int first = s->first_cell[i], count = b->cell_count;
         for (int k = 0; k < count; k++) {
             // Speed: the same as toucher(s, i, k), written out. Visual Studio builds the copy that a function
             // returns in memory first, which made the whole step a fifth slower when measured.
@@ -1395,10 +1536,10 @@ static void act_chunk(void *context, int begin, int end) {
             Toucher touch = {.creature = i, .cell = k, .x = x, .y = y, .touch = s->item_touch[first + k]};
             touch_edges(s, b, &touch);
             if (beside_stone(s, x, y)) touch_stone(s, b, &touch);
-            touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_ONLY_PREY && s->contents[i].of[k] < mouth_full;
+            touch.eats = cells[k].type == CELL_MOUTH && cells[k].setting < DIET_ONLY_PREY && cells[k].content < mouth_full;
             touch_neighbours(s, &touch);
             // A damaged cell does less, and its signal is weaker
-            float health = health_of(damage[k], per_damage[cells[k].type]);
+            float health = health_of(cells[k].damage, per_damage[cells[k].type]);
             switch (cells[k].type) {
                 case CELL_LEAF: {
                     // All leaves see the water as it was at the start of the step
@@ -1413,7 +1554,7 @@ static void act_chunk(void *context, int begin, int end) {
                     break;
                 }
                 case CELL_MOUTH: {  // what it touches is taken in later, see touch_item and finish_chunk
-                    Energy *content = &s->contents[i].of[k];
+                    Energy *content = &cells[k].content;
                     if (touch.meets) b->effort += s->params.bite_upkeep * bite_strength(touch.touch);
                     Energy digested = mini(mini(*content, ENERGY(s->params.digest_rate * health * pace * SIM_DT)), b->max_energy - b->energy);
                     Energy cost = (Energy)((float)digested * s->params.digest_cost);
@@ -1475,7 +1616,7 @@ static void act_chunk(void *context, int begin, int end) {
 // than the healing, the damage builds up more and more quickly. Returns whether one broke.
 static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
     const Params *p = &s->params;
-    const BodyPlan *plan = &s->plans[i];
+    Cell *cells = s->cells[i].of;
     Body *b = &s->bodies[i];
     float seconds = WEAR_STEPS * SIM_DT * b->pace;  // as the body feels them
     b->dna_damage += p->ageing * seconds;
@@ -1483,9 +1624,9 @@ static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
     uint64_t rng = mix(creature_rng(s, b));
     Energy used = 0;
     bool broken = false;
-    for (int k = 0; k < plan->count; k++) {
-        const CellStats *cell = &p->cells[plan->cells[k].type];
-        float *damage = &s->damage[i].of[k];
+    for (int k = 0; k < b->cell_count; k++) {
+        const CellStats *cell = &p->cells[cells[k].type];
+        float *damage = &cells[k].damage;
         *damage += wear * 2 * rnd(&rng);  // by chance, so that cells do not all break at once
         float healed = fminf(heal, *damage);
         Energy cost = ENERGY(healed / cell->toughness * cell->build_cost * p->heal_cost);
@@ -1504,12 +1645,15 @@ static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
 static void finish_chunk(void *context, int begin, int end) {
     Sim *s = context;
     WaterNote water = {0};
+    int born = 0;
     for (int i = begin; i < end; i++) {
         Body *b = &s->bodies[i];
         if (b->reaches_food) {
-            for (int k = 0; k < b->cell_count; k++)
+            for (int k = 0; k < b->cell_count; k++) {
+                Cell *mouth = &s->cells[i].of[k];
                 if (can_eat(s, i, k, false))
-                    eat_claimed_food(s, i, s->item_x[b->first_cell + k], s->item_y[b->first_cell + k], &s->contents[i].of[k], diet_share(&s->plans[i].cells[k], false), &water);
+                    eat_claimed_food(s, i, s->item_x[s->first_cell[i] + k], s->item_y[s->first_cell[i] + k], &mouth->content, diet_share(mouth->setting, false), &water);
+            }
         }
         b->age += SIM_DT;
         if (!b->on_parent) b->parting_from = 0;
@@ -1524,13 +1668,22 @@ static void finish_chunk(void *context, int begin, int end) {
             s->event[i] = b->injured ? EVENT_INJURY : EVENT_WORN;
             continue;
         }
-        if (time_to_wear && b->missing > 0 && s->plans[i].traits[TRAIT_REGROW] > 0) {
-            s->event[i] = EVENT_REGROW;
+        if (time_to_wear && b->missing > 0 && s->traits[i].of[TRAIT_REGROW] > 0) {
+            // Speed: most cannot grow anything back yet, and finding that out means reading the DNA. Here that is
+            // done on all threads. Nothing that happens before regrow() changes the answer.
+            BodyPlan whole;
+            Wiring wiring;
+            int now_at[MAX_BODY_CELLS];
+            Energy cost;
+            if (cell_to_regrow(s, i, &whole, &wiring, now_at, &cost) >= 0) s->event[i] = EVENT_REGROW;
             continue;
         }
         if (b->energy >= b->divide_at && (s->step + b->id) % DIVIDE_STEPS == 0) {
-            Creature child;
-            if (divide(s, i, &child)) s->event[i] = EVENT_BIRTH;
+            Creature unkept, *child = kept_child(s, i, born);
+            if (divide(s, i, child ? child : &unkept)) {
+                s->event[i] = EVENT_BIRTH;
+                born++;
+            }
         }
     }
     hand_in_water(s, &water);
@@ -1787,15 +1940,15 @@ static bool water_take(Sim *s, float x, float y, Energy amount) {
 static bool create_from_water(Sim *s, Creature *c, float x, float y, bool needs_space) {
     Energy energy = storage(&s->params, &c->plan) / 2;
     c->prices = prices_now(&s->params);
-    c->body = body_make(&s->params, &s->rng, &c->plan, c->wiring.count, x, y, energy, 0);
+    c->body = body_make(&s->params, &s->rng, &c->plan, &c->wiring, x, y, energy, 0);
     if (needs_space && !space_is_free(s, &c->body, &c->plan)) return false;
     for (int k = 0; k < c->plan.count && s->stone_count > 0; k++) {
         float cell_x, cell_y;
-        body_cell_position(&c->body, &c->plan.cells[k], &cell_x, &cell_y);
+        body_cell_position(&c->body, c->plan.cells[k].x, c->plan.cells[k].y, &cell_x, &cell_y);
         if (in_stone(s, wrap_position(cell_x, s->width), cell_y, 0.5f)) return false;
     }
     if (!water_take(s, x, y, build_cost(&c->prices, &c->plan) + energy)) return false;
-    creature_add(s, c, -1);
+    plan_division(s, creature_add(s, c, -1));
     return true;
 }
 
@@ -1829,7 +1982,34 @@ static void let_life_arise(Sim *s) {
 }
 
 // --- Step -----------------------------------------------------------------
+// The first creature from i on, and before end, that something happened to in this step. Returns end if there is none.
+// Speed: nothing happens to nearly all of them, so eight are looked at together.
+static int next_event(const Sim *s, int i, int end) {
+    while (i < end) {
+        uint64_t eight;
+        memcpy(&eight, &s->event[i - i % 8], 8);
+        if (i % 8 == 0 && i + 8 <= end && !eight) i += 8;
+        else if (s->event[i] != EVENT_NONE) return i;
+        else i++;
+    }
+    return end;
+}
+
+// The same backwards: the last one before end, or -1
+static int last_event(const Sim *s, int end) {
+    int i = end - 1;
+    while (i >= 0) {
+        uint64_t eight;
+        memcpy(&eight, &s->event[i - i % 8], 8);
+        if (i % 8 == 7 && !eight) i -= 8;
+        else if (s->event[i] != EVENT_NONE) return i;
+        else i--;
+    }
+    return -1;
+}
+
 void sim_step(Sim *s) {
+    if (s->timed) s->lap = wall_seconds();
     if (memcmp(&s->params, &s->measured, sizeof s->params) != 0) {  // rare
         s->measured = s->params;
         for (int i = 0; i < s->creature_count; i++) remeasure(s, i);
@@ -1837,22 +2017,33 @@ void sim_step(Sim *s) {
     }
     if (s->step % SLOW_UPDATE_STEPS == 0) {
         update_food(s);
+        lap(s, PART_FOOD_DECAY);
         update_flow(s, 8);
+        lap(s, PART_FLOW);
     }
     if (s->step % WATER_STEPS == 0) move_water(s);
+    lap(s, PART_WATER);
     if (s->step % REORDER_STEPS == 0) reorder_creatures(s);
+    lap(s, PART_REORDER);
 
     int count = s->creature_count;  // newborns join from the next step
     index_items(s);
-    jobs_run(s->jobs, count, CHUNK / 4, act_chunk, s);
+    jobs_run(s->jobs, count, FINISH_CHUNK, act_chunk, s);
+    lap(s, PART_ACT);
     jobs_run(s->jobs, s->food_count, CHUNK, push_food_chunk, s);
+    lap(s, PART_PUSH_FOOD);
     jobs_run(s->jobs, s->food_count, CHUNK, move_food_chunk, s);
-    jobs_run(s->jobs, count, CHUNK / 4, finish_chunk, s);
+    lap(s, PART_MOVE_FOOD);
+    jobs_run(s->jobs, count, FINISH_CHUNK, finish_chunk, s);
+    lap(s, PART_FINISH);
     jobs_run(s->jobs, s->water_w * s->water_h, 8192, apply_water_change, s);
+    lap(s, PART_APPLY_WATER);
 
     // Births and deaths change the list of creatures, so they happen one after another
-    for (int i = 0; i < count; i++)
-        if (s->event[i] == EVENT_BIRTH) carry_out_division(s, i);
+    for (int i = next_event(s, 0, count), born = 0, chunk = -1; i < count; i = next_event(s, i + 1, count)) {
+        if (i / FINISH_CHUNK != chunk) born = 0;
+        chunk = i / FINISH_CHUNK;
+        if (s->event[i] == EVENT_BIRTH) carry_out_division(s, i, born++);
         else if (s->event[i] == EVENT_REGROW) regrow(s, i);
         else if (s->event[i] == EVENT_WORN && !lose_cells(s, i, -1)) s->event[i] = EVENT_AGED;
         else if (s->event[i] == EVENT_INJURY) {
@@ -1863,7 +2054,11 @@ void sim_step(Sim *s) {
             s->event[i] = EVENT_KILLED;
             creature_decompose(s, i, biter);
         }
-    for (int i = count - 1; i >= 0; i--)  // backwards: the creature moved into the gap is already done
+    }
+    jobs_run(s->jobs, s->to_plan_count, 4, plan_noted, s);
+    s->to_plan_count = 0;
+    // Backwards: the creature moved into the gap is already done
+    for (int i = last_event(s, count); i >= 0; i = last_event(s, i))
         if (s->event[i] >= EVENT_STARVED) {
             if (s->event[i] == EVENT_STARVED) s->starved++;
             else if (s->event[i] == EVENT_AGED) s->aged++;
@@ -1872,8 +2067,10 @@ void sim_step(Sim *s) {
             creature_remove(s, i);
             s->deaths++;
         }
+    lap(s, PART_EVENTS);
     if (s->step % SLOW_UPDATE_STEPS == 0) let_life_arise(s);
     lineages_sample(s->lineages, s->step, s->creature_count);
+    lap(s, PART_ARISE);
     s->step++;
     s->time += SIM_DT;
 }
@@ -1900,13 +2097,13 @@ bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy) {
     dna_read(dna, &c.plan, &c.wiring);
     if (c.plan.count == 0 || s->creature_count >= MAX_CREATURES) return false;
     Body *b = &c.body;
-    *b = body_make(&s->params, &s->rng, &c.plan, c.wiring.count, 0, 0, 0, 0);
+    *b = body_make(&s->params, &s->rng, &c.plan, &c.wiring, 0, 0, 0, 0);
     b->angle = b->si = 0;
     b->co = 1;
     b->x = wrap_position(x + b->com_x, s->width);
     b->y = y + b->com_y;
     b->energy = mini(energy, b->max_energy);
-    creature_add(s, &c, -1);
+    plan_division(s, creature_add(s, &c, -1));
     return true;
 }
 
@@ -2020,15 +2217,16 @@ bool sim_set_stone(Sim *s, const uint8_t *map) {
     int64_t energy = 0;
     for (int i = s->creature_count - 1; i >= 0; i--) {
         const Body *b = &s->bodies[i];
+        const Cell *cells = s->cells[i].of;
         bool covered = false;
         for (int k = 0; k < b->cell_count; k++) {
             float x, y;
-            body_cell_position(b, &s->plans[i].cells[k], &x, &y);
+            body_cell_position(b, cells[k].x, cells[k].y, &x, &y);
             covered |= fresh[water_at(s, wrap_position(x, s->width), y)];
         }
         if (!covered) continue;
-        energy += b->energy + build_cost(&s->prices[i], &s->plans[i]);
-        for (int k = 0; k < b->cell_count; k++) energy += s->contents[i].of[k];
+        energy += b->energy;
+        for (int k = 0; k < b->cell_count; k++) energy += s->prices[i].of[cells[k].type] + cells[k].content;
         creature_remove(s, i);
         s->killed++;
         s->deaths++;
@@ -2146,7 +2344,7 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->step = 0;
     s->next_id = 0;
     s->arisen = s->births = s->deaths = s->cells_lost = s->starved = s->aged = s->killed = 0;
-    s->creature_count = s->cell_count = s->food_count = 0;
+    s->creature_count = s->item_count = s->food_count = 0;
     lineages_reset(s->lineages);
     for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] = ENERGY(WATER_START);
     if (s->has_drawn && (old_w != s->water_w || old_h != s->water_h)) stretch_drawn(s, old_w, old_h);
@@ -2159,15 +2357,29 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     sim_spawn_random(s, creature_count);
 }
 
+// Memory filled with zeros that begins where a line of memory begins, see BODY_LINE
+static void *lines_alloc(size_t size) {
+    void *whole = calloc(1, size + BODY_LINE + sizeof(void *));
+    if (!whole) return NULL;
+    uintptr_t start = ((uintptr_t)whole + sizeof(void *) + BODY_LINE - 1) / BODY_LINE * BODY_LINE;
+    ((void **)start)[-1] = whole;
+    return (void *)start;
+}
+
+static void lines_free(void *lines) {
+    if (lines) free(((void **)lines)[-1]);
+}
+
 Sim *sim_create(uint64_t seed, int threads) {
     Sim *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->jobs = jobs_create(threads);
     s->lineages = lineages_create(MAX_CREATURES);
-    bool ready = s->jobs != NULL && s->lineages != NULL;
+    s->children = calloc((MAX_CREATURES / FINISH_CHUNK + 1) * KEPT_CHILDREN, sizeof *s->children);
+    bool ready = s->jobs != NULL && s->lineages != NULL && s->children != NULL;
 #define X(type, name) \
-    s->name = calloc(MAX_CREATURES + 1, sizeof(type)); \
-    s->spare_##name = calloc(MAX_CREATURES + 1, sizeof(type)); \
+    s->name = lines_alloc((MAX_CREATURES + 1) * sizeof(type)); \
+    s->spare_##name = lines_alloc((MAX_CREATURES + 1) * sizeof(type)); \
     ready = ready && s->name && s->spare_##name;
     CREATURE_ARRAYS(X)
 #undef X
@@ -2187,7 +2399,8 @@ void sim_destroy(Sim *s) {
     if (!s) return;
     jobs_destroy(s->jobs);
     lineages_destroy(s->lineages);
-#define X(type, name) free(s->name); free(s->spare_##name);
+    free(s->children);
+#define X(type, name) lines_free(s->name); lines_free(s->spare_##name);
     CREATURE_ARRAYS(X)
 #undef X
     free(s);
@@ -2208,18 +2421,30 @@ View sim_view(const Sim *s, int creature, int eye) { return view_of(s, creature,
 
 int sim_threads(const Sim *s) { return jobs_threads(s->jobs); }
 
+float sim_radius(const Sim *s, int creature) {
+    const Body *b = &s->bodies[creature];
+    float radius = 0;
+    for (int k = 0; k < b->cell_count; k++) {
+        float dx = s->cells[creature].of[k].x - b->com_x, dy = s->cells[creature].of[k].y - b->com_y;
+        radius = fmaxf(radius, sqrtf(dx * dx + dy * dy) + 0.71f);
+    }
+    return radius;
+}
+
 SimStats sim_stats(const Sim *s) {
     SimStats st = {.creatures = s->creature_count, .food = s->food_count};
     for (int i = 0; i < s->creature_count; i++) {
-        const BodyPlan *g = &s->plans[i];
-        int n[CELL_TYPE_COUNT] = {0};
-        for (int k = 0; k < g->count; k++) {
-            n[g->cells[k].type]++;
-            st.energy_living += (double)s->contents[i].of[k] / ENERGY_ONE;
+        const Cell *cells = s->cells[i].of;
+        int n[CELL_TYPE_COUNT] = {0}, count = s->bodies[i].cell_count;
+        Energy built = 0;
+        for (int k = 0; k < count; k++) {
+            n[cells[k].type]++;
+            built += s->prices[i].of[cells[k].type];
+            st.energy_living += (double)cells[k].content / ENERGY_ONE;
         }
         for (int t = 0; t < CELL_TYPE_COUNT; t++) st.cells_by_type[t] += n[t];
-        st.cells += g->count;
-        st.energy_living += (double)(s->bodies[i].energy + build_cost(&s->prices[i], g)) / ENERGY_ONE;
+        st.cells += count;
+        st.energy_living += (double)(s->bodies[i].energy + built) / ENERGY_ONE;
         if (n[CELL_LEAF] && n[CELL_MOUTH]) st.mixed++;
         else if (n[CELL_LEAF]) st.leaf_only++;
         else if (n[CELL_MOUTH]) st.mouth_only++;
@@ -2248,8 +2473,11 @@ void sim_exhibit(Sim *s, const Specimen *copy) {
 
 Specimen sim_newborn(const Sim *s, const Dna *dna) {
     Specimen c = {.dna = *dna, .prices = prices_now(&s->params)};
+    BodyPlan plan;
     uint64_t rng = 1;
-    dna_read(&c.dna, &c.plans, &c.wirings);
-    c.bodies = body_make(&s->params, &rng, &c.plans, c.wirings.count, 0, 0, 0, 0);
+    dna_read(&c.dna, &plan, &c.wirings);
+    c.bodies = body_make(&s->params, &rng, &plan, &c.wirings, 0, 0, 0, 0);
+    for (int k = 0; k < plan.count; k++) c.cells.of[k] = new_cell(plan.cells[k]);
+    memcpy(c.traits.of, plan.traits, sizeof plan.traits);
     return c;
 }

@@ -19,15 +19,15 @@ static Body touch_everything(Sim *s, int i) {
     Body saved = s->bodies[i];
     Body *a = &s->bodies[i];
     a->fx = a->fy = a->torque = 0;
-    for (int k = a->first_cell; k < a->first_cell + a->cell_count; k++)
+    for (int k = s->first_cell[i]; k < s->first_cell[i] + a->cell_count; k++)
         for (int j = 0; j < s->item_count; j++) {
-            if (s->item_owner[j] == i) continue;
-            float dx = wrap_delta(s->item_x[j] - s->item_x[k], s->width);
-            float dy = s->item_y[j] - s->item_y[k];
+            if (s->sorted_owner[j] == i) continue;
+            float dx = wrap_delta(s->sorted_x[j] - s->item_x[k], s->width);
+            float dy = s->sorted_y[j] - s->item_y[k];
             float d2 = dx * dx + dy * dy;
             if (d2 < 1.0f) {
-                Toucher t = toucher(s, i, k - a->first_cell);
-                touch_item(s, &t, s->item_owner[j], s->item_touch[j], dx, dy, d2);
+                Toucher t = toucher(s, i, k - s->first_cell[i]);
+                touch_item(s, &t, s->sorted_owner[j], s->sorted_touch[j], dx, dy, d2);
             }
         }
     Body result = *a;
@@ -80,7 +80,7 @@ static void test_broken_neurons(void) {
         sim_place(s, &dna, 8, 4.0f + 5 * f, ENERGY(10));
     }
     bool ok = s->creature_count == NEURON_FUNCTION_COUNT;
-    for (int i = 0; i < s->creature_count; i++) s->damage[i].of[1] = 100;
+    for (int i = 0; i < s->creature_count; i++) s->cells[i].of[1].damage = 100;
     for (int n = 0; n < 5; n++) {
         sim_step(s);
         for (int i = 0; i < s->creature_count; i++) ok &= isfinite(s->bodies[i].x) && isfinite(s->bodies[i].vx) && isfinite(s->signals[i].of[1]);
@@ -140,7 +140,7 @@ static void test_world(int width, int height, int steps, TerrainKind terrain) {
         for (int k = 0; k < s->bodies[i].cell_count && s->stone_count > 0; k++) {
             float x, y;
             Contact contact[4];
-            body_cell_position(&s->bodies[i], &s->plans[i].cells[k], &x, &y);
+            body_cell_position(&s->bodies[i], s->cells[i].of[k].x, s->cells[i].of[k].y, &x, &y);
             x = wrap_position(x, s->width);
             if (s->stone[water_at(s, x, y)] && stone_contacts(s, x, y, 0, contact)) open &= contact[0].depth < 0.7f;
         }
@@ -158,7 +158,7 @@ static void test_world(int width, int height, int steps, TerrainKind terrain) {
 
     bool whole = true;
     for (int i = 0; i < s->creature_count; i++) {
-        const BodyPlan *p = &s->plans[i];
+        const BodyPlan plan = sim_plan(s, i), *p = &plan;
         uint32_t all = p->count == 32 ? ~0u : (1u << p->count) - 1;
         whole &= p->count > 0 && p->count == s->bodies[i].cell_count && largest_piece(p, all) == all;
         for (int w = 0; w < s->wirings[i].count; w++)
@@ -166,6 +166,22 @@ static void test_world(int width, int height, int steps, TerrainKind terrain) {
     }
     printf("      %ld cells lost in fights\n", s->cells_lost);
     check(whole, "bodies stay in one piece", width, height);
+
+    // copy_reordered moves only what is in use and counts on the rest being 0
+    static const Cells no_cells;
+    static const Signals no_signals;
+    static const Wiring no_wiring;
+    bool empty = true;
+    for (int i = 0; i < s->creature_count; i++) {
+        int cells = s->bodies[i].cell_count, wires = s->wirings[i].count;
+        size_t rest = (size_t)(MAX_BODY_CELLS - cells);
+        empty &= !memcmp(s->cells[i].of + cells, &no_cells, rest * sizeof(Cell));
+        empty &= !memcmp(s->signals[i].of + cells, &no_signals, rest * sizeof(float));
+        empty &= !memcmp(s->signals[i].nearness + cells, &no_signals, rest * sizeof(float));
+        empty &= !memcmp(s->signals[i].angle + cells, &no_signals, rest * sizeof(float));
+        empty &= !memcmp(s->wirings[i].wires + wires, &no_wiring, (size_t)(MAX_WIRES - wires) * sizeof(Wire));
+    }
+    check(empty, "places for cells and wires that are not in use are empty", width, height);
 
     index_items(s);
     float worst = 0;
@@ -324,19 +340,19 @@ static void test_split(void) {
     BodyPlan g = {.count = 6, .cells = {{0, 0, CELL_LEAF, 0}, {1, 0, CELL_MOUTH, 0}, {2, 0, CELL_SHELL, 0}, {3, 0, CELL_LEAF, 0},
                                         {4, 0, CELL_NEURON, 0}, {4, 1, CELL_THRUSTER, 1}}, .traits = {1, 1}};
     Wiring w = {.count = 3, .connected = 1u << 4 | 1u << 5, .wires = {{0, 4, WEIGHT_ONE / 2}, {3, 4, -WEIGHT_ONE / 2}, {4, 5, WEIGHT_ONE}}};
-    Body b = body_make(&s->params, &s->rng, &g, 3, 300, 200, ENERGY(25), 0);
+    Body b = body_make(&s->params, &s->rng, &g, &w, 300, 200, ENERGY(25), 0);
     b.spin = 1;
     creature_add(s, &(Creature){.body = b, .plan = g, .wiring = w, .prices = prices_now(&s->params)}, -1);
-    s->contents[0].of[1] = ENERGY(3);
-    s->damage[0].of[2] = 5;
+    s->cells[0].of[1].content = ENERGY(3);
+    s->cells[0].of[2].damage = 5;
     float x0, y0, x1, y1;
-    body_cell_position(&s->bodies[0], &g.cells[5], &x0, &y0);
+    body_cell_position(&s->bodies[0], g.cells[5].x, g.cells[5].y, &x0, &y0);
     SimStats before = sim_stats(s);
     bool lives = lose_cells(s, 0, -1);
     SimStats after = sim_stats(s);
-    const BodyPlan *p = &s->plans[0];
+    const BodyPlan plan = sim_plan(s, 0), *p = &plan;
     const Wiring *r = &s->wirings[0];
-    body_cell_position(&s->bodies[0], &p->cells[2], &x1, &y1);
+    body_cell_position(&s->bodies[0], p->cells[2].x, p->cells[2].y, &x1, &y1);
     check(lives && p->count == 3 && p->cells[0].type == CELL_LEAF && p->cells[1].type == CELL_NEURON && p->cells[2].type == CELL_THRUSTER && s->food_count == 3, "the larger part survives, the rest is food", 640, 400);
     check(fabsf(x0 - x1) < 1e-3f && fabsf(y0 - y1) < 1e-3f, "surviving cells stay in place", 640, 400);
     check(r->count == 2 && r->wires[0].from == 0 && r->wires[0].to == 1 && r->wires[0].weight == -WEIGHT_ONE && r->wires[1].from == 1 && r->wires[1].to == 2, "their wires survive, with balanced weights", 640, 400);
@@ -447,12 +463,12 @@ static void test_census(void) {
     // Count the bodies of single cells again: they are the same if the type and its setting are
     int single[CELL_TYPE_COUNT][16] = {0}, most = 0;
     for (int i = 0; i < s->creature_count; i++) {
-        BodyCell cell = s->plans[i].cells[0];
+        Cell cell = s->cells[i].of[0];
         int kind = 0;  // the direction of a thruster does not matter, that of an eye only if it is diagonal
         if (cell.type == CELL_NEURON) kind = cell.setting;
         if (cell.type == CELL_EYE) kind = 2 * eye_sees(cell.setting) + eye_faces(cell.setting) % 2;
         if (cell.type == CELL_MOUTH) kind = (cell.setting >= DIET_BOTH) + (cell.setting >= DIET_ONLY_PREY);
-        if (s->plans[i].count == 1) single[cell.type][kind]++;
+        if (s->bodies[i].cell_count == 1) single[cell.type][kind]++;
     }
     for (int i = 0; i < CELL_TYPE_COUNT * 16; i++)
         if (single[i / 16][i % 16] > most) most = single[i / 16][i % 16];

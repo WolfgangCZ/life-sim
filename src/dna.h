@@ -97,7 +97,7 @@ typedef struct {
     uint32_t connected;  // bit k: something is connected to the main input of cell k
     uint32_t turned;     // bit k: the same for the turn input
     uint32_t read;       // bit k: something is connected to an output of cell k
-    Wire wires[MAX_WIRES];
+    Wire wires[MAX_WIRES];  // those after count are 0
 } Wiring;
 
 static const int DX[4] = {1, 0, -1, 0};

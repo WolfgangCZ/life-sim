@@ -48,7 +48,7 @@ static int bin(float value) {
 static int wires_bar(int wires) { return wires < CENSUS_WIRES ? wires : CENSUS_WIRES; }
 
 static bool passes(const Sim *s, int i, Filter f) {
-    const BodyPlan *p = &s->plans[i];
+    const BodyPlan plan = sim_plan(s, i), *p = &plan;
     switch (f.kind) {
         case FILTER_NONE: return true;
         case FILTER_SIZE: return p->count == f.value;
@@ -76,7 +76,7 @@ void census_take(Census *c, const Sim *s, Filter filter) {
     double age = 0, generation = 0, reserve = 0, bits = 0;
     for (int i = 0; i < n; i++) {
         const Body *b = &s->bodies[i];
-        const BodyPlan *p = &s->plans[i];
+        const BodyPlan plan = sim_plan(s, i), *p = &plan;
         unsigned types = 0;
         for (int k = 0; k < p->count; k++) {
             int type = p->cells[k].type;
@@ -115,7 +115,7 @@ void census_take(Census *c, const Sim *s, Filter filter) {
         int best = 0;
         for (int i = 1; i < c->kinds; i++)
             if (kinds[i].count > kinds[best].count) best = i;
-        c->common[c->common_count].plan = s->plans[kinds[best].first];
+        c->common[c->common_count].plan = sim_plan(s, kinds[best].first);
         c->common[c->common_count].count = kinds[best].count;
         kinds[best].count = 0;
     }
@@ -124,7 +124,10 @@ void census_take(Census *c, const Sim *s, Filter filter) {
 int census_find(const Sim *s, const BodyPlan *body, Filter filter, uint64_t *rng) {
     uint64_t key = body_key(body);
     int found = -1, count = 0;
-    for (int i = 0; i < s->creature_count; i++)
-        if (s->plans[i].count == body->count && body_key(&s->plans[i]) == key && passes(s, i, filter) && rnd_int(rng, ++count) == 0) found = i;
+    for (int i = 0; i < s->creature_count; i++) {
+        if (s->bodies[i].cell_count != body->count) continue;
+        BodyPlan plan = sim_plan(s, i);
+        if (body_key(&plan) == key && passes(s, i, filter) && rnd_int(rng, ++count) == 0) found = i;
+    }
     return found;
 }

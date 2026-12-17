@@ -158,7 +158,7 @@ static Vector2 pupil_side(int setting, float far) {  // the pupil is on the side
 }
 static const Color SPOT = {250, 225, 90, 255};  // on the side that an eyespot faces
 static const Color JAWS = {110, 12, 24, 255};  // in the middle of mouths that bite, larger the more they are made for it
-static float jaws_size(const BodyCell *mouth) { return 0.6f * sqrtf(prey_share(mouth->setting)); }
+static float jaws_size(int diet) { return 0.6f * sqrtf(prey_share(diet)); }
 
 static void fit_camera(App *app) {
     float w = (float)GetScreenWidth() - PANEL_W, h = (float)GetScreenHeight();
@@ -248,7 +248,7 @@ static int find_shown(App *app) {
         sim_exhibit(s, app->ancestor >= 0 ? &newborn : &app->last_seen);
         i = EXHIBIT;
     }
-    if (app->selected_part >= s->plans[i].count) app->selected_part = s->plans[i].count - 1;
+    if (app->selected_part >= s->bodies[i].cell_count) app->selected_part = s->bodies[i].cell_count - 1;
     return i;
 }
 
@@ -261,10 +261,10 @@ static void pick_creature(App *app, Vector2 p) {
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
         float px = wrap_delta(p.x - b->x, s->width), py = p.y - b->y;
-        if (fabsf(px) > b->radius + 2 || fabsf(py) > b->radius + 2) continue;
+        if (fabsf(px) > body_reach(b) + 2 || fabsf(py) > body_reach(b) + 2) continue;
         for (int k = 0; k < b->cell_count; k++) {
             float x, y;
-            body_cell_position(b, &s->plans[i].cells[k], &x, &y);
+            body_cell_position(b, s->cells[i].of[k].x, s->cells[i].of[k].y, &x, &y);
             float dx = x - b->x - px, dy = y - b->y - py;
             float d = dx * dx + dy * dy;
             if (d < best) {
@@ -709,12 +709,12 @@ static void draw_views(const App *app, int creature, float ox) {
     const Sim *s = app->sim;
     const Body *b = &s->bodies[creature];
     for (int k = 0; k < b->cell_count; k++) {
-        const BodyCell *cell = &s->plans[creature].cells[k];
+        const Cell *cell = &s->cells[creature].of[k];
         if (cell->type != CELL_EYE) continue;
         View v = sim_view(s, creature, k);
         Color color = SEES_COLORS[eye_sees(cell->setting)];
         float x, y, alpha = k == app->selected_part ? 0.28f : 0.13f;
-        body_cell_position(b, cell, &x, &y);
+        body_cell_position(b, cell->x, cell->y, &x, &y);
         Vector2 at = {x + ox, y};
         float from = (v.middle - v.half_width) * RAD2DEG, to = (v.middle + v.half_width) * RAD2DEG, line = fmaxf(0.08f, 1.5f / app->camera.zoom);
         int parts = 12 * eye_width(cell->setting);
@@ -751,15 +751,15 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
     }
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
-        float r = b->radius, bx = b->x + ox, by = b->y;
+        float r = body_reach(b), bx = b->x + ox, by = b->y;
         if (bx + r < lo.x || by + r < lo.y || bx - r > hi.x || by - r > hi.y) continue;
         // Creatures darken as they run out of energy
         float life = 0.45f + 0.55f * fminf(1.0f, (float)b->energy / (0.3f * (float)b->max_energy + 1));
         for (int k = 0; k < b->cell_count; k++) {
-            const BodyCell *g = &s->plans[i].cells[k];
+            const Cell *g = &s->cells[i].of[k];
             const CellDef *d = &CELL_DEFS[g->type];
             float x, y;
-            body_cell_position(b, g, &x, &y);
+            body_cell_position(b, g->x, g->y, &x, &y);
             x += ox;
             quad(q, x, y, 0.5f * b->co, 0.5f * b->si, (Color){(unsigned char)(d->r * life), (unsigned char)(d->g * life), (unsigned char)(d->b * life), 255});
             if (details && g->type == CELL_THRUSTER) {  // dark nozzle opposite to the push
@@ -779,7 +779,7 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
                 quad(q, x, y, 0.22f * b->co, 0.22f * b->si, (Color){5, 60, 66, 255});
             }
             if (details && g->type == CELL_MOUTH && g->setting >= DIET_BOTH) {
-                float half = jaws_size(g) / 2;
+                float half = jaws_size(g->setting) / 2;
                 quad(q, x, y, half * b->co, half * b->si, (Color){JAWS.r, JAWS.g, JAWS.b, 255});
             }
             if (details && g->type == CELL_EYE) {
@@ -794,10 +794,10 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
 
     if (sel >= 0) {
         const Body *b = &s->bodies[sel];
-        float w = fmaxf(0.25f, 2.0f / app->camera.zoom);
-        DrawRing((Vector2){b->x + ox, b->y}, b->radius + 0.5f, b->radius + 0.5f + w, 0, 360, 48, RAYWHITE);
+        float w = fmaxf(0.25f, 2.0f / app->camera.zoom), r = sim_radius(s, sel) + 0.5f;
+        DrawRing((Vector2){b->x + ox, b->y}, r, r + w, 0, 360, 48, RAYWHITE);
         float x, y;
-        body_cell_position(b, &s->plans[sel].cells[app->selected_part], &x, &y);
+        body_cell_position(b, s->cells[sel].of[app->selected_part].x, s->cells[sel].of[app->selected_part].y, &x, &y);
         DrawRectanglePro((Rectangle){x + ox, y, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
     }
 }
@@ -1086,7 +1086,7 @@ static Rectangle draw_cell(BodyLayout l, const BodyCell *cell, float turn) {
     if (cell->type == CELL_GRAB)
         DrawRectangleRec((Rectangle){r.x + r.width * 0.28f, r.y + r.height * 0.28f, r.width * 0.44f, r.height * 0.44f}, (Color){5, 60, 66, 255});
     if (cell->type == CELL_MOUTH && cell->setting >= DIET_BOTH) {
-        float size = jaws_size(cell) * r.width;
+        float size = jaws_size(cell->setting) * r.width;
         DrawRectangleRec((Rectangle){r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size}, JAWS);
     }
     if (cell->type == CELL_EYESPOT) {
@@ -1114,7 +1114,7 @@ static float turn_of(const Sim *s, int creature, int cell) {
 
 // The whole body. Clicking a part selects it.
 static void draw_body(App *app, int creature, Rectangle area) {
-    const BodyPlan *g = &app->sim->plans[creature];
+    const BodyPlan plan = sim_plan(app->sim, creature), *g = &plan;
     const Wiring *wiring = &app->sim->wirings[creature];
     const Signals *signals = &app->sim->signals[creature];
     BodyLayout l = fit_body(g, area, 16, 40);
@@ -1158,7 +1158,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
         "add: passes on the sum", "ReLU: negative becomes 0", "cosine", "tangent", "first input / all others", "first input x all others",
         "size, without the sign", "1 if above 0, else 0", "memory: follows slowly", "rhythm: swings", "random: changes at times"};
     const Sim *s = app->sim;
-    const BodyPlan *g = &s->plans[creature];
+    const BodyPlan plan = sim_plan(s, creature), *g = &plan;
     const Wiring *wiring = &s->wirings[creature];
     const BodyCell *part = &g->cells[app->selected_part];
     const CellDef *def = &CELL_DEFS[part->type];
@@ -1167,14 +1167,14 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     DrawText(TextFormat("Selected part: %s", def->name), (int)x, (int)*y, 10, RAYWHITE);
     *y += 18;
     *y += wrapped_text(def->description, x, *y, INSPECTOR_W - 32, DIM_TEXT) + 4;
-    info_row(x, y, "Health", TextFormat("%.0f %%", 100 * (1 - s->damage[creature].of[app->selected_part] / stats->toughness)));
+    info_row(x, y, "Health", TextFormat("%.0f %%", 100 * (1 - s->cells[creature].of[app->selected_part].damage / stats->toughness)));
     info_row(x, y, "Weight", TextFormat("%.1f", stats->mass));
     info_row(x, y, "Built for", TextFormat("%.1f energy", energy_value(s->prices[creature].of[part->type])));
     info_row(x, y, "Stores", TextFormat("%.0f energy", stats->storage));
     bool in_world = app->ancestor < 0;
     if (part->type == CELL_LEAF && in_world) {
         float px, py;
-        body_cell_position(&s->bodies[creature], part, &px, &py);
+        body_cell_position(&s->bodies[creature], part->x, part->y, &px, &py);
         info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
         info_row(x, y, "Offers now", TextFormat("%.2f energy/s", sim_leaf_income(s, px, py)));
     } else if (part->type == CELL_MOUTH) {
@@ -1184,7 +1184,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
             float bite = connected ? fmaxf(0, sim_input(s, creature, app->selected_part, INPUT_MAIN)) : g->traits[TRAIT_BITE];
             info_row(x, y, "Bites", TextFormat("at %.0f %%%s", 100 * bite, connected ? "" : " (default)"));
         }
-        info_row(x, y, "Digesting", TextFormat("%.1f of %.0f energy", energy_value(s->contents[creature].of[app->selected_part]), s->params.mouth_size));
+        info_row(x, y, "Digesting", TextFormat("%.1f of %.0f energy", energy_value(s->cells[creature].of[app->selected_part].content), s->params.mouth_size));
         info_row(x, y, "Open sides", TextFormat("%d of 4", open_sides(g, app->selected_part)));
     } else if (part->type == CELL_THRUSTER) {
         bool connected = wiring->connected >> app->selected_part & 1;
@@ -1207,7 +1207,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
                                           : TextFormat("%s, %d deg wide", DIRECTIONS[faces / 2], width));
     } else if (part->type == CELL_EYESPOT) {
         float px, py;
-        body_cell_position(&s->bodies[creature], part, &px, &py);
+        body_cell_position(&s->bodies[creature], part->x, part->y, &px, &py);
         if (in_world) info_row(x, y, "Light here", TextFormat("%.2f", sim_light(s, px, py)));
         info_row(x, y, "Faces", DIRECTIONS[part->setting]);
     }
@@ -1240,7 +1240,7 @@ static void draw_inspector(App *app) {
         return;
     }
     const Body *b = &s->bodies[sel];
-    const BodyPlan *g = &s->plans[sel];
+    const BodyPlan plan = sim_plan(s, sel), *g = &plan;
     // The height depends on the content, so the background uses the one from the last frame
     Rectangle box = {(float)(GetScreenWidth() - INSPECTOR_W - 12), 12, INSPECTOR_W, app->inspector.height};
     float x = box.x + 16, y = box.y + 14;
@@ -1334,7 +1334,7 @@ static void draw_network(App *app) {
         return;
     }
     const Sim *s = app->sim;
-    const BodyPlan *g = &s->plans[sel];
+    const BodyPlan plan = sim_plan(s, sel), *g = &plan;
     const Wiring *wiring = &s->wirings[sel];
     const Signals *signals = &s->signals[sel];
 
@@ -1448,7 +1448,8 @@ static void draw_timeline(App *app) {
         bool itself = at == count - 1, chosen = itself ? app->ancestor < 0 : app->ancestor == at;
         const Lineage *line = itself ? NULL : &app->timeline[at];
         Rectangle picture = {x, y, 46, 46};
-        draw_small_body(itself ? &app->last_seen.plans : &line->first, picture);
+        const BodyPlan seen = living_plan(&app->last_seen.bodies, &app->last_seen.cells, &app->last_seen.traits);
+        draw_small_body(itself ? &seen : &line->first, picture);
         bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), picture);
         if (chosen || hover) DrawRectangleLinesEx(picture, chosen ? 2 : 1, RAYWHITE);
         if (!itself) DrawText(">", (int)x + 50, (int)y + 18, 10, DIM_TEXT);

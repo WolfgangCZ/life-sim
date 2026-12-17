@@ -84,11 +84,11 @@ static float signal_of(const Sim *s, uint32_t id, int cell) {
 }
 static float in_mouth(const Sim *s, uint32_t id, int cell) {
     int i = find(s, id);
-    return i < 0 ? 0 : energy_value(s->contents[i].of[cell]);
+    return i < 0 ? 0 : energy_value(s->cells[i].of[cell].content);
 }
 static float damage_of(const Sim *s, uint32_t id, int cell) {
     int i = find(s, id);
-    return i < 0 ? 0 : s->damage[i].of[cell];
+    return i < 0 ? 0 : s->cells[i].of[cell].damage;
 }
 static float food_energy(const Sim *s) {
     float sum = 0;
@@ -190,7 +190,10 @@ static bool check_division(const Sim *s, char *says, int size) {
              reserve(s, 2), reserve(s, 3), s->births);
     bool copies = true;
     for (int i = 0; i < s->creature_count; i++)
-        if (s->bodies[i].generation == 1) copies &= !memcmp(&s->plans[i], &s->plans[find(s, 1)], sizeof(int) + sizeof s->plans[i].cells);
+        if (s->bodies[i].generation == 1) {
+            BodyPlan child = sim_plan(s, i), parent = sim_plan(s, find(s, 1));
+            copies &= child.count == parent.count && !memcmp(child.cells, parent.cells, sizeof child.cells);
+        }
     return s->births == 2 && copies && near_to(reserve(s, 1), 8.5f, 0.01f) && reserve(s, 2) == 22 && near_to(reserve(s, 3), 4.5f, 0.01f);
 }
 
@@ -203,7 +206,7 @@ static bool check_parting(const Sim *s, char *says, int size) {
     float large = 0, small = 0, damage = 0;
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
-        for (int k = 0; k < b->cell_count; k++) damage = fmaxf(damage, s->damage[i].of[k]);
+        for (int k = 0; k < b->cell_count; k++) damage = fmaxf(damage, s->cells[i].of[k].damage);
         if (b->parting_from) return false;
         if (b->generation == 0) continue;
         const Body *parent = body(s, b->cell_count > 1 ? 1 : 2);
@@ -263,7 +266,7 @@ static bool check_growing(const Sim *s, char *says, int size) {
     int one = 0, more = 0;
     for (int i = 0; i < s->creature_count; i++) {
         int normal = 0;
-        for (int k = 0; k < s->plans[i].count; k++) normal += s->plans[i].cells[k].type != CELL_SHELL;
+        for (int k = 0; k < s->bodies[i].cell_count; k++) normal += s->cells[i].of[k].type != CELL_SHELL;
         if (s->bodies[i].generation == 1) *(normal > 1 ? &more : &one) += 1;
     }
     snprintf(says, size, "36 single leaves had %d children with one normal cell and %d with more", one, more);
@@ -287,9 +290,9 @@ static bool check_new_life(const Sim *s, char *says, int size) {
         if (b->generation > 0) continue;
         arisen[(int)(b->x / WATER_TILE) * 3 / s->water_w]++;
         *(b->y > s->height / 2 ? &warm : &cold) += 1;
-        sizes[s->plans[i].count < 4 ? s->plans[i].count : 0]++;
+        sizes[s->bodies[i].cell_count < 4 ? s->bodies[i].cell_count : 0]++;
         wired += s->wirings[i].count > 0;
-        types |= 1 << s->plans[i].cells[0].type;
+        types |= 1 << s->cells[i].of[0].type;
     }
     snprintf(says, size, "%d in normal water, %d in empty, %d with three times the energy; %d in the warm half below, %d in the cold half above; %d, %d and %d with 1, 2 and 3 cells, %d with connections", arisen[0], arisen[1], arisen[2], warm, cold, sizes[1],
              sizes[2], sizes[3], wired);
@@ -390,7 +393,7 @@ static void setup_seabed(Sim *s) {
 }
 static bool check_seabed(const Sim *s, char *says, int size) {
     int mouths = 0;
-    for (int i = 0; i < s->creature_count; i++) mouths += s->plans[i].cells[0].type == CELL_MOUTH && s->bodies[i].x < 28;
+    for (int i = 0; i < s->creature_count; i++) mouths += s->cells[i].of[0].type == CELL_MOUTH && s->bodies[i].x < 28;
     float hungry = 7.5f - reserve(s, 3), leaf = 7.5f - reserve(s, 2);
     snprintf(says, size, "one mouth became %d; without food a mouth used %.1f energy, a leaf %.1f", mouths, hungry, leaf);
     return mouths >= 4 && near_to(body(s, 2)->y, 53, 1) && body(s, 3)->y > 63 && hungry < leaf / 3;
@@ -931,9 +934,9 @@ static bool check_lock(const Sim *s, char *says, int size) {
     for (int i = 0; i < s->creature_count; i++) {
         if (s->bodies[i].generation == 0) continue;
         born++;
-        locked += s->plans[i].traits[TRAIT_PACE] == 0.25f;
+        locked += s->traits[i].of[TRAIT_PACE] == 0.25f;
         for (int t = 0; t < TRAIT_COUNT; t++)
-            if (t != TRAIT_PACE) moved += s->plans[i].traits[t] != s->plans[find(s, 1)].traits[t];
+            if (t != TRAIT_PACE) moved += s->traits[i].of[t] != s->traits[find(s, 1)].of[t];
     }
     snprintf(says, size, "%d born, %d with the locked pace, %d other traits changed", born, locked, moved);
     return born > 20 && locked == born && moved > 3;
@@ -962,8 +965,8 @@ static void setup_worn(Sim *s) {
     PUT("L", 50, 10, 1);
     PUT("a>", 8, 30, 5);
     PUT("a>", 8, 50, 5);
-    s->damage[1].of[0] = 0.5f;
-    s->damage[3].of[1] = 0.5f;
+    s->cells[1].of[0].damage = 0.5f;
+    s->cells[3].of[1].damage = 0.5f;
 }
 static bool check_worn(const Sim *s, char *says, int size) {
     float leaf = reserve(s, 1) - 1, worn_leaf = reserve(s, 2) - 1, far = body(s, 3)->x - 8.5f, worn_far = body(s, 4)->x - 8.5f;
@@ -976,7 +979,7 @@ static void setup_regrowth(Sim *s) {
     PUT("LFa/..v", 10, 20, 70, .regrow = 1, .wires = {{0, 2, 1}, {2, 3, 1}});
     PUT("LFa/..v", 30, 20, 70, .wires = {{0, 2, 1}, {2, 3, 1}});
     PUT("LFa/..v", 50, 20, 70, .regrow = 0.05f, .wires = {{0, 2, 1}, {2, 3, 1}});
-    for (int i = 0; i < 3; i++) s->damage[i].of[2] = 1;
+    for (int i = 0; i < 3; i++) s->cells[i].of[2].damage = 1;
 }
 static bool check_regrowth(const Sim *s, char *says, int size) {
     int i = find(s, 1);
@@ -984,7 +987,7 @@ static bool check_regrowth(const Sim *s, char *says, int size) {
              i < 0 ? 0 : s->wirings[i].count, 50 - reserve(s, 1), body(s, 2)->cell_count, body(s, 3)->cell_count);
     // Two lost cells take 20 of the 70 along. Each new one costs 4 and 1 for growing.
     return body(s, 1)->cell_count == 4 && s->wirings[i].count == 2 && body(s, 1)->missing == 0 && near_to(reserve(s, 1), 40, 0.1f) &&
-           s->plans[i].cells[3].type == CELL_THRUSTER && body(s, 2)->cell_count == 2 && body(s, 3)->cell_count == 2;
+           s->cells[i].of[3].type == CELL_THRUSTER && body(s, 2)->cell_count == 2 && body(s, 3)->cell_count == 2;
 }
 
 // The costs are changed while a creature lives
