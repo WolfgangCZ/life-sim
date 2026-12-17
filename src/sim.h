@@ -60,6 +60,7 @@ typedef struct {
     float storage;     // what it adds to the reserve the creature can hold
     float mass;
     float toughness;   // damage it withstands
+    float sunburn;     // share of the light damage it takes, see Params.sunburn
 } CellStats;
 
 typedef struct {
@@ -189,17 +190,38 @@ typedef struct {
 // An ocean seen from the side, with light from above, or flat water seen from above, with lights in it
 typedef enum { WORLD_OCEAN, WORLD_FLAT, WORLD_KIND_COUNT } WorldKind;
 
-#define MAX_LIGHTS 8
-// A spot shines from one point, a bar from a line, a ring from a circle. Light fades with the distance from the nearest point of it.
-typedef enum { LIGHT_SPOT, LIGHT_BAR, LIGHT_RING, LIGHT_SHAPES } LightShape;
+#define MAX_LIGHTS 16
+// A spot shines from one point, a bar from a line, a ring from a circle, a box from all of a rectangle. Light fades with
+// the distance from the nearest point of it.
+typedef enum { LIGHT_SPOT, LIGHT_BAR, LIGHT_RING, LIGHT_BOX, LIGHT_SHAPES } LightShape;
 typedef struct {
-    float x, y;             // its middle
+    float x, y;             // its middle, or the middle of the circle it goes around
     float strength, reach;  // these multiply Params.light and light_depth
     int32_t shape;          // LightShape
-    float size;             // bar: its length, ring: its radius
-    float angle;            // bar: in degrees, clockwise on the screen from the right
-    float ux, uy;           // the direction of angle, see light_aim
+    float size;             // bar and box: its length, ring: its radius
+    float angle;            // bar and box: in degrees, clockwise on the screen from the right
+    float width;            // box: how wide it is across the angle
+    float orbit;            // radius of the circle it goes around; 0: it stays
+    float orbit_time;       // seconds for one round, clockwise; below 0 the other way
+    // Worked out by sim_place_lights: the direction of angle and where it is now
+    float ux, uy, cx, cy;
 } Light;
+
+// Currents and whirls drawn by hand, each on its own, so that they can be changed later. Water flows in from both sides
+// and back, so nothing piles up. A swinging one turns around and back within its swing time, like a tide.
+#define MAX_STREAMS 32
+typedef enum { STREAM_LINE, STREAM_WHIRL, STREAM_KINDS } StreamKind;
+typedef struct {
+    int32_t kind;          // StreamKind
+    float x0, y0, x1, y1;  // a line flows from the first point to the second; a whirl turns around the first
+    float width;           // line: how far to the sides it reaches; whirl: its radius, fastest at 0.7 of it
+    float speed;           // whirl: clockwise on the screen, below 0 the other way
+    float swing;           // seconds for once back and forth; 0: steady
+} Stream;
+
+// Warm places drawn by hand, on top of the heat of the vents or lights. Heat is not energy, see Sim.heat.
+#define MAX_HEAT_SPOTS 16
+typedef struct { float x, y, radius, strength; } HeatSpot;
 
 typedef struct {
     WorldKind world;      // set it with sim_set_world
@@ -217,6 +239,11 @@ typedef struct {
     float vent_x[MAX_VENTS];
     float vent_strength[MAX_VENTS];  // multiplies flow and heat above this vent
     float heat_reach;     // how high above a vent the water is warm, or how far around the light in a flat world
+    float day;            // seconds of a day and a night together; all light follows it. 0: always day.
+    Stream streams[MAX_STREAMS];  // change them with sim_streams_changed afterwards
+    int32_t stream_count;
+    HeatSpot heat_spots[MAX_HEAT_SPOTS];
+    int32_t heat_spot_count;
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
     // Both multiply what the DNA of the parent says. The chance is the share of children that are changed. The impact,
@@ -229,6 +256,10 @@ typedef struct {
     int32_t newcomers;    // 1: creatures arise by themselves, 0: they do not, whatever the numbers below say
     float new_life;       // creatures that arise by themselves per minute and 1000 energy in cold water
     float new_life_cells; // the largest of them have this many cells
+    float new_life_min_cells;  // and the smallest this many
+    float new_life_wiring;     // they have up to this many random connections per cell; at 0 none at all
+    uint32_t new_life_types;   // bit t: their cells can be of type t
+    float new_life_until;      // none arise while there are this many creatures or more; below 1: no limit
     float heat_boost;     // how many times more arise at full heat, on top of that
 
     CellStats cells[CELL_TYPE_COUNT];
@@ -242,7 +273,8 @@ typedef struct {
     float leaf_rate;      // share of the tile's energy a leaf takes per second in light 1
     float water_spread;   // share of a difference between tiles levelled out per second
     float wear;           // damage per second to a cell with all four sides open to the water; a cell of its own body on a side keeps a quarter out
-    float ageing;         // how much that grows per second of age
+    float sunburn;        // more of it in light 1, for a cell type that takes all of the light damage; it comes in the same way
+    float ageing;         // how much the wear grows per second of age
     float heal_rate;      // damage healed per second and cell
     float heal_cost;      // energy for healing a cell completely, as a share of what building it costs
     float pace_range;     // pace of the fastest bodies; the slowest have the inverse. Upkeep grows with its square
@@ -367,8 +399,9 @@ typedef struct {
     // Stream function at the tile corners. Water flows along its contour lines, so it can neither
     // pile up nor run out anywhere. The flow through a tile side is the difference of its ends.
     float stream[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];
-    float drawn[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];  // the part of it that was drawn by hand, see sim_draw_current
-    bool has_drawn;
+    float drawn[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];  // the part of it from Params.streams that do not swing
+    bool has_drawn;  // some streams are there
+    float daylight;  // 0 to 1: how much of the light shines now, see Params.day
 } Sim;
 
 typedef struct {
@@ -399,13 +432,14 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
 bool sim_set_stone(Sim *s, const uint8_t *map);
 // The same along a line, as wide as a brush. A radius of 0 is one tile.
 bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone);
-// Makes the water along a line flow in its direction, on top of the currents that are there anyway. It returns on both
-// sides. Drawing again does not add up. A speed of 0 calms what was drawn there.
-void sim_draw_current(Sim *s, float x0, float y0, float x1, float y1, float radius, float speed);
-// Makes the water turn around a point, clockwise on the screen if the speed is above 0, the other way if below.
-// Each whirl adds to what is there.
-void sim_draw_whirl(Sim *s, float x, float y, float radius, float speed);
-void sim_clear_drawn(Sim *s);
+// Adds a stream to Params.streams and makes the water flow so: along a line in its direction, or around a point,
+// clockwise on the screen if the speed is above 0. Returns its number, or -1 if there are too many.
+int sim_add_current(Sim *s, float x0, float y0, float x1, float y1, float width, float speed);
+int sim_add_whirl(Sim *s, float x, float y, float radius, float speed);
+void sim_streams_changed(Sim *s);  // after Params.streams were changed, moved or removed
+void sim_clear_drawn(Sim *s);      // removes all streams
+// Works out where the lights are now and how bright the day is. sim_step does it; call it after changing lights.
+void sim_place_lights(Sim *s);
 void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
 // For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
 bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
@@ -421,6 +455,7 @@ SimStats sim_stats(const Sim *s);
 int sim_threads(const Sim *s);
 float sim_radius(const Sim *s, int creature);  // how far its cells reach from its middle
 int sim_open_sides(const Sim *s, int creature, int cell);  // how many of its four sides have no cell of its own body beside them
+float sim_cell_wear(const Sim *s, int creature, int cell);  // damage per second from the water, the light and age, before healing
 // A living body in the form in which the DNA describes one: a copy, for everything that is not in a hurry
 BodyPlan living_plan(const Body *b, const Cells *cells, const Traits *traits);
 BodyPlan sim_plan(const Sim *s, int creature);
@@ -446,20 +481,35 @@ static inline float light_left(float away, float reach) {
     return left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left;
 }
 
-// Sets the direction of a light from its angle. sim_step does it for all lights.
-static inline void light_aim(Light *l) {
+// Sets the direction of a light from its angle, and its place now from the circle it goes around. sim_place_lights
+// does it for all lights.
+static inline void light_aim(Light *l, double time) {
     l->ux = cosf(l->angle * 0.0174532925f);
     l->uy = sinf(l->angle * 0.0174532925f);
+    l->cx = l->x;
+    l->cy = l->y;
+    if (l->orbit > 0 && l->orbit_time != 0) {
+        double turns = time / l->orbit_time;
+        float a = (float)(6.283185307179586 * (turns - floor(turns)));
+        l->cx += l->orbit * cosf(a);
+        l->cy += l->orbit * sinf(a);
+    }
 }
+
+static inline float clamp_half(float v, float half) { return v < -half ? -half : v > half ? half : v; }
 
 // (dx, dy) goes in as where a place lies from the middle of a light, and comes out as where it lies from the nearest
 // point of the light
 static inline void light_offset(const Light *l, float *dx, float *dy) {
     if (l->shape == LIGHT_BAR) {
-        float along = *dx * l->ux + *dy * l->uy, half = 0.5f * l->size;
-        along = along < -half ? -half : along > half ? half : along;
+        float along = clamp_half(*dx * l->ux + *dy * l->uy, 0.5f * l->size);
         *dx -= along * l->ux;
         *dy -= along * l->uy;
+    } else if (l->shape == LIGHT_BOX) {
+        float along = clamp_half(*dx * l->ux + *dy * l->uy, 0.5f * l->size);
+        float across = clamp_half(-*dx * l->uy + *dy * l->ux, 0.5f * l->width);
+        *dx -= along * l->ux - across * l->uy;
+        *dy -= along * l->uy + across * l->ux;
     } else if (l->shape == LIGHT_RING) {
         float d = sqrtf(*dx * *dx + *dy * *dy);
         if (d < 1e-6f) {  // the very middle: all of the ring is as far
@@ -472,18 +522,18 @@ static inline void light_offset(const Light *l, float *dx, float *dy) {
     }
 }
 
-// Full strength at the surface, or at each light of a flat world, fading to nothing at light_depth
+// Full strength at the surface, or at each light of a flat world, fading to nothing at light_depth. At night less.
 static inline float sim_light(const Sim *s, float x, float y) {
     const Params *p = &s->params;
-    if (p->world == WORLD_OCEAN) return p->light * light_left(y, p->light_depth);
+    if (p->world == WORLD_OCEAN) return p->light * light_left(y, p->light_depth) * s->daylight;
     float sum = 0;
     for (int i = 0; i < p->light_count; i++) {
         const Light *l = &p->lights[i];
-        float dx = wrap_delta(x - l->x, s->width), dy = wrap_delta(y - l->y, s->wrap_h);
+        float dx = wrap_delta(x - l->cx, s->width), dy = wrap_delta(y - l->cy, s->wrap_h);
         light_offset(l, &dx, &dy);
         sum += l->strength * light_left(sqrtf(dx * dx + dy * dy), p->light_depth * l->reach);
     }
-    return p->light * sum;
+    return p->light * sum * s->daylight;
 }
 
 // How much of that light is left at a place after the cells it passed on its way there: 1 where nothing was in the way

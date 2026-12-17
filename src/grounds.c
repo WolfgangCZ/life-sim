@@ -365,6 +365,46 @@ static bool check_new_life(const Sim *s, char *says, int size) {
     return arisen[0] > 8 && arisen[1] <= 2 && arisen[2] > 1.5f * arisen[0] && cold > 5 && warm > 1.8f * cold && !sizes[0] && sizes[1] && sizes[2] && sizes[3] && wired && (types & (types - 1));
 }
 
+// Enough water for about a hundred newcomers in this time, but the limit is 25. Nobody divides or dies.
+static void setup_newcomer_limit(Sim *s) {
+    s->params.new_life = 100;
+    s->params.new_life_until = 25;
+    s->params.thrust = 0;
+    s->params.locked |= 1u << TRAIT_DIVIDE_AT;  // a full reserve, which none of them reaches without light
+    s->params.locked_traits[TRAIT_DIVIDE_AT] = 1;
+}
+static bool check_newcomer_limit(const Sim *s, char *says, int size) {
+    snprintf(says, size, "%ld arose, %d creatures now, limit 25", s->arisen, s->creature_count);
+    return s->arisen == 25 && s->creature_count == 25;
+}
+
+// Only leaves and thrusters, of 2 to 4 cells, without any connection
+static void setup_newcomer_kinds(Sim *s) {
+    s->params.new_life = 100;
+    s->params.new_life_min_cells = 2;
+    s->params.new_life_cells = 4;
+    s->params.new_life_wiring = 0;
+    s->params.new_life_types = 1u << CELL_LEAF | 1u << CELL_THRUSTER;
+    s->params.thrust = 0;
+}
+static bool check_newcomer_kinds(const Sim *s, char *says, int size) {
+    int sizes[MAX_BODY_CELLS + 1] = {0}, wired = 0, others = 0, leaves = 0, thrusters = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        sizes[s->bodies[i].cell_count]++;
+        wired += s->wirings[i].count > 0;
+        for (int k = 0; k < s->bodies[i].cell_count; k++) {
+            int type = s->cells[i].of[k].type;
+            leaves += type == CELL_LEAF;
+            thrusters += type == CELL_THRUSTER;
+            others += type != CELL_LEAF && type != CELL_THRUSTER;
+        }
+    }
+    int outside = s->creature_count - sizes[2] - sizes[3] - sizes[4];
+    snprintf(says, size, "%d arose: %d, %d and %d with 2, 3 and 4 cells, %d of another size; %d leaves, %d thrusters, %d other cells; %d with connections",
+             s->creature_count, sizes[2], sizes[3], sizes[4], outside, leaves, thrusters, others, wired);
+    return s->creature_count > 30 && sizes[2] && sizes[3] && sizes[4] && !outside && leaves && thrusters && !others && !wired;
+}
+
 // --- Movement -------------------------------------------------------------
 static void setup_weight(Sim *s) {
     PUT("a>", 8, 12, 5);
@@ -782,8 +822,8 @@ static bool check_light_shapes(const Sim *s, char *says, int size) {
 static void setup_whirls(Sim *s) {
     sim_set_world(s, WORLD_FLAT);
     s->params.flow = 0;
-    sim_draw_whirl(s, 28, 48, 12, 4);
-    sim_draw_whirl(s, 68, 48, 12, -4);
+    sim_add_whirl(s, 28, 48, 12, 4);
+    sim_add_whirl(s, 68, 48, 12, -4);
     feed(s, 28, 40, 4);
     feed(s, 68, 40, 4);
 }
@@ -874,21 +914,108 @@ static bool check_currents(const Sim *s, char *says, int size) {
     return eddies >= 4 && left < -0.5f && right > 0.5f && fastest < 8;
 }
 
-// Nothing flows here by itself. The second and the third current are the same, but the third was calmed again.
+// Nothing flows here by itself. The third current was removed again, the fourth made twice as fast after it was drawn.
 static void setup_drawn(Sim *s) {
     sim_set_world(s, WORLD_FLAT);
-    sim_draw_current(s, 30, 12, 76, 12, 8, 4);
-    sim_draw_current(s, 66, 48, 20, 48, 8, 4);
-    sim_draw_current(s, 66, 48, 20, 48, 8, 4);  // again, which must not make it faster
-    sim_draw_current(s, 66, 84, 20, 84, 8, 4);
-    for (int i = 0; i < 10; i++) sim_draw_current(s, 70, 84, 26, 84, 14, 0);
-    for (int i = 0; i < 3; i++) feed(s, 48, 12 + 36.0f * i, 4);
+    s->params.flow = 0;
+    sim_add_current(s, 30, 10, 76, 10, 8, 4);
+    sim_add_current(s, 66, 34, 20, 34, 8, 4);
+    sim_add_current(s, 66, 58, 20, 58, 8, 4);
+    int changed = sim_add_current(s, 30, 82, 76, 82, 8, 4);
+    s->params.streams[2] = s->params.streams[--s->params.stream_count];  // removed: the last one takes its place
+    s->params.streams[changed == 3 ? 2 : changed].speed = 8;
+    sim_streams_changed(s);
+    for (int i = 0; i < 4; i++) feed(s, 48, 10 + 24.0f * i, 4);
 }
 static bool check_drawn(const Sim *s, char *says, int size) {
-    if (s->food_count != 3) return false;
-    float right = s->food[0].x - 48, left = s->food[1].x - 48, calm = s->food[2].x - 48;
-    snprintf(says, size, "drawn to the right: food moved %+.1f, to the left twice: %+.1f, calmed again: %+.1f", right, left, calm);
-    return right > 12 && right < 24 && left < -12 && left > -24 && fabsf(calm) < 1;
+    if (s->food_count != 4) return false;
+    float right = s->food[0].x - 48, left = s->food[1].x - 48, removed = s->food[2].x - 48, faster = s->food[3].x - 48;
+    snprintf(says, size, "food moved %+.1f to the right, %+.1f to the left, %+.1f where a current was removed, %+.1f where one was made twice as fast",
+             right, left, removed, faster);
+    return right > 12 && right < 24 && left < -12 && left > -24 && fabsf(removed) < 1 && faster > 1.4f * right;
+}
+
+// The same current twice, longer than half the world, and the lower one swings: it turns around and back every 2
+// seconds, so its food goes nowhere
+static void setup_swing(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    sim_add_current(s, 16, 24, 80, 24, 8, 4);
+    int k = sim_add_current(s, 16, 72, 80, 72, 8, 4);
+    s->params.streams[k].swing = 2;
+    sim_streams_changed(s);
+    feed(s, 32, 24, 4);
+    feed(s, 32, 72, 4);
+}
+static bool check_swing(const Sim *s, char *says, int size) {
+    if (s->food_count != 2) return false;
+    float steady = s->food[0].x - 32, swinging = s->food[1].x - 32;
+    snprintf(says, size, "food moved %+.1f along the steady current, %+.1f along the swinging one", steady, swinging);
+    return steady > 8 && fabsf(swinging) < 0.3f * steady;
+}
+
+// A heat spot on the left: newcomers arise more often there, as above warm vents
+static void setup_heat_spot(Sim *s) {
+    s->params.new_life = 10;
+    s->params.new_life_cells = 1;
+    s->params.heat_boost = 10;
+    s->params.water_spread = 0;
+    s->params.thrust = 0;
+    s->params.heat_spot_count = 1;
+    s->params.heat_spots[0] = (HeatSpot){.x = 32, .y = 32, .radius = 28, .strength = 1};
+}
+static bool check_heat_spot(const Sim *s, char *says, int size) {
+    int near = 0, far = 0;
+    for (int i = 0; i < s->creature_count; i++) *(s->bodies[i].x < s->width / 2 ? &near : &far) += 1;
+    snprintf(says, size, "%d arose in the half with the heat spot, %d in the other half", near, far);
+    return far > 5 && near > 1.8f * far;
+}
+
+// A light goes around a circle. The leaf on the circle is lit when it passes, the one in its middle never.
+static void setup_orbit(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    s->params.light = 1;
+    s->params.light_depth = 10;
+    s->params.lights[0] = (Light){.x = 48, .y = 48, .strength = 1, .reach = 1, .orbit = 24, .orbit_time = 4};
+    PUT("L", 72, 48, 1);
+    PUT("L", 48, 48, 1);
+}
+static bool check_orbit(const Sim *s, char *says, int size) {
+    float on = reserve(s, 1) - 1, middle = reserve(s, 2) - 1;
+    snprintf(says, size, "the leaf on the circle gained %.2f, the one in its middle %.2f", on, middle);
+    return on > 0.1f && middle < 0.01f;
+}
+
+// A box shines evenly from all of it: leaves at its corner and in its middle get the same, beside it less
+static void setup_box(Sim *s) {
+    sim_set_world(s, WORLD_FLAT);
+    s->params.flow = 0;
+    s->params.light = 1;
+    s->params.light_depth = 16;
+    s->params.lights[0] = (Light){.x = 48, .y = 48, .strength = 1, .reach = 1, .shape = LIGHT_BOX, .size = 40, .width = 20, .angle = 0};
+    PUT("L", 48, 48, 1);
+    PUT("L", 31, 41, 1);  // near a corner, inside
+    PUT("L", 48, 66, 1);  // 8 below its edge
+}
+static bool check_box(const Sim *s, char *says, int size) {
+    float middle = reserve(s, 1) - 1, corner = reserve(s, 2) - 1, beside = reserve(s, 3) - 1;
+    snprintf(says, size, "leaves gained %.2f in the middle of the box, %.2f in its corner, %.2f beside it", middle, corner, beside);
+    return middle > 0.1f && near_to(corner, middle, 0.1f * middle) && beside > 0.2f * middle && beside < 0.8f * middle;
+}
+
+// Days of 20 seconds, after 10 it is midnight. The leaf gains about half of what it would in a day without night.
+static void setup_day(Sim *s) {
+    s->params.light = 1;
+    s->params.day = 20;
+    PUT("L", 32, 4, 1);
+}
+static bool check_day(const Sim *s, char *says, int size) {
+    // What it would take in 10 s at noon, from the water as it was at the start
+    const Params *p = &s->params;
+    float gained = reserve(s, 1) - 1, all_day = p->leaf_rate * p->light * light_left(body(s, 1)->y, p->light_depth) * 32 * 10;
+    snprintf(says, size, "light now %.2f of noon; the leaf gained %.2f, about %.2f in a day without night", s->daylight, gained, all_day);
+    return s->daylight < 0.02f && gained > 0.3f * all_day && gained < 0.7f * all_day;
 }
 
 // --- Holding --------------------------------------------------------------
@@ -1232,6 +1359,26 @@ static bool check_exposure(const Sim *s, char *says, int size) {
            coated == 0 && near_to(coat, 0.3f, 0.08f) && cost_block < 0.5f * cost_alone && cost_coat < 0.2f * cost_block;
 }
 
+// The same neuron in the light, in the dark and inside a ring of leaves, and a leaf in the light. Only the light wears.
+static void setup_sunburn(Sim *s) {
+    s->params.light = 1;
+    s->params.light_depth = 30;  // dark from 30 down
+    s->params.sunburn = 0.03f;
+    PUT("a", 6, 4, 5);
+    PUT("a", 6, 50, 5);
+    PUT("L", 16, 4, 5);
+    PUT("LLL/LaL/LLL", 34, 4, 5);
+    PUT("u", 24, 4, 5);
+}
+static bool check_sunburn(const Sim *s, char *says, int size) {
+    float lit = damage_of(s, 1, 0), dark = damage_of(s, 2, 0), leaf = damage_of(s, 3, 0), inside = damage_of(s, 4, 4), spot = damage_of(s, 5, 0), ring = 0;
+    for (int k = 0; k < 9; k++) ring += k == 4 ? 0 : damage_of(s, 4, k);
+    snprintf(says, size, "damage in 20 s of a neuron: in the light %.2f, in the dark %.2f, inside leaves %.2f; in the light of a leaf %.2f, an eyespot %.2f, the leaves around %.2f",
+             lit, dark, inside, leaf, spot, ring);
+    // Light about 0.85 where they are: 0.03 * 0.85 * 20 s
+    return near_to(lit, 0.5f, 0.2f) && dark == 0 && inside == 0 && leaf == 0 && spot == 0 && ring == 0;
+}
+
 // The costs are changed while a creature lives
 static void setup_costs(Sim *s) {
     put(s, (Spec){.shape = "LF#", .x = 32, .y = 60, .energy = 50});
@@ -1266,6 +1413,8 @@ const Ground GROUNDS[] = {
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
     {"Wired in", "A new cell often comes with a connection to the cell it grew from.", 160, 160, 1, setup_wired_in, check_wired_in},
     {"New life", "Small random creatures arise by themselves, more where the water is rich or warm.", 192, 64, 10, setup_new_life, check_new_life},
+    {"Newcomer limit", "Newcomers stop arising when the world has as many creatures as the limit.", 96, 64, 5, setup_newcomer_limit, check_newcomer_limit},
+    {"Newcomer kinds", "Newcomers have only the sizes, connections and cell types that were chosen.", 128, 64, 5, setup_newcomer_kinds, check_newcomer_kinds},
     {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},
     {"Push", "Half the push moves half as far and costs less.", 64, 64, 10, setup_push, check_push},
     {"Spin", "A thruster beside the centre of mass makes the body spin.", 64, 64, 4, setup_spin, check_spin},
@@ -1292,9 +1441,14 @@ const Ground GROUNDS[] = {
     {"Flat world", "One light in the middle attracts those that steer by it. Nothing sinks.", 96, 96, 20, setup_flat, check_flat},
     {"Whirl", "In a flat world the water can turn around the light.", 96, 96, 5, setup_whirl, check_whirl},
     {"Random currents", "In a flat world there can be many eddies instead, which slowly change.", 96, 96, 8, setup_currents, check_currents},
-    {"Drawn currents", "Water flows where it was drawn, at the speed that was chosen, until it is calmed.", 96, 96, 5, setup_drawn, check_drawn},
+    {"Drawn currents", "Water flows where a current was drawn, at its speed, and stops when it is removed. It can be changed later.", 96, 96, 5, setup_drawn, check_drawn},
     {"Drawn whirls", "The water turns around a whirl that was drawn, each the way it was drawn.", 96, 96, 3, setup_whirls, check_whirls},
+    {"Swinging current", "A swinging current turns around and back again, so what it carries stays where it was.", 96, 96, 4, setup_swing, check_swing},
+    {"Heat spot", "Newcomers arise more often around a heat spot.", 128, 64, 10, setup_heat_spot, check_heat_spot},
     {"Light shapes", "A bar shines from a line, a ring from a circle. In the middle of the ring it is darker.", 96, 96, 2, setup_light_shapes, check_light_shapes},
+    {"Light box", "A box shines evenly from all of it, so its corner is as bright as its middle.", 96, 96, 2, setup_box, check_box},
+    {"Moving light", "A light that goes around a circle lights what is on the circle, not its middle.", 96, 96, 8, setup_orbit, check_orbit},
+    {"Day and night", "With days of 20 seconds it is midnight after 10, and a leaf gets about half the light.", 64, 64, 10, setup_day, check_day},
     {"Vents", "Any number of vents, each as strong as it is set.", 192, 96, 4, setup_vents, check_vents},
     {"Top and bottom", "Where the top and the bottom meet, bodies, contacts and light go across, as at the sides.", 64, 64, 8, setup_wrap, check_wrap},
     {"Towing", "A grab cell pulls another creature along, until something pulls harder.", 64, 64, 4, setup_towing, check_towing},
@@ -1316,6 +1470,7 @@ const Ground GROUNDS[] = {
     {"Locked body", "With the body locked, children get the DNA string of their parent. Only their traits change.", 64, 64, 2, setup_lock_body, check_lock_body},
     {"Worn cells", "Cells that are half broken still do three quarters of their work.", 64, 64, 5, setup_worn, check_worn},
     {"Exposure", "The water wears a cell through its open sides. Covered by its own body it is safe, and a shell outside hardly minds.", 64, 64, 30, setup_exposure, check_exposure},
+    {"Sunburn", "Light burns a cell through its open sides. Leaves and eyespots soak it up, and cells inside them are safe.", 64, 64, 20, setup_sunburn, check_sunburn},
     {"Regrowth", "Lost cells grow back with their connections, if the DNA says so.", 64, 64, 12, setup_regrowth, check_regrowth},
 };
 const int GROUND_COUNT = sizeof GROUNDS / sizeof GROUNDS[0];

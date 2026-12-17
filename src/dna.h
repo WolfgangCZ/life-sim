@@ -117,7 +117,9 @@ static inline bool has_input(int type, int input) {
 }
 
 Dna dna_random(uint64_t *rng, int length);
-Dna dna_random_body(uint64_t *rng, int cells, int wires);  // random genes for that many, without any useless bits
+// Random genes for that many, without any useless bits. The cells are of the types in types (bit t for type t; with all of
+// them, the type bits are random like the rest). Without links, cell genes bring no connection, so only the wire genes make some.
+Dna dna_random_body(uint64_t *rng, int cells, int wires, uint32_t types, bool links);
 // impact: how many changes, and how far traits move. With string_kept, every change moves a trait and the string stays as it is.
 void dna_mutate(uint64_t *rng, Dna *dna, float impact, bool string_kept);
 // Any DNA can be read, but it may describe no cells at all

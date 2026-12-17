@@ -118,8 +118,13 @@ static void test_world(int width, int height, int steps, TerrainKind terrain) {
     terrain_build(single, terrain);
     for (int i = 0; i < 12 && terrain == TERRAIN_WILD; i++) {  // strong ones, also over stone, edges and each other
         float x = width * 0.09f * i, y = height * (i % 4) / 3.0f;
-        sim_draw_current(s, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
-        sim_draw_current(single, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
+        int k = sim_add_current(s, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
+        sim_add_current(single, x, y, x + 40 - 7 * i, y + 30, 10.0f + i, 8);
+        if (i % 3 == 0) {  // and some swing
+            s->params.streams[k].swing = single->params.streams[k].swing = 3.0f + i;
+            sim_streams_changed(s);
+            sim_streams_changed(single);
+        }
     }
     sim_spawn_random(s, creatures);
     sim_spawn_random(single, creatures);
@@ -501,7 +506,14 @@ static void test_save(void) {
     sim_set_wrap(a, true);
     sim_reset(a, 9, 260, 160, 0);
     terrain_build(a, TERRAIN_MAP);
-    sim_draw_whirl(a, 60, 40, 20, 5);
+    int whirl = sim_add_whirl(a, 60, 40, 20, 5);
+    a->params.streams[whirl].swing = 4;  // what swings, how far the day is and where a moving light is must go on alike
+    sim_streams_changed(a);
+    a->params.day = 30;
+    a->params.lights[0].orbit = 20;
+    a->params.lights[0].orbit_time = 7;
+    a->params.heat_spot_count = 1;
+    a->params.heat_spots[0] = (HeatSpot){100, 80, 30, 1};
     sim_spawn_random(a, 500);
     for (int i = 0; i < 100; i++) sim_step(a);
     size_t size = 0;

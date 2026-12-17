@@ -14,26 +14,26 @@
 #define TAU 6.28318530718f
 
 const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
-    //                  name      upkeep build  storage weight toughness  color
-    [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.1f, 1.0f},  70, 200,  90,
+    //                  name      upkeep build  storage weight toughness sunburn  color
+    [CELL_LEAF]     = {"Leaf",     {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 0.0f},  70, 200,  90,
         "Takes energy from the water around it, but only in the light. Crowded leaves drain the same spot and all get less."},
-    [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f}, 235, 160,  60,
+    [CELL_MOUTH]    = {"Mouth",    {0.01f, 4.0f, 15.0f, 1.5f, 1.0f, 1.0f}, 235, 160,  60,
         "Eats food it finds and pieces it bites off other creatures. The better it is at one, the worse at the other. When full, it stops eating. Heavy enough to sink."},
-    [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.1f, 1.0f},  90, 190, 250,
+    [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f},  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. One input sets how hard; a negative one reverses it. The other turns it."},
-    [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 200, 120, 235,
+    [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 200, 120, 235,
         "Combines the signals it receives with its function and passes on the result."},
-    [CELL_SHELL]    = {"Shell",    {0.01f, 2.0f,  0.0f, 3.0f, 5.0f}, 150, 158, 170,
+    [CELL_SHELL]    = {"Shell",    {0.01f, 2.0f,  0.0f, 3.0f, 5.0f, 1.0f}, 150, 158, 170,
         "Withstands much more damage than other cells and costs little, but is heavy and stores no energy."},
-    [CELL_FAT]      = {"Fat",      {0.03f, 4.0f, 60.0f, 0.9f, 1.0f}, 245, 228, 140,
+    [CELL_FAT]      = {"Fat",      {0.03f, 4.0f, 60.0f, 0.9f, 1.0f, 1.0f}, 245, 228, 140,
         "Stores much more energy than other cells, and is the only one that floats. Reports how full the reserve of the creature is."},
-    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f}, 235,  70,  80,
+    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
-    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.1f, 1.0f}, 236, 242, 248,
+    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 236, 242, 248,
         "Sees food or creatures, also through its own body. The narrower its view, the farther it sees."},
-    [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.1f, 1.0f},  20, 165, 165,
+    [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f},  20, 165, 165,
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
-    [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.1f, 1.0f},  95,  90, 215,
+    [CELL_EYESPOT]  = {"Eyespot",  {0.01f, 4.0f, 15.0f, 1.1f, 1.0f, 0.0f},  95,  90, 215,
         "Senses how bright it is, and in which direction the light comes from, measured from the side with the yellow spot. Sees nothing else."},
 };
 
@@ -46,10 +46,11 @@ Params sim_normal_params(WorldKind world) {
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
         .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
                           [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
-        .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .heat_boost = 100.0f, .heat_reach = 80.0f,
+        .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .new_life_min_cells = 1, .new_life_wiring = 1,
+        .new_life_types = (1u << CELL_TYPE_COUNT) - 1, .new_life_until = 0, .heat_boost = 100.0f, .heat_reach = 80.0f,
         .push_upkeep = 0.09f, .wire_upkeep = 0.01f, .divide_cost = 1.0f, .digest_cost = 0.1f,
         .digest_rate = 1.0f, .mouth_size = 10.0f, .leaf_rate = 0.012f, .water_spread = 0.1f,
-        .wear = 0.004f, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
+        .wear = 0.004f, .sunburn = 0, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
         .pace_range = 5.0f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
         .sight = 12.0f, .sight_cost = 0.06f,
@@ -1052,21 +1053,30 @@ static void update_shade(Sim *s) {
     jobs_run(s->jobs, s->grid_h, 16, clear_lamps, s);
     for (int i = 0; i < s->params.light_count; i++) {
         // A bar or a ring casts shade as a row of spots along it, one every SHADE_SPOTS_APART at most
+        // A box as rows of such spots, as many across as fit
         const Light *l = &s->params.lights[i];
-        int spots = 1;
-        if (l->shape == LIGHT_BAR) spots = clampi((int)(l->size / SHADE_SPOTS_APART) + 1, 2, SHADE_SPOTS_MOST);
+        int spots = 1, across = 1;
+        if (l->shape == LIGHT_BAR || l->shape == LIGHT_BOX) spots = clampi((int)(l->size / SHADE_SPOTS_APART) + 1, 2, SHADE_SPOTS_MOST);
+        if (l->shape == LIGHT_BOX) {
+            across = clampi((int)(l->width / SHADE_SPOTS_APART) + 1, 1, SHADE_SPOTS_MOST / spots > 1 ? SHADE_SPOTS_MOST / spots : 1);
+            spots *= across;
+        }
         if (l->shape == LIGHT_RING) spots = clampi((int)(TAU * l->size / SHADE_SPOTS_APART) + 1, 6, SHADE_SPOTS_MOST);
         for (int k = 0; k < spots; k++) {
             Light spot = *l;
             spot.shape = LIGHT_SPOT;
-            if (l->shape == LIGHT_BAR) {
-                float along = l->size * ((float)k / (spots - 1) - 0.5f);
-                spot.x = l->x + along * l->ux;
-                spot.y = l->y + along * l->uy;
+            spot.x = l->cx;
+            spot.y = l->cy;
+            if (l->shape == LIGHT_BAR || l->shape == LIGHT_BOX) {
+                int rows = spots / across, row = k % rows, column = k / rows;
+                float along = l->size * ((float)row / (rows - 1) - 0.5f);
+                float side = across > 1 ? l->width * ((float)column / (across - 1) - 0.5f) : 0;
+                spot.x += along * l->ux - side * l->uy;
+                spot.y += along * l->uy + side * l->ux;
             } else if (l->shape == LIGHT_RING) {
                 float turn = TAU * k / spots;
-                spot.x = l->x + l->size * cosf(turn);
-                spot.y = l->y + l->size * sinf(turn);
+                spot.x += l->size * cosf(turn);
+                spot.y += l->size * sinf(turn);
             }
             spot.x -= floorf(spot.x / s->width) * s->width;
             spot.y = s->wraps ? spot.y - floorf(spot.y / s->height) * s->height : clampf(spot.y, 0, s->height);
@@ -1601,7 +1611,7 @@ static float light_direction(const Sim *s, float x, float y) {
     float sum_x = 0, sum_y = 0;  // brighter ones count more
     for (int i = 0; i < p->light_count; i++) {
         const Light *l = &p->lights[i];
-        float dx = wrap_delta(x - l->x, s->width), dy = wrap_delta(y - l->y, s->wrap_h);
+        float dx = wrap_delta(x - l->cx, s->width), dy = wrap_delta(y - l->cy, s->wrap_h);
         light_offset(l, &dx, &dy);  // from the nearest point of it
         dx = -dx;
         dy = -dy;
@@ -1782,6 +1792,22 @@ static int open_sides(const Cell *cells, int count, int k) {
 }
 int sim_open_sides(const Sim *s, int creature, int cell) { return open_sides(s->cells[creature].of, s->bodies[creature].cell_count, cell); }
 
+// Light on a cell, after the shade
+static float light_on(const Sim *s, int n) { return sim_light(s, s->item_x[n], s->item_y[n]) * (s->shaded ? s->shade[s->item_tile[n]] : 1.0f); }
+
+// The water, the light and the damaged DNA wear a cell by this much per second, as wear_and_heal works it out
+float sim_cell_wear(const Sim *s, int creature, int cell) {
+    const Params *p = &s->params;
+    const Body *b = &s->bodies[creature];
+    const Cell *g = &s->cells[creature].of[cell];
+    float x, y;
+    body_cell_position(b, g->x, g->y, &x, &y);
+    x = wrap_position(x, s->width);
+    y = wrap_y(s, y);
+    float rough = p->wear + p->sunburn * p->cells[g->type].sunburn * sim_light(s, x, y) * sim_shade(s, x, y);
+    return b->pace * (rough * 0.25f * (float)sim_open_sides(s, creature, cell) + b->dna_damage);
+}
+
 // Cells take damage, faster with age, and heal. Young bodies stay whole; from the age at which the wear is faster
 // than the healing, the damage builds up more and more quickly. Returns whether one broke.
 static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
@@ -1794,12 +1820,16 @@ static bool wear_and_heal(Sim *s, int i, WaterNote *water) {
     uint64_t rng = mix(creature_rng(s, b));
     Energy used = 0;
     bool broken = false;
+    int first = s->first_cell[i];
     for (int k = 0; k < b->cell_count; k++) {
         const CellStats *cell = &p->cells[cells[k].type];
         float *damage = &cells[k].damage;
         // The water wears a cell through its open sides: one alone takes all of it, one with a cell of its own body on
-        // every side none. What comes from the damaged DNA reaches every cell.
-        float wear = (p->wear * 0.25f * (float)open_sides(cells, b->cell_count, k) + b->dna_damage) * seconds;
+        // every side none. Light burns it the same way, as much as its type minds light. What comes from the damaged DNA
+        // reaches every cell.
+        float rough = p->wear;
+        if (p->sunburn > 0 && cell->sunburn > 0) rough += p->sunburn * cell->sunburn * light_on(s, first + k);
+        float wear = (rough * 0.25f * (float)open_sides(cells, b->cell_count, k) + b->dna_damage) * seconds;
         *damage += wear * 2 * rnd(&rng);  // by chance, so that cells do not all break at once
         float healed = fminf(heal, *damage);
         Energy cost = ENERGY(healed / cell->toughness * cell->build_cost * p->heal_cost);
@@ -1969,8 +1999,8 @@ static void update_warm_light_rows(void *context, int begin, int end) {
             float *heat = &s->heat[row * s->water_w + i];
             *heat = 0;
             for (int l = 0; l < s->params.light_count; l++) {  // the closest light decides
-                float dx = wrap_delta((i + 0.5f) * WATER_TILE - s->params.lights[l].x, s->width);
-                float dy = wrap_delta((row + 0.5f) * WATER_TILE - s->params.lights[l].y, s->wrap_h);
+                float dx = wrap_delta((i + 0.5f) * WATER_TILE - s->params.lights[l].cx, s->width);
+                float dy = wrap_delta((row + 0.5f) * WATER_TILE - s->params.lights[l].cy, s->wrap_h);
                 light_offset(&s->params.lights[l], &dx, &dy);
                 *heat = fmaxf(*heat, 1 - sqrtf(dx * dx + dy * dy) / (s->params.heat_reach + 1e-6f));
             }
@@ -1991,6 +2021,24 @@ static void update_heat_rows(void *context, int begin, int end) {
                 float dx = remainderf((i + 0.5f) * WATER_TILE - s->params.vent_x[v] - plume_sway(s, v, rise), s->width) / PLUME_WIDTH;
                 if (fabsf(dx) < 2.5f) heat[i] += strength * s->params.vent_strength[v] * expf(-dx * dx);
             }
+    }
+}
+
+// Heat spots add to that, strongest in their middle and gone at their edge
+static void add_heat_spots(Sim *s) {
+    for (int k = 0; k < s->params.heat_spot_count; k++) {
+        const HeatSpot *spot = &s->params.heat_spots[k];
+        float radius = fmaxf(spot->radius, 1);
+        int reach = (int)(radius / WATER_TILE) + 1, column = (int)(spot->x / WATER_TILE), row = (int)(spot->y / WATER_TILE);
+        for (int j = row - reach; j <= row + reach; j++) {
+            if (!s->wraps && (j < 0 || j >= s->water_h)) continue;
+            for (int i = column - reach; i <= column + reach && i < column - reach + s->water_w; i++) {
+                float dx = (i + 0.5f) * WATER_TILE - spot->x, dy = (j + 0.5f) * WATER_TILE - spot->y;
+                float warm = spot->strength * (1 - sqrtf(dx * dx + dy * dy) / radius);
+                int ty = (j % s->water_h + s->water_h) % s->water_h, tx = (i % s->water_w + s->water_w) % s->water_w;  // may be far out
+                if (warm > 0) s->heat[ty * s->water_w + tx] += warm;
+            }
+        }
     }
 }
 
@@ -2046,12 +2094,23 @@ static void flow_around_stone(Sim *s, int sweeps) {
 }
 
 static void update_wrap(Sim *s);
+static void paint_stream(Sim *s, float *field, const Stream *st, float share);
+static void paint_drawn(Sim *s);
+
+// How much of its speed a swinging stream has now, from 1 to -1 and back
+static float swing_now(const Sim *s, const Stream *st) {
+    double turns = s->time / st->swing;
+    return cosf((float)(TAU * (turns - floor(turns))));
+}
 
 static void update_flow(Sim *s, int sweeps) {
     bool flat = s->params.world == WORLD_FLAT;
     jobs_run(s->jobs, s->water_h + 1, 8, !flat ? update_stream_rows : s->params.currents ? update_current_rows : update_whirl_rows, s);
     jobs_run(s->jobs, s->water_h, 8, flat ? update_warm_light_rows : update_heat_rows, s);
+    add_heat_spots(s);
     for (int i = 0; i < (s->water_h + 1) * s->water_w && s->has_drawn; i++) s->stream[i] += s->drawn[i];
+    for (int k = 0; k < s->params.stream_count; k++)  // the steady ones are in drawn already
+        if (s->params.streams[k].swing > 0) paint_stream(s, s->stream, &s->params.streams[k], swing_now(s, &s->params.streams[k]));
     // Where the top and the bottom meet, the corners below the last row are those of the first
     if (s->wraps) memcpy(&s->stream[s->water_h * s->water_w], s->stream, sizeof(float) * s->water_w);
     if (s->stone_count > 0 && (s->params.flow > 0 || s->has_drawn)) flow_around_stone(s, sweeps);
@@ -2154,27 +2213,36 @@ static int64_t chance_of_life(const Sim *s, int tile) {
     return (int64_t)((float)s->water[tile] * (1 + s->params.heat_boost * s->heat[tile]));
 }
 
+// Whether a newcomer may arise now: not when the world already has as many creatures as the limit
+static bool room_for_newcomers(const Sim *s) {
+    float until = s->params.new_life_until;
+    return s->creature_count < MAX_CREATURES && (until < 1 || s->creature_count < (int)lroundf(until));
+}
+
 // Small creatures arise by themselves, with random cells and random connections. The chance of a place is proportional to the
 // energy in the water, and heat multiplies it.
 static void let_life_arise(Sim *s) {
-    if (!s->params.newcomers || s->params.new_life <= 0) return;
+    const Params *p = &s->params;
+    if (!p->newcomers || p->new_life <= 0 || !(p->new_life_types & ((1u << CELL_TYPE_COUNT) - 1)) || !room_for_newcomers(s)) return;
     int tiles = s->water_w * s->water_h;
     int64_t total = 0;
     for (int i = 0; i < tiles; i++) total += chance_of_life(s, i);
     float expected = s->params.new_life * (float)((double)total / ENERGY_ONE / 1000) * SLOW_UPDATE_STEPS * SIM_DT / 60;
-    for (int n = (int)(expected + rnd(&s->rng)); n > 0 && s->creature_count < MAX_CREATURES; n--) {
+    int most = clampi((int)lroundf(p->new_life_cells), 1, MAX_BODY_CELLS), least = clampi((int)lroundf(p->new_life_min_cells), 1, most);
+    for (int n = (int)(expected + rnd(&s->rng)); n > 0 && room_for_newcomers(s); n--) {
         int64_t chosen = (int64_t)(rnd_u32(&s->rng) / 4294967296.0 * (double)total);
         int tile = 0;
         while (tile < tiles - 1 && (chosen -= chance_of_life(s, tile)) >= 0) tile++;
         Creature c;
         int tries = 0;
         do {
-            int cells = 1 + rnd_int(&s->rng, clampi((int)lroundf(s->params.new_life_cells), 1, MAX_BODY_CELLS));
-            c.dna = dna_random_body(&s->rng, cells, rnd_int(&s->rng, cells + 1));
-            apply_locks(&s->params, &c.dna);
-            dna_read_without(&c.dna, &c.plan, &c.wiring, s->params.left_out);
-        } while (storage(&s->params, &c.plan) == 0 && ++tries < 100);  // like a shell alone, or all its types are locked out
-        if (storage(&s->params, &c.plan) == 0) return;
+            int cells = least + rnd_int(&s->rng, most - least + 1);
+            int wires = clampi((int)lroundf(cells * fmaxf(p->new_life_wiring, 0)), 0, MAX_WIRES);
+            c.dna = dna_random_body(&s->rng, cells, rnd_int(&s->rng, wires + 1), p->new_life_types, p->new_life_wiring > 0);
+            apply_locks(p, &c.dna);
+            dna_read_without(&c.dna, &c.plan, &c.wiring, p->left_out);
+        } while (storage(p, &c.plan) == 0 && ++tries < 100);  // like a shell alone, or all its types are locked or left out
+        if (storage(p, &c.plan) == 0) return;
         float x = wrap_position((tile % s->water_w + rnd(&s->rng)) * WATER_TILE, s->width);
         float y = (tile / s->water_w + rnd(&s->rng)) * WATER_TILE;
         s->arisen += create_from_water(s, &c, x, y, true);
@@ -2210,10 +2278,11 @@ static int last_event(const Sim *s, int end) {
 
 void sim_step(Sim *s) {
     if (s->timed) s->lap = wall_seconds();
-    for (int i = 0; i < s->params.light_count; i++) light_aim(&s->params.lights[i]);
+    sim_place_lights(s);
     if (memcmp(&s->params, &s->measured, sizeof s->params) != 0) {  // rare
         s->measured = s->params;
         update_wrap(s);     // the switch or the world may have been changed directly
+        paint_drawn(s);     // and so may the streams
         s->shaded = false;  // the lamps or the shade itself may be different now
         for (int i = 0; i < s->creature_count; i++) remeasure(s, i);
         jobs_run(s->jobs, s->creature_count, CHUNK, plan_divisions, s);
@@ -2334,6 +2403,7 @@ static bool set_wrap_fields(Sim *s) {
 static void update_wrap(Sim *s) {
     if (!set_wrap_fields(s)) return;
     survey_stone(s);
+    paint_drawn(s);  // with or without mirror images now
     update_flow(s, 100);
 }
 
@@ -2516,74 +2586,108 @@ static void drawn_rows(const Sim *s, int row, int reach, int *from, int *to) {
     }
 }
 
-void sim_draw_current(Sim *s, float x0, float y0, float x1, float y1, float radius, float speed) {
+// A line: a row of pushes along it, each a pair of whirls turning against each other, so the water between them flows
+// that way and returns on both sides. Each push moves the water at its own place by its size, and the pushes of a long
+// line add up to sqrt(pi) radius / their distance times that, so with this factor its middle flows at its speed.
+static void paint_line(Sim *s, float *field, const Stream *st, float share) {
     int w = s->water_w, h = s->water_h;
-    float dx = wrap_delta(x1 - x0, s->width), dy = wrap_delta(y1 - y0, s->wrap_h), length = sqrtf(dx * dx + dy * dy);
-    if (speed > 0 && length < 0.01f) return;  // has no direction
-    radius = fmaxf(radius, 2 * WATER_TILE);   // the tiles cannot show anything finer
+    // From the first point to the second as they are, so a line may be longer than half the world. Its end may lie
+    // outside the world: then it goes on across the edge.
+    float dx = st->x1 - st->x0, dy = st->y1 - st->y0, length = sqrtf(dx * dx + dy * dy);
+    if (length < 0.01f) return;  // has no direction
+    float radius = fmaxf(st->width, 2 * WATER_TILE);  // the tiles cannot show anything finer
     int steps = (int)(4 * length / radius) + 1, reach = mini((int)(3 * radius / WATER_TILE) + 1, w / 2);
+    float push = 0.5641896f * st->speed * share / (steps * radius), push_x = push * dx, push_y = push * dy;  // 1 / sqrt(pi)
     for (int n = 0; n < steps; n++) {
-        float x = wrap_position(x0 + dx * (n + 0.5f) / steps, s->width), y = y0 + dy * (n + 0.5f) / steps;
+        float x = st->x0 + dx * (n + 0.5f) / steps, y = st->y0 + dy * (n + 0.5f) / steps;
+        x -= floorf(x / s->width) * s->width;
         y = s->wraps ? y - floorf(y / s->height) * s->height : clampf(y, 0, s->height);
         int column = (int)(x / WATER_TILE + 0.5f), row = s->wraps ? (int)(y / WATER_TILE + 0.5f) : (int)clampf(y / WATER_TILE + 0.5f, 1, h - 1.0f);
-        float push_x = 0, push_y = 0;
-        if (speed > 0) {
-            // Only what is missing to the speed is added. With this factor, one stroke just reaches it.
-            int c = wrap_index(column, w), up = wrap_index(row - 1, h), here = wrap_index(row, h);
-            int down = s->wraps ? wrap_index(row + 1, h) : row + 1;  // else that may be the row of corners at the floor
-            float vx = (s->drawn[down * w + c] - s->drawn[up * w + c]) / (2 * WATER_TILE);
-            float vy = (s->drawn[here * w + wrap_index(column - 1, w)] - s->drawn[here * w + wrap_index(column + 1, w)]) / (2 * WATER_TILE);
-            float push = 1.13f * (speed - (vx * dx + vy * dy) / length) / (steps * radius);
-            push_x = push * dx;
-            push_y = push * dy;
-        }
         int from, to;
         drawn_rows(s, row, reach, &from, &to);
         for (int j = from; j <= to; j++)
             for (int i = column - reach; i <= column + reach && i < column - reach + w; i++) {
-                float *drawn = &s->drawn[wrap_index(j, h) * w + wrap_index(i, w)];
                 float ox = i * WATER_TILE - x, oy = j * WATER_TILE - y;
-                if (speed > 0 && s->wraps) *drawn += push_at(ox, oy, push_x, push_y, radius);
-                else if (speed > 0)  // less its mirror images, so that nothing flows through the floor and the surface
-                    *drawn += push_at(ox, oy, push_x, push_y, radius) - push_at(ox, -j * WATER_TILE - y, push_x, push_y, radius) -
-                              push_at(ox, 2 * s->height - j * WATER_TILE - y, push_x, push_y, radius);
-                else *drawn *= 1 - 0.3f * expf(-(ox * ox + oy * oy) / (radius * radius));
-                if (fabsf(*drawn) < 0.01f) *drawn = 0;
+                // Less its mirror images, so that nothing flows through the floor and the surface
+                field[wrap_index(j, h) * w + wrap_index(i, w)] +=
+                    s->wraps ? push_at(ox, oy, push_x, push_y, radius)
+                             : push_at(ox, oy, push_x, push_y, radius) - push_at(ox, -j * WATER_TILE - y, push_x, push_y, radius) -
+                                   push_at(ox, 2 * s->height - j * WATER_TILE - y, push_x, push_y, radius);
             }
     }
-    s->has_drawn = false;
-    for (int i = 0; i < (h + 1) * w; i++) s->has_drawn |= s->drawn[i] != 0;
-    update_flow(s, 20);
 }
 
 // A hill in the stream function: the water turns around its top, fastest at 0.7 radius
 static float whirl_at(float x, float y, float height, float radius) { return height * expf(-(x * x + y * y) / (radius * radius)); }
 
-void sim_draw_whirl(Sim *s, float x, float y, float radius, float speed) {
+static void paint_whirl(Sim *s, float *field, const Stream *st, float share) {
     int w = s->water_w, h = s->water_h;
-    radius = fmaxf(radius, 2 * WATER_TILE);
-    float height = speed * radius / 0.8578f;  // the speed at 0.7 radius is 0.8578 height / radius
+    float radius = fmaxf(st->width, 2 * WATER_TILE), x = wrap_position(st->x0, s->width), y = st->y0;
+    float height = st->speed * share * radius / 0.8578f;  // the speed at 0.7 radius is 0.8578 height / radius
     int column = (int)(x / WATER_TILE + 0.5f), row = (int)(y / WATER_TILE + 0.5f), reach = mini((int)(3 * radius / WATER_TILE) + 1, w / 2), from, to;
     drawn_rows(s, row, reach, &from, &to);
     for (int j = from; j <= to; j++)
         for (int i = column - reach; i <= column + reach && i < column - reach + w; i++) {
-            float *drawn = &s->drawn[wrap_index(j, h) * w + wrap_index(i, w)];
             float ox = i * WATER_TILE - x, oy = j * WATER_TILE - y;
-            // less its mirror images, so that nothing flows through the floor and the surface
-            *drawn += s->wraps ? whirl_at(ox, oy, height, radius)
-                               : whirl_at(ox, oy, height, radius) - whirl_at(ox, -j * WATER_TILE - y, height, radius) -
-                                     whirl_at(ox, 2 * s->height - j * WATER_TILE - y, height, radius);
-            if (fabsf(*drawn) < 0.01f) *drawn = 0;
+            field[wrap_index(j, h) * w + wrap_index(i, w)] +=
+                s->wraps ? whirl_at(ox, oy, height, radius)
+                         : whirl_at(ox, oy, height, radius) - whirl_at(ox, -j * WATER_TILE - y, height, radius) -
+                               whirl_at(ox, 2 * s->height - j * WATER_TILE - y, height, radius);
         }
-    s->has_drawn = false;
-    for (int i = 0; i < (h + 1) * w; i++) s->has_drawn |= s->drawn[i] != 0;
+}
+
+static void paint_stream(Sim *s, float *field, const Stream *st, float share) {
+    if (st->kind == STREAM_WHIRL) paint_whirl(s, field, st, share);
+    else paint_line(s, field, st, share);
+}
+
+// The steady streams go into drawn once; the swinging ones are added in update_flow, each time as strong as they are then
+static void paint_drawn(Sim *s) {
+    memset(s->drawn, 0, sizeof s->drawn);
+    for (int k = 0; k < s->params.stream_count; k++)
+        if (s->params.streams[k].swing <= 0) paint_stream(s, s->drawn, &s->params.streams[k], 1);
+    s->has_drawn = s->params.stream_count > 0;
+}
+
+void sim_streams_changed(Sim *s) {
+    s->params.stream_count = clampi(s->params.stream_count, 0, MAX_STREAMS);
+    paint_drawn(s);
     update_flow(s, 20);
 }
 
+static int add_stream(Sim *s, Stream st) {
+    if (s->params.stream_count >= MAX_STREAMS) return -1;
+    s->params.streams[s->params.stream_count++] = st;
+    sim_streams_changed(s);
+    return s->params.stream_count - 1;
+}
+
+int sim_add_current(Sim *s, float x0, float y0, float x1, float y1, float width, float speed) {
+    return add_stream(s, (Stream){.kind = STREAM_LINE, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .width = width, .speed = speed});
+}
+
+int sim_add_whirl(Sim *s, float x, float y, float radius, float speed) {
+    return add_stream(s, (Stream){.kind = STREAM_WHIRL, .x0 = x, .y0 = y, .x1 = x, .y1 = y, .width = radius, .speed = speed});
+}
+
 void sim_clear_drawn(Sim *s) {
+    s->params.stream_count = 0;
     memset(s->drawn, 0, sizeof s->drawn);
     s->has_drawn = false;
     update_flow(s, 100);
+}
+
+void sim_place_lights(Sim *s) {
+    for (int i = 0; i < s->params.light_count; i++) {
+        Light *l = &s->params.lights[i], *seen = &s->measured.lights[i];
+        light_aim(l, s->time);
+        // Worked out, not set: a light that moves must not look like changed params to sim_step
+        seen->ux = l->ux, seen->uy = l->uy, seen->cx = l->cx, seen->cy = l->cy;
+    }
+    if (s->params.day > 0) {  // noon at the start, midnight after half a day
+        double turns = s->time / s->params.day;
+        s->daylight = 0.5f * (1 + cosf((float)(TAU * (turns - floor(turns)))));
+    } else s->daylight = 1;
 }
 
 bool sim_paint_stone(Sim *s, float x0, float y0, float x1, float y1, float radius, bool stone) {
@@ -2612,15 +2716,6 @@ static void stretch_stone(Sim *s, int old_w, int old_h) {
         for (int x = 0; x < s->water_w; x++) s->stone[y * s->water_w + x] = old[y * old_h / s->water_h * old_w + x * old_w / s->water_w];
 }
 
-static void stretch_drawn(Sim *s, int old_w, int old_h) {
-    static float old[MAX_WATER_TILES + WORLD_MAX_W / WATER_TILE];
-    memcpy(old, s->drawn, sizeof old);
-    memset(s->drawn, 0, sizeof s->drawn);
-    float larger = sqrtf((float)s->water_w / old_w * s->water_h / old_h);  // keeps the speed about the same
-    for (int y = s->wraps ? 0 : 1; y < s->water_h; y++)
-        for (int x = 0; x < s->water_w; x++) s->drawn[y * s->water_w + x] = larger * old[y * old_h / s->water_h * old_w + x * old_w / s->water_w];
-}
-
 void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count) {
     int old_w = s->water_w, old_h = s->water_h;
     s->water_w = clampi(width, WORLD_MIN, WORLD_MAX_W) / WATER_TILE;
@@ -2632,12 +2727,25 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->height = (float)(s->water_h * WATER_TILE);
     bool wrap_changed = set_wrap_fields(s);
     s->params.light_depth *= s->height / old_height;
+    float sx = s->width / old_width, sy = s->height / old_height, larger = sqrtf(sx * sy);
     for (int i = 0; i < s->params.light_count; i++) {
-        s->params.lights[i].x *= s->width / old_width;
-        s->params.lights[i].y *= s->height / old_height;
-        s->params.lights[i].size *= sqrtf(s->width / old_width * s->height / old_height);
+        Light *l = &s->params.lights[i];
+        l->x *= sx;
+        l->y *= sy;
+        l->size *= larger;
+        l->width *= larger;
+        l->orbit *= larger;
     }
-    for (int i = 0; i < MAX_VENTS; i++) s->params.vent_x[i] *= s->width / old_width;
+    for (int i = 0; i < MAX_VENTS; i++) s->params.vent_x[i] *= sx;
+    for (int i = 0; i < s->params.stream_count; i++) {
+        Stream *st = &s->params.streams[i];
+        st->x0 *= sx, st->x1 *= sx, st->y0 *= sy, st->y1 *= sy;
+        st->width *= larger;
+    }
+    for (int i = 0; i < s->params.heat_spot_count; i++) {
+        HeatSpot *h = &s->params.heat_spots[i];
+        h->x *= sx, h->y *= sy, h->radius *= larger;
+    }
 
     s->seed = s->rng = seed;
     s->time = 0;
@@ -2648,7 +2756,8 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     s->creature_count = s->item_count = s->food_count = 0;
     lineages_reset(s->lineages);
     for (int i = 0; i < s->water_w * s->water_h; i++) s->water[i] = ENERGY(WATER_START);
-    if (s->has_drawn && (old_w != s->water_w || old_h != s->water_h)) stretch_drawn(s, old_w, old_h);
+    paint_drawn(s);
+    sim_place_lights(s);
     if (s->stone_count > 0) {
         if (old_w != s->water_w || old_h != s->water_h) stretch_stone(s, old_w, old_h);
         survey_stone(s);

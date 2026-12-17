@@ -139,7 +139,7 @@ static void build_river(Sim *s, Map *m) {
     static const float ISLANDS[][3] = {{0.12f, 0.47f, 0.035f}, {0.36f, 0.55f, 0.05f}, {0.6f, 0.46f, 0.04f}, {0.85f, 0.54f, 0.045f},
                                        {0.24f, 0.25f, 0.06f}, {0.74f, 0.27f, 0.05f}, {0.02f, 0.76f, 0.06f}, {0.5f, 0.78f, 0.05f}};
     for (int i = 0; i < (int)(sizeof ISLANDS / sizeof ISLANDS[0]); i++) boulder(m, ISLANDS[i][0], ISLANDS[i][1], ISLANDS[i][2]);
-    for (int i = 0; i < 8; i++) sim_draw_current(s, i / 8.0f * s->width, 0.5f * s->height, (i + 1) / 8.0f * s->width, 0.5f * s->height, 0.09f * s->height, 5);
+    for (int i = 0; i < 4; i++) sim_add_current(s, i / 4.0f * s->width, 0.5f * s->height, (i + 1) / 4.0f * s->width, 0.5f * s->height, 0.09f * s->height, 5);
     lights(s, m, (Lamp[]){{0.1f, 0.15f, 1, 0.45f}, {0.5f, 0.2f, 0.8f, 0.35f}, {0.25f, 0.83f, 0.8f, 0.35f}, {0.75f, 0.82f, 1, 0.45f}}, 4);
 }
 
@@ -161,7 +161,7 @@ static void build_caves(Sim *s, Map *m) {
         block(m, 0, i / 6.0f, 0.34f, i / 6.0f, true);
         block(m, 0.66f, i / 6.0f, 1, i / 6.0f, true);
     }
-    sim_draw_current(s, 0.5f * s->width, 0.95f * s->height, 0.5f * s->width, 0.05f * s->height, 0.08f * s->height, 5);
+    sim_add_current(s, 0.5f * s->width, 0.95f * s->height, 0.5f * s->width, 0.05f * s->height, 0.08f * s->height, 5);
     lights(s, m, (Lamp[]){{0.5f, 0.35f, 1.2f, 0.4f}, {0.5f, 0.7f, 1, 0.35f}, {0.06f, 0.25f, 0.5f, 0.15f}, {0.94f, 0.75f, 0.5f, 0.15f}}, 4);
 }
 
@@ -170,10 +170,7 @@ static void build_whirls(Sim *s, Map *m) {
     float radius = 0.17f * fminf(s->width, s->height);
     for (int i = 0; i < 4; i++) {
         float x = (i % 2 ? 0.75f : 0.25f) * s->width, y = (i / 2 ? 0.75f : 0.25f) * s->height, way = i == 1 || i == 2 ? -1.0f : 1.0f;
-        for (int k = 0; k < 12; k++) {
-            float a = way * TAU * k / 12, b = way * TAU * (k + 1) / 12;
-            sim_draw_current(s, x + radius * cosf(a), y + radius * sinf(a), x + radius * cosf(b), y + radius * sinf(b), 0.3f * radius, 7);
-        }
+        sim_add_whirl(s, x, y, 1.4f * radius, way * 7);  // fastest at 0.7 of that: where the old ring of currents was
     }
     boulder(m, 0.5f, 0.5f, 0.06f);
     boulder(m, 0.02f, 0.5f, 0.05f);
@@ -238,6 +235,7 @@ void terrain_new_lights(Sim *s, uint32_t seed) {
     p->light_count = 2 + rnd_int(&rng, 5);
     for (int i = 0; i < p->light_count; i++) {
         Light *light = &p->lights[i];
+        *light = (Light){0};  // nothing of what was there before, such as a circle it went around
         float best = -1;
         for (int tries = 0; tries < 10; tries++) {  // the place farthest from all others, not in stone
             float x = rnd(&rng) * s->width, y = s->height * rnd_range(&rng, 0.1f, 0.9f), space = s->width;
@@ -255,7 +253,7 @@ void terrain_new_lights(Sim *s, uint32_t seed) {
         light->shape = shape < 0.5f ? LIGHT_SPOT : shape < 0.75f ? LIGHT_BAR : LIGHT_RING;
         light->size = light->shape == LIGHT_BAR ? size * rnd_range(&rng, 0.15f, 0.4f) : light->shape == LIGHT_RING ? size * rnd_range(&rng, 0.06f, 0.15f) : 0;
         light->angle = light->shape == LIGHT_BAR ? floorf(rnd(&rng) * 12) * 15 : 0;
-        light_aim(light);
+        light_aim(light, s->time);
     }
 }
 

@@ -1,7 +1,7 @@
 # Mechanics
 
 What the simulation does right now. The numbers given here are the normal ones.
-Those marked *slider* can be changed in the panel while it runs, and nearly all others in the *Mechanics*
+Those marked *slider* can be changed while it runs under *World* in the map editor (key B), and nearly all others in the *Mechanics*
 window (key M): what each type of cell costs, stores, weighs and withstands, and all rates and forces. They start
 as set in `CELL_DEFS` and `sim_normal_params` in `src/sim.c`. How DNA is read and changed is fixed in `src/dna.c`.
 
@@ -21,7 +21,7 @@ There are two kinds of world, chosen in the *New world* window (*New simulation*
 | | Ocean | Flat |
 |---|---|---|
 | Seen | from the side | from above |
-| Light | comes from the surface | one light in the middle, which can be dragged elsewhere. There can be up to 8, see *Map editor* |
+| Light | comes from the surface | one light in the middle, which can be dragged elsewhere. There can be up to 16, see *Map editor* |
 | Bodies and food that are heavier than water | sink, and lighter ones rise | stay where they are |
 | Water | rises from vents on the floor, three at the start | is still; *Flow* makes it turn around the light. A wild world has random currents |
 | Top and bottom | surface and floor | walls, or connected like the sides |
@@ -70,28 +70,36 @@ random rocks cover 15 % of it, fewer near the lights, and the water has random c
 
 ## Map editor
 
-*Edit map* in the panel (or key B) opens the tools that change the world while it runs or is paused:
+*Edit map* in the panel (or key B) opens the tools that change the world while it runs or is paused. Each tool places one kind of
+thing. Everything placed is shown on the map with an icon and handles while the editor is open: a lamp, an arrow for a current, a
+ring with arrowheads for a whirl, a flame in a circle for a heat spot, a mark on the floor for a vent. A click on a handle, with any
+tool, picks that thing, and the editor then shows all its settings and *Remove*. Delete removes the picked one, Escape lets it go.
 
 | Tool | What it does |
 |---|---|
-| **Stone**, **Erase** (B, E) | draw stone and take it away |
-| **Current** (C) | dragging makes the water flow that way, at the chosen speed. It returns on both sides and goes around stone |
-| **Whirl** | each click makes the water turn around that place, clockwise or the other way, at the chosen speed and as wide as the brush. Clicks add up |
-| **Calm** | calms drawn currents and whirls |
-| **Light** | in a flat world, clicking adds a light and dragging moves one; each light is a spot, a bar or a ring, see *Light*. In the ocean, sets how deep the light reaches |
-| **Vents** | ocean only: clicking adds a vent on the floor below (up to 8), dragging moves one. Each has its own strength, see *Water flow* |
+| **Select** | only picks and moves what is there |
+| **Stone**, **Erase** (B, E) | draw stone and take it away, as wide as *Brush size* |
+| **Light** | flat world: a click adds a light, like the picked one if there is one. Settings: shape, *Strength*, *Reach*, *Length* or *Radius*, *Width*, *Angle*, and *Circle* and *Round* to make it move, see *Light* |
+| **Current** (C) | drag from where the water should start to flow to where it goes; a click makes a short one. Settings: *Speed*, *Width*, *Swing*, *Reverse* |
+| **Whirl** | a click makes the water turn around that place, dragging sets how far. Settings: *Speed*, *Radius*, *Swing*, which way |
+| **Heat** | a click warms the water around a place, dragging sets how far. Settings: *Strength*, *Radius*, see *Heat* |
+| **Vent** | ocean only: a click adds a vent on the floor below (up to 8). Setting: *Strength*, see *Water flow* |
+| **World** | what belongs to the whole world: the sliders *Light*, *Light depth* or *Light reach*, *Day*, *Flow*, *Heat reaches*, *Heat helps*, in a flat world the background water and whether the top and the bottom meet, and the buttons below |
 
-- Drawn currents come on top of the others and stay until they are calmed. Drawing over one again does not make it faster, drawing the other way
-  turns it around. The water never piles up, and nothing flows through walls, the floor or the surface.
-- With *Current* and *Calm*, lines show how the water flows: from their faint to their bright end, longer where it is faster.
-- Each light of a flat world has its own strength, reach and shape. Strength and reach multiply the sliders *Light* and *Light reach*, so those
-  still change all lights at once. *Random lights* replaces them by 2 to 6 others: half of them spots, a quarter bars and a quarter rings.
-  The last one cannot be removed, but its strength can be 0.
-- *Random rocks* replaces all stone. *Random currents* replaces all currents; in the ocean it puts 2 to 5 vents of random strength
-  (0.5 to 1.1) at random places. *Still water* ends all of them. The last vent cannot be removed, but its strength can be 0.
-- In a flat world, *The top and the bottom meet, like the sides* connects them at once, see *World*. Creatures that lie across the
-  old wall are then simply on both sides of the edge.
-- A new world keeps stone and currents if *Keep* is chosen.
+- Handles: a current has one at each end and one in the middle that moves all of it; a whirl and a heat spot one in the middle
+  and one on the rim for the size. In the ocean the depth of the light has one in the middle of its line. Outside the editor only
+  lights, vents and the light depth can be dragged.
+- While a current, a whirl, a vent or the *World* tool is chosen, lines show how the water flows: from their faint to their bright
+  end, longer where it is faster.
+- Each light of a flat world has its own strength and reach. They multiply the sliders *Light* and *Light reach*, so those still
+  change all lights at once. *Random lights* replaces them by 2 to 6 others: half of them spots, a quarter bars and a quarter rings.
+  The last light and the last vent cannot be removed, but their strength can be 0.
+- *Random rocks* replaces all stone. *Random vents* (ocean) puts 2 to 5 vents of random strength (0.5 to 1.1) at random places.
+  *Remove stone*, *Remove streams* and *Remove heat* take away all of each. *Still water* removes all currents and whirls and sets
+  *Flow* to 0.
+- In a flat world, *The top and the bottom meet* connects them at once, see *World*. Creatures that lie across the old wall are
+  then simply on both sides of the edge.
+- A new world keeps stone, currents, whirls and heat spots if *Keep* is chosen.
 
 ## Energy
 
@@ -113,7 +121,7 @@ three places:
 - **Creatures** hold energy in three forms: what their cells cost to build (4 for most), a free reserve,
   and undigested food in their mouths.
 - **Food** is what dead creatures leave behind. It loses half its energy to the water every
-  300 s (*slider: Food lasts*), and pieces below 0.3 dissolve completely.
+  300 s (*setting: Food lasts*), and pieces below 0.3 dissolve completely.
 
 Random creatures (at the start or from the button) are also paid for from the water. If it is too poor
 at that spot, the creature does not appear.
@@ -129,16 +137,26 @@ evenly to nothing at a certain depth (*slider: Light depth*, 220 at the start, o
     light = strength x (1 - y / depth)
 
 In a flat world it fades in the same way with the distance from the light, in all directions (*slider: Light reach*, 250 at the start).
-Where the light of several overlaps, it adds up. A light has one of three shapes, all with the same fading:
+Where the light of several overlaps, it adds up. A light has one of four shapes, all with the same fading:
 
 | Shape | Where it is brightest | Distance that the light fades with |
 |---|---|---|
 | **Spot** | at one point | from that point |
 | **Bar** | along a line (*Length*, *Angle* in the map editor) | from the nearest point of the line, so it is a long bright stripe with round ends |
 | **Ring** | along a circle (*Radius*) | from the circle, so the middle is dark when the radius is larger than the reach |
+| **Box** | everywhere inside a rectangle (*Length*, *Width*, *Angle*) | from its edge, so it is evenly bright inside and fades outside |
 
 Eyespots sense the light as coming from the nearest point of the shape. A bar or a ring casts shade as if it were a row of
-spots along it, at most 16 units apart (no more than 24), so a cell between two of them shades in two directions.
+spots along it, at most 16 units apart (no more than 24), so a cell between two of them shades in two directions; a box
+as if it were a grid of them.
+
+**Moving lights.** A light of a flat world can go round in a circle (*Circle*, its radius, 0 normally) once in *Round*
+seconds, the other way round when that is below 0. Its handle stays in the middle of the circle. Everything follows it: the
+light, the shade, where eyespots see it and the heat around it.
+
+**Day and night.** With *Day* above 0 (0 normally) all light, in the ocean and in a flat world, rises and falls together:
+full at the start, gone after half of *Day* seconds, full again after all of it (light x (1 + cos(2 pi t / day)) / 2). So on
+average leaves get half as much, and at night they get nothing.
 
 **Shade.** Every cell takes some of the light that passes it, so whatever lies behind cells gets less: below them in the
 ocean, farther from the lamp in a flat world, where every lamp casts its own shade. A layer of cells one cell thick takes
@@ -174,9 +192,19 @@ floor. Vents can also be dragged sideways by their handle below the floor.
 - A wild flat world has random currents instead: eddies of different sizes, turning either way, with streams between them. They drift and change
   within minutes. *Flow*, 4 at the start, sets how fast they are: about half of it on average in open water, less between rocks, more in narrow gaps.
 
+**Currents and whirls** (up to 32 together) are placed with the map editor and come on top of all the water above. A current flows from its
+start to its end at *Speed* units per second along its middle, slower towards its sides (*Width*), and the water flows back around it on both
+sides. It may be longer than half the world and cross an edge. A whirl turns around its middle, fastest at 0.7 of its *Radius*. Where they
+overlap, their speeds add up. With *Swing* above 0 one turns back and forth: full speed one way at the start, still after a quarter of
+*Swing* seconds, full speed the other way after half of it. The water never piles up, and nothing flows through walls, the floor or the surface.
+The river, caves and whirls scenarios are made of them, so they can be changed like any other.
+
 **Heat.** The water above a vent is warm, shown as a reddish glow. It is hottest at the vent, follows the swaying plume and
 fades evenly to nothing 80 units above the floor. Weaker vents are cooler. Heat is not energy and not part of the budget:
-like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* warms the water around its lights.
+like light, it only decides how fast something happens, so far only where new life arises. A flat world has none at the start; the setting *Heat reaches* (in the Newcomers window, or under *World* in the map editor) warms the water around its lights.
+
+**Heat spots** (up to 16) warm the water anywhere, in either kind of world: by their *Strength* (1 is as hot as right at a vent of strength 1) in the
+middle, fading evenly to nothing at their *Radius*. They add to the heat of vents, lights and each other.
 
 The bubbles and drifting specks in the window only show the flow; they have no effect.
 
@@ -227,7 +255,7 @@ to 19 energy, fat up to 64, a shell only 2 for five times the biting.
 and 10 % is used up and dissolves in the water. A full mouth cannot eat, and digesting pauses while the
 reserve is full. If the creature dies, the contents become part of the food its mouth turns into.
 
-Upkeep is scaled by the *Upkeep slider*. Energy spent on it dissolves in the water around the creature.
+Upkeep is scaled by the setting *Upkeep*. Energy spent on it dissolves in the water around the creature.
 
 Consequences nobody programmed:
 
@@ -385,6 +413,14 @@ depend on the pace. Nothing says who should be fast.
 of that out. So its exposure is 100, 75, 50, 25 or 0 %: a cell alone takes all of it, each of two cells three quarters,
 the corner of a block half, and a cell enclosed on all four sides none. Cells of other creatures and stone do not cover.
 
+**Sunburn.** Light can burn as well (*setting: Sunburn*, 0 normally, so it does not). A cell then takes that much more wear
+per second for each unit of light on it, after the shade, through its open sides just like the wear of the water. How much of
+it a cell takes depends on its type (*Sunburn* in the table of cell types): leaves and eyespots carry pigment that soaks the
+light up and take none, every other type all of it. So a cell surrounded by leaves is safe, one alone in the light is not, and in
+the dark nothing burns. Like in shallow water before there was an ozone layer, bodies in bright light can keep their other cells
+safe behind a coat of leaves or shells, or stay in the shade. Healing the burns costs energy the same way as healing the wear, and
+that energy dissolves in the water.
+
 On top of that every cell, covered or not, takes 0.00012 more for each second of the creature's age, because its DNA gets
 damaged. So covered cells grow old as well, an enclosed one about a quarter later than a cell alone.
 
@@ -508,7 +544,7 @@ to a value that everyone born from then on has. Once it is unlocked, they inheri
 
 **Mutation.** How often and how much a creature's children change could itself be inherited. But most changes do harm, so creatures may
 evolve to stop changing at all. Therefore both are locked at the start: every child is changed (*Mutates* 1), 1.5 times on average
-(*Impact* 0.15). Many small changes led to more kinds of bodies and larger ones than few big changes. The sliders *Mut. chance* and *Mut. impact* multiply
+(*Impact* 0.15). Many small changes led to more kinds of bodies and larger ones than few big changes. The settings *Mut. chance* and *Mut. impact* multiply
 both; at chance 0 nothing ever changes. Children that are not changed are exact copies. The impact says:
 
 - how many changes there are: from 1 to nearly twice the impact, so as many as the impact on average
@@ -534,14 +570,26 @@ have at least one connection. All types of cells are about equally likely.
 
 ## Life cycle
 
-**New life.** Small random creatures arise by themselves anywhere, unless that is switched off (*setting: Newcomers*). The chance of a place is proportional to the energy dissolved in
-its water: on average 0.03 per minute for every 1000 energy. So the more energy is bound in creatures and food, the fewer.
-Heat multiplies the chance: at a vent it is 100 times higher. If all energy of the default world were in the water, about 15 per minute
+**New life.** Small random creatures, the newcomers, arise by themselves anywhere. All that decides about them is in the
+*Newcomers* window, which the button of that name in the Mechanics window opens on top of it. They can be switched off there
+(*They arise by themselves*). The chance of a place is proportional to the energy dissolved in
+its water: on average 0.03 per minute for every 1000 energy (*How often*). So the more energy is bound in creatures and food, the fewer.
+Heat multiplies the chance: at a vent it is 100 times higher (*Heat helps*, *Heat reaches*). If all energy of the default world were in the water, about 15 per minute
 would arise all over it and about as many again near the vents, in the dark, from where the rising water carries them up.
 
-Each has 1 to 5 cells (*setting: Its size*), all numbers equally likely, and from none to as many connection genes as cells, besides the connections that its cells bring along. Everything about them is
+None arise while the world has as many creatures as the limit or more (*Stop at*, 0 = no limit, which is normal). With a
+limit of 100, newcomers only start life: once there are 100 creatures, everything else comes from division, and only if the
+population falls below 100 again do newcomers fill it up.
+
+Each has 1 to 5 cells (*Smallest*, *Largest*), all numbers equally likely, and from none to as many connection genes as cells
+(*Connections* multiplies that number), besides the connections that about half of its cells bring to the cell they grow from.
+At *Connections* 0 it has none at all. Each cell is of one of the ticked types (*Their cells can be*, all at the start), each
+as likely. This only decides what arises: children inherit and mutate as usual, so other types can appear in them later; to
+keep a type out of every new body, lock it out in the Mechanics window instead. Everything else about them is
 random, so most are useless, and now and then one works. The water around the spot pays for the cells and a half full reserve.
 If it cannot, or something is in the way, nothing arises. A shell never arises alone, because it cannot hold any energy.
+
+Neither the limit nor the choices create or destroy energy: they only decide whether and what the water pays for.
 
 1. **Division.** A creature builds a second body on top of itself, from a mutated copy of its DNA.
    - The child starts half a cell to the side that the trait *Child side* says, which turns with the body. It is
@@ -622,7 +670,8 @@ rather than read wrongly. Proving grounds are not saved; saving while one runs s
 (creatures, cells, food, connections, generations, lineages), body sizes, cell types, ways of living, where the energy is,
 births and deaths per minute, and the average of each trait. A sample is taken every simulated second; when 1024 are
 full, each two become one and samples are taken half as often, so the whole run always fits. Each line can be switched off,
-and a chart can show shares instead of numbers. Proving grounds are not recorded.
+a chart can show shares instead of numbers, and times can be written in minutes, hours or days instead of as fits. Proving grounds
+are not recorded.
 
 ## Shortcuts
 

@@ -211,12 +211,24 @@ static void start_gene(Dna *d, GeneKind kind) {
     append_bits(d, kind, KIND_BITS);
 }
 
-Dna dna_random_body(uint64_t *rng, int cells, int wires) {
+Dna dna_random_body(uint64_t *rng, int cells, int wires, uint32_t types, bool links) {
+    const uint32_t all = (1u << CELL_TYPE_COUNT) - 1, type_mask = ((1u << TYPE_BITS) - 1) << (BACK_BITS + SIDE_BITS);
+    types &= all;
+    int allowed = 0;
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) allowed += types >> t & 1;
     Dna d = dna_random(rng, 0);
     for (int i = 0; i < cells + wires; i++) {
         start_gene(&d, i < cells ? GENE_CELL : GENE_WIRE);
-        append_bits(&d, rnd_u32(rng), i < cells ? BACK_BITS + SIDE_BITS + TYPE_BITS + SETTING_BITS : 2 * END_BITS);
-        append_bits(&d, rnd_u32(rng), i < cells ? LINK_BITS + WIRE_BITS : WIRE_BITS);
+        uint32_t bits = rnd_u32(rng);
+        if (i < cells && allowed && types != all) {  // the type is one of those allowed, each as likely
+            int k = rnd_int(rng, allowed), type = 0;
+            while (!(types >> type & 1) || k-- > 0) type++;
+            bits = (bits & ~type_mask) | (uint32_t)type << (BACK_BITS + SIDE_BITS);
+        }
+        append_bits(&d, bits, i < cells ? BACK_BITS + SIDE_BITS + TYPE_BITS + SETTING_BITS : 2 * END_BITS);
+        bits = rnd_u32(rng);
+        if (i < cells && !links) bits &= ~((1u << LINK_BITS) - 1);  // LINK_NONE: the cell brings no connection
+        append_bits(&d, bits, i < cells ? LINK_BITS + WIRE_BITS : WIRE_BITS);
     }
     return d;
 }

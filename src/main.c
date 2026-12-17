@@ -20,7 +20,7 @@
 
 #define PANEL_W 270
 #define PAGE_W 792
-#define MECHANICS_H 694
+#define MECHANICS_H 716
 #define STATISTICS_H 684
 #define LINEAGES_H 690
 #define HISTORY_PAGE_H 640
@@ -37,10 +37,16 @@
 #define BUBBLES 120
 #define START_CREATURES_MAX 50000
 
-enum { DRAG_NONE = -1, DRAG_LIGHT = MAX_VENTS };  // the numbers below DRAG_LIGHT are the vents, those from it on the lights
-// What the left mouse button does in the world. All but the first belong to the map editor, which is open with any of them.
-// Vents only exist in the ocean, so that tool is last.
-enum { TOOL_LOOK, TOOL_STONE, TOOL_ERASE, TOOL_CURRENT, TOOL_WHIRL, TOOL_CALM, TOOL_LIGHT, TOOL_VENT, TOOL_COUNT };
+// What the left mouse button does in the world. All but the first belong to the map editor, which is open with any of
+// them. With Select it picks and moves what is there; with Light, Current, Whirl, Heat and Vent it also puts a new one
+// where nothing is. World only shows the settings of the whole world.
+enum { TOOL_LOOK, TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_VENT, TOOL_WORLD, TOOL_COUNT };
+static const char *const TOOL_NAMES[TOOL_COUNT] = {"", "Select", "Stone", "Erase", "Light", "Current", "Whirl", "Heat", "Vent", "World"};
+
+// Something placed in the world that the editor shows and can change: which kind, which one, and which handle of it
+typedef enum { PICK_NONE, PICK_LIGHT, PICK_STREAM, PICK_HEAT, PICK_VENT, PICK_DEPTH } PickKind;
+enum { HANDLE_MIDDLE, HANDLE_START, HANDLE_END, HANDLE_RIM };
+typedef struct { int kind, index, handle; } Pick;
 
 // Windows beside the panel, one at a time. The world keeps running.
 typedef enum { PAGE_NONE, PAGE_MECHANICS, PAGE_STATISTICS, PAGE_LINEAGES, PAGE_HISTORY } Page;
@@ -124,6 +130,7 @@ typedef struct {
 
     Page page;
     Rectangle page_box;  // area it covers, empty when closed
+    bool newcomers_open; // the Newcomers window, over the Mechanics window
     Census census;       // renewed once per second while the statistics are open
     double next_census;
     Filter filter;       // which creatures the most common bodies are about
@@ -131,6 +138,7 @@ typedef struct {
     int history_group;   // shown in the History window
     uint64_t history_hidden;  // bit per series: switched off in its chart
     bool history_share;  // shares of the group instead of numbers
+    int history_unit;    // of the time in the History window: 0 as fits, 1 minutes, 2 hours, 3 days
 
     LineageOrder lineage_order;
     uint32_t chart_lines[CHART_LINES];  // ids of the lineages shown in the chart, by colour
@@ -176,15 +184,14 @@ typedef struct {
     double next_sample;
     float step_ms;  // smoothed
     int tool;
-    float stone_brush, current_brush;  // radius in the world
-    float current_speed;
-    int whirl_way;     // 0: clockwise, 1: the other way
+    float stone_brush;  // radius in the world
     Rectangle editor;  // area it covers, empty while closed
     bool brushing;
-    Vector2 brushed;  // where the brush was in the last frame
-    int drag;   // DRAG_NONE, the number of a vent, or DRAG_LIGHT + the number of a light
-    int light;  // selected in the map editor
-    int vent;   // selected in the map editor
+    Vector2 brushed;   // where the brush was in the last frame
+    Pick picked;       // what the editor shows the settings of
+    Pick drag;         // being moved with the mouse, kind PICK_NONE if nothing
+    Vector2 dragged;   // where the mouse was in the last frame, not brought back into the world
+    bool placing;      // the dragged one was just put there; a mere click gives it its normal size
     Speck specks[SPECKS], bubbles[BUBBLES];
     double specks_time;
     Texture2D water;  // one pixel per water tile
@@ -373,40 +380,217 @@ static void open_setup(App *app) {
     app->setup_open = true;
 }
 
-// Handles in the world: one for the depth of the light, one below each vent. In a flat world, one moves each light.
 static bool is_flat(const Sim *s) { return s->params.world == WORLD_FLAT; }
 static bool has_vents(const Sim *s) { return !is_flat(s) && (s->params.flow > 0 || s->params.heat_reach > 0); }  // without any effect they would only hide the floor
-static int light_handles(const Sim *s) { return is_flat(s) ? s->params.light_count : 1; }
-static Vector2 light_handle(const Sim *s, int i) {
-    return is_flat(s) ? (Vector2){s->params.lights[i].x, s->params.lights[i].y} : (Vector2){s->width / 2, s->params.light_depth};
-}
-static Vector2 vent_handle(const Sim *s, int vent) { return (Vector2){s->params.vent_x[vent], s->height + 5}; }
+static bool editing_map(const App *app) { return app->tool != TOOL_LOOK; }
 
-// Returns whether a handle uses the mouse, so that the click does not select a creature
-static bool drag_handles(App *app, Vector2 mouse) {
+// --- Things placed in the world, and their handles ---------------------------
+// Each has a handle in its middle that moves all of it. A current also has one at each end, a whirl and a heat spot
+// one on their rim for the size. In the ocean the depth of the light has a handle too, in the middle of its line.
+#define HANDLES_MOST 3
+static int count_of(const Sim *s, int kind) {
+    switch (kind) {
+        case PICK_LIGHT: return is_flat(s) ? s->params.light_count : 0;
+        case PICK_STREAM: return s->params.stream_count;
+        case PICK_HEAT: return s->params.heat_spot_count;
+        case PICK_VENT: return is_flat(s) ? 0 : s->params.vent_count;
+        case PICK_DEPTH: return is_flat(s) ? 0 : 1;
+        default: return 0;
+    }
+}
+
+// Where its handles are; returns how many. A current's end may lie outside the world.
+static int handles_of(const Sim *s, int kind, int i, Vector2 *at, int *handle) {
+    const Params *p = &s->params;
+    switch (kind) {
+        case PICK_LIGHT: at[0] = (Vector2){p->lights[i].x, p->lights[i].y}; handle[0] = HANDLE_MIDDLE; return 1;
+        case PICK_VENT: at[0] = (Vector2){p->vent_x[i], s->height + 5}; handle[0] = HANDLE_MIDDLE; return 1;
+        case PICK_DEPTH: at[0] = (Vector2){s->width / 2, p->light_depth}; handle[0] = HANDLE_MIDDLE; return 1;
+        case PICK_HEAT: {
+            const HeatSpot *h = &p->heat_spots[i];
+            at[0] = (Vector2){h->x, h->y}, at[1] = (Vector2){h->x + h->radius, h->y};
+            handle[0] = HANDLE_MIDDLE, handle[1] = HANDLE_RIM;
+            return 2;
+        }
+        case PICK_STREAM: {
+            const Stream *st = &p->streams[i];
+            if (st->kind == STREAM_WHIRL) {
+                at[0] = (Vector2){st->x0, st->y0}, at[1] = (Vector2){st->x0 + st->width, st->y0};
+                handle[0] = HANDLE_MIDDLE, handle[1] = HANDLE_RIM;
+                return 2;
+            }
+            at[0] = (Vector2){0.5f * (st->x0 + st->x1), 0.5f * (st->y0 + st->y1)}, at[1] = (Vector2){st->x0, st->y0}, at[2] = (Vector2){st->x1, st->y1};
+            handle[0] = HANDLE_MIDDLE, handle[1] = HANDLE_START, handle[2] = HANDLE_END;
+            return 3;
+        }
+        default: return 0;
+    }
+}
+
+// The handle under the mouse: those of the picked one first, then the others, the last placed first
+static Pick pick_at(const App *app, Vector2 mouse) {
+    const Sim *s = app->sim;
+    float reach = fmaxf(9 / app->camera.zoom, 1.5f);
+    Vector2 at[HANDLES_MOST];
+    int handle[HANDLES_MOST];
+    for (int round = 0; round < 2; round++)
+        for (int kind = PICK_LIGHT; kind <= PICK_DEPTH; kind++)
+            for (int i = count_of(s, kind) - 1; i >= 0; i--) {
+                bool picked = app->picked.kind == kind && app->picked.index == i;
+                if (picked != (round == 0)) continue;
+                if (kind == PICK_VENT && !has_vents(s) && !editing_map(app)) continue;  // hidden then
+                int n = handles_of(s, kind, i, at, handle);
+                for (int k = n - 1; k >= 0; k--)  // the ends before the middle, which may lie between them
+                    if (hypotf(wrap_delta(mouse.x - at[k].x, s->width), wrap_delta(mouse.y - at[k].y, s->wrap_h)) < reach * (kind == PICK_VENT ? 1.5f : 1))
+                        return (Pick){kind, i, handle[k]};
+            }
+    return (Pick){PICK_NONE, -1, 0};
+}
+
+// What moves the world, the currents and the heat must be worked out again after a change, also while paused
+static void changed(App *app, int kind) {
+    if (kind == PICK_STREAM) sim_streams_changed(app->sim);
+    if (kind == PICK_LIGHT) sim_place_lights(app->sim);
+}
+
+// Moves a handle by d, or for a rim to where the mouse is
+static void move_handle(App *app, Pick g, Vector2 d, Vector2 mouse) {
     Sim *s = app->sim;
+    Params *p = &s->params;
+    float top = s->wraps ? -1e9f : 0, bottom = s->wraps ? 1e9f : s->height;
+    switch (g.kind) {
+        case PICK_LIGHT: {
+            Light *l = &p->lights[g.index];
+            l->x = wrap_position(l->x + d.x, s->width);
+            l->y = s->wraps ? wrap_position(l->y + d.y, s->height) : fminf(fmaxf(l->y + d.y, 0), s->height);
+            break;
+        }
+        case PICK_VENT: p->vent_x[g.index] = wrap_position(p->vent_x[g.index] + d.x, s->width); break;
+        case PICK_DEPTH: p->light_depth = fminf(fmaxf(p->light_depth + d.y, 10), 2 * s->height); break;
+        case PICK_HEAT: {
+            HeatSpot *h = &p->heat_spots[g.index];
+            if (g.handle == HANDLE_RIM) h->radius = fmaxf(4, hypotf(wrap_delta(mouse.x - h->x, s->width), wrap_delta(mouse.y - h->y, s->wrap_h)));
+            else {
+                h->x = wrap_position(h->x + d.x, s->width);
+                h->y = s->wraps ? wrap_position(h->y + d.y, s->height) : fminf(fmaxf(h->y + d.y, top), bottom);
+            }
+            break;
+        }
+        case PICK_STREAM: {
+            Stream *st = &p->streams[g.index];
+            if (g.handle == HANDLE_RIM) st->width = fmaxf(2 * WATER_TILE, hypotf(wrap_delta(mouse.x - st->x0, s->width), wrap_delta(mouse.y - st->y0, s->wrap_h)));
+            if (g.handle == HANDLE_MIDDLE || g.handle == HANDLE_START) st->x0 += d.x, st->y0 += d.y;
+            if (g.handle == HANDLE_MIDDLE || g.handle == HANDLE_END) st->x1 += d.x, st->y1 += d.y;
+            float back = floorf(st->x0 / s->width) * s->width;  // the start stays in the world, the end goes along
+            st->x0 -= back, st->x1 -= back;
+            if (s->wraps) {
+                back = floorf(st->y0 / s->height) * s->height;
+                st->y0 -= back, st->y1 -= back;
+            } else {
+                st->y0 = fminf(fmaxf(st->y0, 0), s->height);
+                st->y1 = fminf(fmaxf(st->y1, 0), s->height);
+            }
+            break;
+        }
+        default: break;
+    }
+    changed(app, g.kind);
+}
+
+static void remove_picked(App *app) {
+    Params *p = &app->sim->params;
+    Pick g = app->picked;
+    if (g.kind == PICK_NONE || g.index >= count_of(app->sim, g.kind)) return;
+    if (g.kind == PICK_LIGHT && p->light_count > 1)  // a flat world keeps at least one light
+        memmove(&p->lights[g.index], &p->lights[g.index + 1], (--p->light_count - g.index) * sizeof(Light));
+    if (g.kind == PICK_STREAM) memmove(&p->streams[g.index], &p->streams[g.index + 1], (--p->stream_count - g.index) * sizeof(Stream));
+    if (g.kind == PICK_HEAT) memmove(&p->heat_spots[g.index], &p->heat_spots[g.index + 1], (--p->heat_spot_count - g.index) * sizeof(HeatSpot));
+    if (g.kind == PICK_VENT && p->vent_count > 1) {
+        int after = --p->vent_count - g.index;
+        memmove(&p->vent_x[g.index], &p->vent_x[g.index + 1], after * sizeof(float));
+        memmove(&p->vent_strength[g.index], &p->vent_strength[g.index + 1], after * sizeof(float));
+    }
+    changed(app, g.kind);
+    app->picked = (Pick){PICK_NONE, -1, 0};
+    app->editing = NULL;
+}
+
+// Puts a new one of what the tool makes at this place and returns its handle to drag, or kind PICK_NONE
+static Pick place_new(App *app, Vector2 at) {
+    Sim *s = app->sim;
+    Params *p = &s->params;
+    float size = fminf(s->width, s->height);
+    switch (app->tool) {
+        case TOOL_LIGHT:
+            if (!is_flat(s) || p->light_count == MAX_LIGHTS) return (Pick){PICK_NONE, -1, 0};
+            // Like the picked one, else a plain spot
+            p->lights[p->light_count] = app->picked.kind == PICK_LIGHT ? p->lights[app->picked.index] : (Light){.strength = 1, .reach = 0.5f};
+            p->lights[p->light_count].x = at.x;
+            p->lights[p->light_count].y = at.y;
+            sim_place_lights(s);
+            return (Pick){PICK_LIGHT, p->light_count++, HANDLE_MIDDLE};
+        case TOOL_CURRENT: {
+            int i = sim_add_current(s, at.x, at.y, at.x, at.y, fmaxf(8, 0.03f * size), 4);
+            return (Pick){i < 0 ? PICK_NONE : PICK_STREAM, i, HANDLE_END};
+        }
+        case TOOL_WHIRL: {
+            int i = sim_add_whirl(s, at.x, at.y, 2 * WATER_TILE, 4);
+            return (Pick){i < 0 ? PICK_NONE : PICK_STREAM, i, HANDLE_RIM};
+        }
+        case TOOL_HEAT:
+            if (p->heat_spot_count == MAX_HEAT_SPOTS) return (Pick){PICK_NONE, -1, 0};
+            p->heat_spots[p->heat_spot_count] = (HeatSpot){at.x, at.y, 4, 1};
+            if (p->heat_boost <= 0) p->heat_boost = sim_normal_params(p->world).heat_boost;  // else it would do nothing
+            return (Pick){PICK_HEAT, p->heat_spot_count++, HANDLE_RIM};
+        case TOOL_VENT:
+            if (is_flat(s) || p->vent_count == MAX_VENTS) return (Pick){PICK_NONE, -1, 0};
+            p->vent_x[p->vent_count] = at.x;
+            p->vent_strength[p->vent_count] = 1;
+            if (p->flow == 0 && p->heat_reach == 0) p->flow = 4;  // else it would do nothing
+            return (Pick){PICK_VENT, p->vent_count++, HANDLE_MIDDLE};
+        default: return (Pick){PICK_NONE, -1, 0};
+    }
+}
+
+// A mere click gives what was just placed its normal size: a current reaches to the right, a whirl and a heat spot get a radius
+static void finish_placing(App *app) {
+    Sim *s = app->sim;
+    Pick g = app->drag;
+    float size = fminf(s->width, s->height);
+    if (g.kind == PICK_STREAM) {
+        Stream *st = &s->params.streams[g.index];
+        if (st->kind == STREAM_LINE && hypotf(st->x1 - st->x0, st->y1 - st->y0) < 3) st->x1 = st->x0 + fmaxf(30, 0.15f * size);
+        if (st->kind == STREAM_WHIRL && st->width < 3 * WATER_TILE) st->width = fmaxf(16, 0.08f * size);
+        sim_streams_changed(s);
+    }
+    if (g.kind == PICK_HEAT && s->params.heat_spots[g.index].radius < 6) s->params.heat_spots[g.index].radius = fmaxf(16, 0.1f * size);
+}
+
+// Returns whether a handle uses the mouse, so that the click does not select a creature. Outside the map editor only
+// lights, vents and the depth of the light can be moved.
+static bool drag_handles(App *app, Vector2 world, Vector2 raw) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        for (int i = has_vents(s) ? 0 : DRAG_LIGHT; i < DRAG_LIGHT + light_handles(s); i++) {
-            if (i < DRAG_LIGHT && i >= s->params.vent_count) continue;
-            Vector2 handle = i >= DRAG_LIGHT ? light_handle(s, i - DRAG_LIGHT) : vent_handle(s, i);
-            float reach = fmaxf(12 / app->camera.zoom, i >= DRAG_LIGHT ? 0 : 5);
-            if (hypotf(wrap_delta(mouse.x - handle.x, s->width), wrap_delta(mouse.y - handle.y, s->wrap_h)) < reach) app->drag = i;
+        Pick g = pick_at(app, world);
+        if (g.kind != PICK_NONE && (editing_map(app) || g.kind == PICK_LIGHT || g.kind == PICK_VENT || g.kind == PICK_DEPTH)) {
+            app->drag = g;
+            app->dragged = raw;
+            app->placing = false;
+            if (editing_map(app)) {
+                if (app->picked.kind != g.kind || app->picked.index != g.index) app->editing = NULL;
+                app->picked = g;
+            }
         }
     }
-    if (app->drag == DRAG_NONE) return false;
+    if (app->drag.kind == PICK_NONE) return false;
     if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-        app->drag = DRAG_NONE;
-        return false;
+        if (app->placing) finish_placing(app);
+        app->drag.kind = PICK_NONE;
+        app->placing = false;
+        return true;
     }
-    Vector2 d = GetMouseDelta();
-    if (app->drag >= DRAG_LIGHT && is_flat(s)) {
-        Light *light = &s->params.lights[app->drag - DRAG_LIGHT];
-        light->x = wrap_position(light->x + d.x / app->camera.zoom, s->width);
-        light->y = fminf(fmaxf(light->y + d.y / app->camera.zoom, 0), s->height);
-    } else if (app->drag >= DRAG_LIGHT)
-        s->params.light_depth = fminf(fmaxf(s->params.light_depth + d.y / app->camera.zoom, 10), 2 * s->height);
-    else
-        s->params.vent_x[app->drag] = wrap_position(s->params.vent_x[app->drag] + d.x / app->camera.zoom, s->width);
+    Vector2 d = {raw.x - app->dragged.x, raw.y - app->dragged.y};
+    if (d.x != 0 || d.y != 0) move_handle(app, app->drag, d, world);
+    app->dragged = raw;
     return true;
 }
 
@@ -427,7 +611,9 @@ static void toggle_page(App *app, Page page) {
     app->editing = NULL;
     app->tool = TOOL_LOOK;
     app->editor = (Rectangle){0};
+    app->picked = (Pick){PICK_NONE, -1, 0};
     app->page = app->page == page ? PAGE_NONE : page;
+    app->newcomers_open = false;
     float h = page == PAGE_MECHANICS ? MECHANICS_H : page == PAGE_STATISTICS ? STATISTICS_H : page == PAGE_HISTORY ? HISTORY_PAGE_H : LINEAGES_H;
     app->page_box = app->page == PAGE_NONE ? (Rectangle){0} : (Rectangle){PANEL_W + 12, 12, PAGE_W, h};
     app->next_census = 0;
@@ -439,6 +625,7 @@ static void toggle_tool(App *app, int tool) {
     app->tool = app->tool == tool ? TOOL_LOOK : tool;
     app->editing = NULL;
     app->editor = (Rectangle){0};  // until it is drawn
+    if (!editing_map(app)) app->picked = (Pick){PICK_NONE, -1, 0};
 }
 
 // The main menu covers whatever is open; a page or the map editor would only wait behind it
@@ -449,60 +636,7 @@ static void open_menu(App *app) {
     app->menu = MENU_MAIN;
 }
 
-static float *brush_of(App *app) {
-    return app->tool == TOOL_CURRENT || app->tool == TOOL_WHIRL || app->tool == TOOL_CALM ? &app->current_brush : &app->stone_brush;
-}
-
-// Selects the light at this place, or puts a new one there. Returns false if there are too many.
-static bool take_light(App *app, Vector2 at) {
-    Params *p = &app->sim->params;
-    if (!is_flat(app->sim)) return true;
-    for (int i = 0; i < p->light_count; i++)
-        if (hypotf(wrap_delta(at.x - p->lights[i].x, app->sim->width), wrap_delta(at.y - p->lights[i].y, app->sim->wrap_h)) < 12 / app->camera.zoom) {
-            app->light = i;
-            return true;
-        }
-    if (p->light_count == MAX_LIGHTS) return false;
-    Light like = p->lights[app->light < p->light_count ? app->light : 0];  // as strong as the selected one
-    app->light = p->light_count++;
-    p->lights[app->light] = like;
-    return true;
-}
-
-// Selects the vent at this place, or puts a new one there. Returns false if there are too many.
-static bool take_vent(App *app, Vector2 at) {
-    Params *p = &app->sim->params;
-    for (int i = 0; i < p->vent_count; i++)
-        if (fabsf(wrap_delta(at.x - p->vent_x[i], app->sim->width)) < fmaxf(12 / app->camera.zoom, 5)) {
-            app->vent = i;
-            return true;
-        }
-    if (p->vent_count == MAX_VENTS) return false;
-    app->vent = p->vent_count++;
-    p->vent_x[app->vent] = at.x;
-    p->vent_strength[app->vent] = 1;
-    if (p->flow == 0 && p->heat_reach == 0) p->flow = 4;  // else it would do nothing
-    return true;
-}
-
-// The tool moved from one place to another while the mouse button was down
-static void use_tool(App *app, Vector2 from, Vector2 to) {
-    Sim *s = app->sim;
-    float radius = *brush_of(app);
-    switch (app->tool) {
-        case TOOL_STONE: case TOOL_ERASE: sim_paint_stone(s, from.x, from.y, to.x, to.y, radius, app->tool == TOOL_STONE); break;
-        case TOOL_CURRENT: sim_draw_current(s, from.x, from.y, to.x, to.y, radius, app->current_speed); break;
-        case TOOL_VENT: s->params.vent_x[app->vent] = to.x; break;
-        case TOOL_CALM: sim_draw_current(s, from.x, from.y, to.x, to.y, radius, 0); break;
-        case TOOL_LIGHT:
-            if (is_flat(s)) {
-                s->params.lights[app->light].x = to.x;
-                s->params.lights[app->light].y = fminf(fmaxf(to.y, 0), s->height);
-            } else s->params.light_depth = fminf(fmaxf(to.y, 10), 2 * s->height);
-            break;
-        default: break;
-    }
-}
+static bool is_brush(int tool) { return tool == TOOL_STONE || tool == TOOL_ERASE; }
 
 static void handle_input(App *app) {
     if (IsWindowResized()) fit_camera(app);
@@ -535,12 +669,17 @@ static void handle_input(App *app) {
         if (IsKeyPressed(KEY_B)) toggle_tool(app, TOOL_STONE);
         if (IsKeyPressed(KEY_E)) toggle_tool(app, TOOL_ERASE);
         if (IsKeyPressed(KEY_C)) toggle_tool(app, TOOL_CURRENT);
-        if (IsKeyPressed(KEY_ESCAPE) && app->tool != TOOL_LOOK) toggle_tool(app, app->tool);
+        if ((IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) && editing_map(app)) remove_picked(app);
+        // Escape first lets go of what is picked, then closes the editor
+        if (IsKeyPressed(KEY_ESCAPE) && editing_map(app)) {
+            if (app->picked.kind != PICK_NONE) app->picked = (Pick){PICK_NONE, -1, 0};
+            else toggle_tool(app, app->tool);
+        }
     }
 
     Vector2 mouse = GetMousePosition();
     if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) app->brushing = false;
-    if (app->drag == DRAG_NONE && !app->brushing && mouse_over_ui(app)) return;
+    if (app->drag.kind == PICK_NONE && !app->brushing && mouse_over_ui(app)) return;
 
     float wheel = GetMouseWheelMove();
     if (wheel != 0) {
@@ -558,23 +697,31 @@ static void handle_input(App *app) {
     app->camera.target.x -= floorf(centre.x / app->sim->width) * app->sim->width;
     if (app->sim->wraps) app->camera.target.y -= floorf(centre.y / app->sim->height) * app->sim->height;
     else app->camera.target.y += fminf(fmaxf(centre.y, 0), app->sim->height) - centre.y;
-    Vector2 world = GetScreenToWorld2D(mouse, app->camera);
+    Vector2 raw = GetScreenToWorld2D(mouse, app->camera), world = raw;
     world.x -= floorf(world.x / app->sim->width) * app->sim->width;
     if (app->sim->wraps) world.y -= floorf(world.y / app->sim->height) * app->sim->height;
-    if (app->tool != TOOL_LOOK) {
+    if (is_brush(app->tool)) {  // stone is painted, nothing else is picked meanwhile
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            app->brushing = app->tool == TOOL_LIGHT ? take_light(app, world) : app->tool == TOOL_VENT ? take_vent(app, world) : true;
+            app->brushing = true;
             app->brushed = world;
-            if (app->tool == TOOL_WHIRL) {  // one whirl per click
-                sim_draw_whirl(app->sim, world.x, world.y, app->current_brush, app->whirl_way ? -app->current_speed : app->current_speed);
-                app->brushing = false;
-            }
         }
-        if (app->brushing) use_tool(app, app->brushed, world);
+        if (app->brushing) sim_paint_stone(app->sim, app->brushed.x, app->brushed.y, world.x, world.y, app->stone_brush, app->tool == TOOL_STONE);
         app->brushed = world;
         return;
     }
-    if (!drag_handles(app, world) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) pick_creature(app, world);
+    if (drag_handles(app, world, raw) || !IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return;
+    if (!editing_map(app)) {
+        pick_creature(app, world);
+        return;
+    }
+    // A click where nothing is: puts a new one there with the tools that make one, else lets go of the picked one
+    Pick made = place_new(app, world);
+    app->editing = NULL;
+    app->picked = made;
+    if (made.kind == PICK_NONE) return;
+    app->drag = made;
+    app->dragged = raw;
+    app->placing = true;
 }
 
 static void step_once(App *app) {
@@ -800,10 +947,9 @@ static void draw_scenery(const App *app, float ox) {
         float r = fmaxf(0.35f + 0.08f * (i % 5), 1.2f * px);
         DrawCircleLinesV((Vector2){p->x + ox, p->y}, r, (Color){190, 230, 240, 150});
     }
-    for (int i = 0; i < s->params.vent_count && (has_vents(s) || app->tool == TOOL_VENT); i++) {
-        Vector2 at = vent_handle(s, i);
-        at.x += ox;
-        bool chosen = app->drag == i || (app->tool == TOOL_VENT && app->vent == i);
+    for (int i = 0; i < count_of(s, PICK_VENT) && (has_vents(s) || editing_map(app)); i++) {
+        Vector2 at = {s->params.vent_x[i] + ox, s->height + 5};
+        bool chosen = (app->drag.kind == PICK_VENT && app->drag.index == i) || (app->picked.kind == PICK_VENT && app->picked.index == i);
         Color rock = chosen ? (Color){150, 110, 85, 255} : (Color){88, 70, 62, 255};
         DrawTriangle((Vector2){at.x - 3, h - 2}, (Vector2){at.x - 9, h + 1}, (Vector2){at.x + 9, h + 1}, rock);
         DrawTriangle((Vector2){at.x - 3, h - 2}, (Vector2){at.x + 9, h + 1}, (Vector2){at.x + 3, h - 2}, rock);
@@ -919,12 +1065,33 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
     }
 }
 
-// A lamp of a flat world at this place, and the line where its light has faded out
-static void draw_lamp(const App *app, const Light *l, Vector2 at, bool chosen) {
+// The outline of a rectangle turned by angle (degrees) around its middle, grown by grow on all sides
+static void draw_turned_box(Vector2 at, float length, float width, float angle, float grow, float line, Color color) {
+    float c = cosf(angle * DEG2RAD), s = sinf(angle * DEG2RAD), hx = 0.5f * length + grow, hy = 0.5f * width + grow;
+    Vector2 corner[4];
+    for (int k = 0; k < 4; k++) {
+        float x = (k == 1 || k == 2) ? hx : -hx, y = k >= 2 ? hy : -hy;
+        corner[k] = (Vector2){at.x + x * c - y * s, at.y + x * s + y * c};
+    }
+    for (int k = 0; k < 4; k++) DrawLineEx(corner[k], corner[(k + 1) % 4], line, color);
+}
+
+// A lamp of a flat world, and the line where its light has faded out. A lamp that goes around a circle is drawn where
+// it is now; its handle stays in the middle of the circle, which the editor shows.
+static void draw_lamp(const App *app, const Light *l, float ox, float oy, bool chosen) {
     const Color light = {255, 225, 140, 255};
     float px = 1 / app->camera.zoom, reach = app->sim->params.light_depth * l->reach;
     Color edge = Fade(light, 0.3f);
-    if (l->shape == LIGHT_BAR) {
+    Vector2 at = {l->cx + ox, l->cy + oy}, anchor = {l->x + ox, l->y + oy};
+    if (l->orbit > 0 && l->orbit_time != 0 && editing_map(app)) {
+        DrawRing(anchor, l->orbit - 0.5f * px, l->orbit + 0.5f * px, 0, 360, 96, Fade(light, chosen ? 0.6f : 0.3f));
+        DrawRectangleV((Vector2){anchor.x - 3 * px, anchor.y - 3 * px}, (Vector2){6 * px, 6 * px}, chosen ? RAYWHITE : light);
+    }
+    if (l->shape == LIGHT_BOX) {
+        draw_turned_box(at, l->size, l->width, l->angle, reach, px, edge);
+        draw_turned_box(at, l->size, l->width, l->angle, 0, 3 * px, light);
+        if (chosen) draw_turned_box(at, l->size, l->width, l->angle, 0, px, RAYWHITE);
+    } else if (l->shape == LIGHT_BAR) {
         Vector2 half = {0.5f * l->size * cosf(l->angle * DEG2RAD), 0.5f * l->size * sinf(l->angle * DEG2RAD)};
         Vector2 a = {at.x - half.x, at.y - half.y}, b = {at.x + half.x, at.y + half.y};
         float side = l->angle * DEG2RAD + PI / 2;
@@ -941,8 +1108,92 @@ static void draw_lamp(const App *app, const Light *l, Vector2 at, bool chosen) {
         DrawRing(at, l->size - 2 * px, l->size + 2 * px, 0, 360, 96, light);
         if (chosen) DrawRing(at, l->size - 0.75f * px, l->size + 0.75f * px, 0, 360, 96, RAYWHITE);
     } else DrawRing(at, reach - px, reach, 0, 360, 96, edge);
-    DrawCircleV(at, 6 * px, light);  // the handle
+    DrawCircleV(at, 6 * px, light);
     if (chosen) DrawRing(at, 9 * px, 11 * px, 0, 360, 24, RAYWHITE);
+}
+
+// --- What the map editor shows of the things placed in the world -------------
+static const Color STREAM_COLOR = {120, 210, 255, 255}, HEAT_COLOR = {255, 140, 70, 255};
+
+static void draw_handle(Vector2 at, float px, Color color, bool square) {
+    float r = 5 * px;
+    if (square) DrawRectangleV((Vector2){at.x - r, at.y - r}, (Vector2){2 * r, 2 * r}, color);
+    else DrawCircleV(at, r, color);
+    DrawRing(at, r, r + 1.5f * px, 0, 360, 16, (Color){15, 20, 28, 255});
+}
+
+static void draw_arrow(Vector2 from, Vector2 to, float width, float head, Color color) {
+    float dx = to.x - from.x, dy = to.y - from.y, length = hypotf(dx, dy);
+    if (length < 1e-3f) return;
+    dx /= length, dy /= length;
+    Vector2 back = {to.x - head * dx, to.y - head * dy};
+    DrawLineEx(from, back, width, color);
+    DrawTriangle(to, (Vector2){back.x + 0.5f * head * dy, back.y - 0.5f * head * dx}, (Vector2){back.x - 0.5f * head * dy, back.y + 0.5f * head * dx}, color);
+    DrawTriangle(to, (Vector2){back.x - 0.5f * head * dy, back.y + 0.5f * head * dx}, (Vector2){back.x + 0.5f * head * dy, back.y - 0.5f * head * dx}, color);
+}
+
+// A current as an arrow inside the band it pushes; a whirl as a circle with arrow heads the way it turns. A swinging
+// one has heads at both ends, and dashes.
+static void draw_stream(const App *app, const Stream *st, float ox, float oy, bool chosen) {
+    float px = 1 / app->camera.zoom, line = (chosen ? 2.5f : 1.5f) * px, head = 10 * px;
+    Color color = chosen ? RAYWHITE : STREAM_COLOR, band = Fade(STREAM_COLOR, chosen ? 0.35f : 0.18f);
+    bool swings = st->swing > 0;
+    if (st->kind == STREAM_WHIRL) {
+        Vector2 at = {st->x0 + ox, st->y0 + oy};
+        float r = 0.7f * st->width, way = st->speed >= 0 ? 1.0f : -1.0f;
+        DrawRing(at, st->width - 0.5f * px, st->width + 0.5f * px, 0, 360, 64, band);
+        for (int k = 0; k < 24; k++)
+            if (!swings || k % 2 == 0) DrawRing(at, r - 0.5f * line, r + 0.5f * line, 15.0f * k, 15.0f * k + 15, 4, color);
+        for (int k = 0; k < 3; k++) {  // heads pointing the way it turns
+            float a = 2 * PI * k / 3, b = a + way * 0.35f;
+            Vector2 from = {at.x + r * cosf(a), at.y + r * sinf(a)}, to = {at.x + r * cosf(b), at.y + r * sinf(b)};
+            draw_arrow(from, to, line, head, color);
+            if (swings) draw_arrow(to, from, line, head, color);
+        }
+        if (chosen || editing_map(app)) {
+            draw_handle(at, px, color, true);
+            draw_handle((Vector2){at.x + st->width, at.y}, px, color, false);
+        }
+        return;
+    }
+    Vector2 a = {st->x0 + ox, st->y0 + oy}, b = {st->x1 + ox, st->y1 + oy};
+    float dx = b.x - a.x, dy = b.y - a.y, length = fmaxf(hypotf(dx, dy), 1e-3f);
+    Vector2 side = {-dy / length * st->width, dx / length * st->width};
+    DrawLineEx((Vector2){a.x + side.x, a.y + side.y}, (Vector2){b.x + side.x, b.y + side.y}, px, band);
+    DrawLineEx((Vector2){a.x - side.x, a.y - side.y}, (Vector2){b.x - side.x, b.y - side.y}, px, band);
+    if (swings) {
+        Vector2 middle = {0.5f * (a.x + b.x), 0.5f * (a.y + b.y)};
+        draw_arrow(middle, b, line, head, color);
+        draw_arrow(middle, a, line, head, color);
+    } else draw_arrow(a, b, line, head, color);
+    draw_handle((Vector2){0.5f * (a.x + b.x), 0.5f * (a.y + b.y)}, px, color, true);
+    draw_handle(a, px, color, false);
+    draw_handle(b, px, color, false);
+}
+
+static void draw_heat_spot(const App *app, const HeatSpot *h, float ox, float oy, bool chosen) {
+    float px = 1 / app->camera.zoom;
+    Vector2 at = {h->x + ox, h->y + oy};
+    Color color = chosen ? RAYWHITE : HEAT_COLOR;
+    DrawCircleV(at, h->radius, Fade(HEAT_COLOR, 0.08f + 0.1f * fminf(h->strength, 2)));
+    DrawRing(at, h->radius - (chosen ? 1.5f : 0.75f) * px, h->radius + (chosen ? 1.5f : 0.75f) * px, 0, 360, 64, color);
+    for (int k = -1; k <= 1; k++) {  // three wavy lines rising, as over something hot
+        float x = at.x + k * 5 * px;
+        for (int j = 0; j < 6; j++) {
+            float y0 = at.y + 6 * px - j * 2.5f * px, y1 = y0 - 2.5f * px;
+            DrawLineEx((Vector2){x + 1.5f * px * sinf(j * 1.6f), y0}, (Vector2){x + 1.5f * px * sinf((j + 1) * 1.6f), y1}, 1.5f * px, color);
+        }
+    }
+    draw_handle((Vector2){at.x + h->radius, at.y}, px, color, false);
+}
+
+// Streams and heat spots in the map editor; lamps and vents are drawn anyway
+static void draw_placed(const App *app, float ox, float oy) {
+    const Sim *s = app->sim;
+    for (int i = 0; i < s->params.heat_spot_count; i++)
+        draw_heat_spot(app, &s->params.heat_spots[i], ox, oy, app->picked.kind == PICK_HEAT && app->picked.index == i);
+    for (int i = 0; i < s->params.stream_count; i++)
+        draw_stream(app, &s->params.streams[i], ox, oy, app->picked.kind == PICK_STREAM && app->picked.index == i);
 }
 
 // --- Glow (fine graphics only; decoration, the light itself is in the water's colour) ---
@@ -976,7 +1227,7 @@ static void glow_band(Vector2 a, Vector2 b, Vector2 off, Color color) {
 static void draw_glow(const App *app, float ox) {
     const Sim *s = app->sim;
     const Color warm = {255, 225, 140, 255};
-    float brightness = fminf(1, s->params.light / 2);
+    float brightness = fminf(1, s->params.light / 2) * s->daylight;
     BeginBlendMode(BLEND_ADDITIVE);
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();  // the triangles are not all wound the same way
@@ -988,8 +1239,22 @@ static void draw_glow(const App *app, float ox) {
             Color c = warm;
             c.a = (unsigned char)(70 * brightness * fminf(1, l->strength));
             float reach = 0.7f * s->params.light_depth * l->reach;
-            Vector2 at = {l->x + ox, l->y};
-            if (l->shape == LIGHT_BAR) {
+            Vector2 at = {l->cx + ox, l->cy};
+            if (l->shape == LIGHT_BOX) {  // even inside, fading out from each side and round each corner
+                float angle = l->angle * DEG2RAD, co = cosf(angle), si = sinf(angle), hx = 0.5f * l->size, hy = 0.5f * l->width;
+                Vector2 p[4];
+                for (int k = 0; k < 4; k++) {
+                    float x = (k == 1 || k == 2) ? hx : -hx, y = k >= 2 ? hy : -hy;
+                    p[k] = (Vector2){at.x + x * co - y * si, at.y + x * si + y * co};
+                }
+                glow_vertex(p[0].x, p[0].y, c, c.a), glow_vertex(p[1].x, p[1].y, c, c.a), glow_vertex(p[2].x, p[2].y, c, c.a);
+                glow_vertex(p[0].x, p[0].y, c, c.a), glow_vertex(p[2].x, p[2].y, c, c.a), glow_vertex(p[3].x, p[3].y, c, c.a);
+                for (int k = 0; k < 4; k++) {  // the sides face up, right, down and left of the box, turned by its angle
+                    float out = angle - PI / 2 + k * PI / 2;
+                    glow_band(p[k], p[(k + 1) % 4], (Vector2){reach * cosf(out), reach * sinf(out)}, c);
+                    glow_sector(p[(k + 1) % 4], reach, out, out + PI / 2, c);
+                }
+            } else if (l->shape == LIGHT_BAR) {
                 float angle = l->angle * DEG2RAD;
                 Vector2 half = {0.5f * l->size * cosf(angle), 0.5f * l->size * sinf(angle)}, side = {-reach * sinf(angle), reach * cosf(angle)};
                 Vector2 a = {at.x - half.x, at.y - half.y}, b = {at.x + half.x, at.y + half.y};
@@ -1065,7 +1330,9 @@ static void draw_world(App *app) {
             for (int c = first; c <= last; c++) draw_glow(app, c * w);
         for (int c = first; c <= last; c++) draw_specks(app, c * w);
         for (int c = first; c <= last; c++) draw_objects(app, c * w, lo_r, hi_r);
-        if (app->tool == TOOL_CURRENT || app->tool == TOOL_WHIRL || app->tool == TOOL_CALM || app->tool == TOOL_VENT)
+        // How the water flows, while what moves it is being changed
+        if (app->tool == TOOL_CURRENT || app->tool == TOOL_WHIRL || app->tool == TOOL_VENT || app->tool == TOOL_WORLD ||
+            app->picked.kind == PICK_STREAM || app->picked.kind == PICK_VENT)
             for (int c = first; c <= last; c++) draw_currents(app, c * w, lo_r, hi_r);
         EndMode2D();
     }
@@ -1094,29 +1361,31 @@ static void draw_world(App *app) {
     for (int r = above; r <= below; r++)
         for (int c = first; c <= last; c++) {
             if (r == 0) draw_scenery(app, c * w);
-            for (int i = 0; i < light_handles(s); i++) {
-                Vector2 at = light_handle(s, i);
-                at.x += c * w;
-                at.y += r * h;
-                if (flat) draw_lamp(app, &s->params.lights[i], at, i == app->light && app->tool == TOOL_LIGHT);
-                else DrawCircleV(at, 6 * px, light);
+            if (editing_map(app)) draw_placed(app, c * w, r * h);
+            for (int i = 0; i < count_of(s, PICK_LIGHT); i++)
+                draw_lamp(app, &s->params.lights[i], c * w, r * h, app->picked.kind == PICK_LIGHT && app->picked.index == i);
+            if (!flat) {
+                Vector2 at = {s->width / 2 + c * w, depth};
+                DrawCircleV(at, 6 * px, light);
+                if (app->picked.kind == PICK_DEPTH) DrawRing(at, 9 * px, 11 * px, 0, 360, 24, RAYWHITE);
             }
         }
 
-    if (app->tool != TOOL_LOOK && !mouse_over_ui(app) && !app->setup_open && !app->grounds_open) {
+    // Where the mouse is, what a click would do: a brush shows its size, the others what they put there
+    if (editing_map(app) && !mouse_over_ui(app) && !app->setup_open && !app->grounds_open && app->drag.kind == PICK_NONE) {
         static const Color RINGS[TOOL_COUNT] = {[TOOL_STONE] = {245, 245, 245, 255}, [TOOL_ERASE] = {255, 120, 110, 255},
                                                 [TOOL_CURRENT] = {120, 210, 255, 255}, [TOOL_WHIRL] = {120, 210, 255, 255},
-                                                [TOOL_CALM] = {255, 120, 110, 255}, [TOOL_LIGHT] = {255, 225, 130, 255}, [TOOL_VENT] = {235, 175, 110, 255}};
-        Vector2 at = GetScreenToWorld2D(GetMousePosition(), app->camera);
-        DrawCircleLinesV(at, app->tool == TOOL_LIGHT || app->tool == TOOL_VENT ? 10 * px : *brush_of(app), RINGS[app->tool]);
-        if (app->tool == TOOL_WHIRL) {  // which way it will turn
-            float r = 0.7f * app->current_brush, way = app->whirl_way ? -1.0f : 1.0f;
-            for (int k = 0; k < 3; k++) {
-                float a = 2 * PI * k / 3, b = a + way * 0.5f;
-                Vector2 tip = {at.x + r * cosf(b), at.y + r * sinf(b)};
-                DrawLineEx((Vector2){at.x + r * cosf(a), at.y + r * sinf(a)}, tip, 1.5f * px, RINGS[TOOL_WHIRL]);
-                DrawCircleV(tip, 2.5f * px, RINGS[TOOL_WHIRL]);
-            }
+                                                [TOOL_HEAT] = {255, 140, 70, 255}, [TOOL_LIGHT] = {255, 225, 130, 255}, [TOOL_VENT] = {235, 175, 110, 255}};
+        Vector2 at = GetScreenToWorld2D(GetMousePosition(), app->camera), wrapped = at;
+        wrapped.x -= floorf(wrapped.x / w) * w;
+        if (wrap) wrapped.y -= floorf(wrapped.y / h) * h;
+        bool over = !is_brush(app->tool) && pick_at(app, wrapped).kind != PICK_NONE;
+        if (is_brush(app->tool)) DrawCircleLinesV(at, app->stone_brush, RINGS[app->tool]);
+        else if (over) DrawRing(at, 12 * px, 13.5f * px, 0, 360, 24, RAYWHITE);  // a click picks what is here
+        else if (RINGS[app->tool].a) {
+            DrawCircleLinesV(at, 10 * px, RINGS[app->tool]);  // a click puts a new one here
+            DrawLineEx((Vector2){at.x - 4 * px, at.y}, (Vector2){at.x + 4 * px, at.y}, 1.5f * px, RINGS[app->tool]);
+            DrawLineEx((Vector2){at.x, at.y - 4 * px}, (Vector2){at.x, at.y + 4 * px}, 1.5f * px, RINGS[app->tool]);
         }
     }
 
@@ -1231,14 +1500,7 @@ static void draw_panel(App *app) {
     float speed = app->speed;
     slider_row(app, 16, &y, 21, "Speed", &app->speed, 0.25f, 30.0f, "%.2f");
     if (app->speed != speed) app->turbo = false;  // choosing a speed ends turbo
-    slider_row(app, 16, &y, 21, "Light", &s->params.light, 0.0f, 5.0f, "%.2f");
-    slider_row(app, 16, &y, 21, is_flat(s) ? "Light reach" : "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
-    slider_row(app, 16, &y, 21, "Flow", &s->params.flow, 0.0f, 8.0f, "%.2f");
-    slider_row(app, 16, &y, 21, "Upkeep", &s->params.upkeep, 0.0f, 3.0f, "%.2f");
-    slider_row(app, 16, &y, 21, "Mut. chance", &s->params.mutation_chance, 0.0f, 5.0f, "%.2f");
-    slider_row(app, 16, &y, 21, "Mut. impact", &s->params.mutation_impact, 0.0f, 5.0f, "%.2f");
-    slider_row(app, 16, &y, 21, "Food lasts", &s->params.food_half_life, 10.0f, 1200.0f, "%.0f");
-    y += 10;
+    y += 6;
 
     text_row(&y, "Time", TextFormat("%d s", (int)s->time));
     text_row(&y, "Creatures", TextFormat("%d", st->creatures));
@@ -1251,9 +1513,13 @@ static void draw_panel(App *app) {
     text_row(&y, "Newest generation", TextFormat("%d", st->max_generation));
     text_row(&y, "Food pieces", TextFormat("%d", st->food));
     double total = st->energy_living + st->energy_food + st->energy_water;
-    text_row(&y, "Energy total", TextFormat("%.0f", total));
-    text_row(&y, "  living / food / water", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total,
-                                                  100 * st->energy_food / total, 100 * st->energy_water / total));
+    text_row(&y, "Energy", "living / food / water");
+    text_row(&y, "", TextFormat("%.0f / %.0f / %.0f %%", 100 * st->energy_living / total, 100 * st->energy_food / total, 100 * st->energy_water / total));
+    if (s->params.day > 0) {
+        double turns = s->time / s->params.day;
+        float hour = (float)(24 * (turns - floor(turns))) + 12;  // the world starts at noon
+        text_row(&y, "Time of day", TextFormat("%02d:%02d, light %.0f %%", (int)fmodf(hour, 24), (int)(60 * (hour - floorf(hour))), 100 * s->daylight));
+    }
     text_row(&y, "Running at", app->paused ? "paused" : TextFormat("%.1f x real time", app->real_speed));
     text_row(&y, "Performance", TextFormat("%d fps, %.2f ms/step", GetFPS(), app->step_ms));
     y += 8;
@@ -1275,7 +1541,7 @@ static void draw_panel(App *app) {
     if (GuiButton((Rectangle){76, bottom - 86, 57, 24}, "Statistics")) toggle_page(app, PAGE_STATISTICS);
     if (GuiButton((Rectangle){136, bottom - 86, 57, 24}, "Lineages")) toggle_page(app, PAGE_LINEAGES);
     if (GuiButton((Rectangle){196, bottom - 86, 58, 24}, "Grounds")) app->grounds_open = true;
-    DrawText(is_flat(s) ? "Drag a yellow dot to move a light" : "Drag the yellow dot for light, vents to move", 16, (int)bottom - 52, 10, DIM_TEXT);
+    DrawText("Edit map: lights, currents, heat, the world", 16, (int)bottom - 52, 10, DIM_TEXT);
     DrawText("Space pause, T turbo, F fit the view, Esc menu", 16, (int)bottom - 36, 10, DIM_TEXT);
     DrawText("Wheel to zoom, right-drag to pan, B edit map", 16, (int)bottom - 20, 10, DIM_TEXT);
 }
@@ -1429,6 +1695,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     *y += wrapped_text(def->description, x, *y, INSPECTOR_W - 32, DIM_TEXT) + 4;
     info_row(x, y, "Health", TextFormat("%.0f %%", 100 * (1 - s->cells[creature].of[app->selected_part].damage / stats->toughness)));
     info_row(x, y, "Open sides", TextFormat("%d of 4, they let the wear in", sim_open_sides(s, creature, app->selected_part)));
+    info_row(x, y, "Wears out by", TextFormat("%.2f damage per 100 s", 100 * sim_cell_wear(s, creature, app->selected_part)));
     info_row(x, y, "Weight", TextFormat("%.1f", stats->mass));
     info_row(x, y, "Built for", TextFormat("%.1f energy", energy_value(s->prices[creature].of[part->type])));
     info_row(x, y, "Stores", TextFormat("%.0f energy", stats->storage));
@@ -1527,14 +1794,13 @@ static void draw_inspector(App *app) {
     info_row(x, &y, "Weight", TextFormat("%.1f", 1 / b->inv_mass));
     info_row(x, &y, "DNA", TextFormat("%d bits, %d connections", s->dna[sel].length, s->wirings[sel].count));
     if (!ancestor) info_row(x, &y, "Age", TextFormat(app->dead_id == app->selected_id ? "%.0f s, died after %.0f s" : "%.0f s", b->age, app->died));
-    int least_open = 4, most_open = 0;  // the water wears a cell through its open sides
+    float least_wear = INFINITY, most_wear = 0;  // the water and the light wear a cell through its open sides
     for (int k = 0; k < b->cell_count; k++) {
-        int open = sim_open_sides(s, sel, k);
-        if (open < least_open) least_open = open;
-        if (open > most_open) most_open = open;
+        float wear = 100 * sim_cell_wear(s, sel, k);
+        least_wear = fminf(least_wear, wear);
+        most_wear = fmaxf(most_wear, wear);
     }
-    float least_wear = 100 * b->pace * (s->params.wear * least_open / 4 + b->dna_damage), most_wear = 100 * b->pace * (s->params.wear * most_open / 4 + b->dna_damage);
-    info_row(x, &y, "Wears out by", least_open == most_open ? TextFormat("%.2f damage per 100 s", most_wear) : TextFormat("%.2f to %.2f damage per 100 s", least_wear, most_wear));
+    info_row(x, &y, "Wears out by", most_wear - least_wear < 0.005f ? TextFormat("%.2f damage per 100 s", most_wear) : TextFormat("%.2f to %.2f damage per 100 s", least_wear, most_wear));
     info_row(x, &y, "Heals up to", TextFormat("%.1f damage per 100 s", 100 * b->pace * s->params.heal_rate));
     info_row(x, &y, "Pace", TextFormat("%.2f x normal", b->pace));
     info_row(x, &y, "Mutates", TextFormat("%.0f %% of children, impact %.1f", 100 * fminf(1, g->traits[TRAIT_MUTATION_CHANCE] * s->params.mutation_chance),
@@ -1812,13 +2078,16 @@ static const Setting CELL_SETTINGS[] = {
     {"Stores", offsetof(CellStats, storage), 0, 100, "%.1f", "How much it adds to the energy its creature can hold in reserve."},
     {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.2f", "Heavier bodies are slower to speed up and harder to push away. Above 1 they sink, below 1 they rise, and so does what is left of the cell."},
     {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
+    {"Sunburn", offsetof(CellStats, sunburn), 0, 2, "%.2f", "How much of the light damage it takes, see Sunburn under Wear and ageing: 1 all of it, 0 none. Leaves and eyespots carry pigment that soaks the light up."},
 };
+#define CELL_COLUMN 116  // width of a column of the cell table
 
 // A group may have a switch beside its title, which is a whole number in Params: 1 = on
 typedef struct { const char *name, *help; size_t offset; } Switch;
-typedef struct { const char *title; Setting settings[8]; Switch toggle; } SettingGroup;  // the settings end at the first one without a name
+typedef struct { const char *title; Setting settings[9]; Switch toggle; } SettingGroup;  // the settings end at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs and neurons", {
+        {"Upkeep", offsetof(Params, upkeep), 0, 3, "%.2f", "Multiplies what all cells cost per second, their upkeep in the table above."},
         {"Pushing", offsetof(Params, push_upkeep), 0, 1, "%.3f", "Energy per second of a thruster at full power, on top of its upkeep."},
         {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, "%.3f", "Energy per second for each connection between cells."},
         {"Birth", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per child, whatever its size, and per cell that grows back, on top of building the cells."},
@@ -1827,17 +2096,16 @@ static const SettingGroup GROUPS[] = {
         {"Biting", offsetof(Params, bite_upkeep), 0, 5, "%.2f", "Energy per second of a mouth that bites a creature at full strength."},
         {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."},
         {"Neuron time", offsetof(Params, neuron_time), 0.1f, 20, "%.1f", "Seconds in which a Memory neuron follows its input, a Rhythm neuron swings once, and a Random neuron picks a new value."}}},
-    {"New life and wear", {
-        {"New life", offsetof(Params, new_life), 0, 1, "%.3f", "Small random creatures that arise per minute for every 1000 energy in cold water. The water pays for them."},
-        {"Its size", offsetof(Params, new_life_cells), 1, 8, "%.0f", "New life has from one to this many random cells, and up to as many random connections. At 1, only single cells arise."},
-        {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How far from the vents, or from the light of a flat world, the water is warm. New life arises more often there, see Heat helps."},
-        {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more new life arises in the hottest water, on top of those that arise everywhere."},
+    {"Wear, ageing and mutation", {
         {"Wear", offsetof(Params, wear), 0, 0.1f, "%.4f", "How rough the water is: damage per second to a cell with all four sides open. Each side covered by a cell of its own body keeps a quarter out. A normal cell breaks at 1, see Toughness."},
+        {"Sunburn", offsetof(Params, sunburn), 0, 0.1f, "%.4f", "How much light burns: more wear per second in light 1, for a cell with all four sides open whose type takes all of it (see Sunburn among the cells). It comes in through the open sides like the wear. 0: light does no harm."},
         {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
         {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell. Bodies grow old when their wear becomes faster than this."},
-        {"Pace", offsetof(Params, pace_range), 1, 10, "%.1f", "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."}},
-     {"Newcomers", "Ticked: new life arises by itself, as often as set below. Not ticked: creatures only come from division and the random button.", offsetof(Params, newcomers)}},
+        {"Pace", offsetof(Params, pace_range), 1, 10, "%.1f", "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."},
+        {"Mut. chance", offsetof(Params, mutation_chance), 0, 5, "%.2f", "Multiplies how many children are changed, as their parents' DNA says (the trait Mutates)."},
+        {"Mut. impact", offsetof(Params, mutation_impact), 0, 5, "%.2f", "Multiplies how much the changed children are changed, as their parents' DNA says (the trait Impact)."}}},
     {"Eating, hurting and seeing", {
+        {"Food lasts", offsetof(Params, food_half_life), 10, 1200, "%.0f", "Seconds in which food loses half its energy to the water."},
         {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
         {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
         {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
@@ -1858,6 +2126,25 @@ static const SettingGroup GROUPS[] = {
      {"Shade", "Ticked: cells take light from what lies behind them, as set below. Not ticked: light passes through everything.", offsetof(Params, shading)}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])
+#define WEAR_GROUP 1  // the Newcomers button goes below it
+
+// In the Newcomers window, which opens over the Mechanics window
+static const Setting NEWCOMER_SETTINGS[] = {
+    {"How often", offsetof(Params, new_life), 0, 1, "%.3f", "Creatures that arise per minute for every 1000 energy in cold water. The water there pays for their cells and half a reserve."},
+    {"Stop at", offsetof(Params, new_life_until), 0, 20000, "%.0f", "None arise while the world has this many creatures or more, so they only start life and fill it up again when it dies out. 0: no limit."},
+    {"Smallest", offsetof(Params, new_life_min_cells), 1, 8, "%.0f", "Newcomers have at least this many random cells. If it is more than Largest, Largest counts."},
+    {"Largest", offsetof(Params, new_life_cells), 1, 8, "%.0f", "Newcomers have at most this many random cells. At 1, only single cells arise."},
+    {"Connections", offsetof(Params, new_life_wiring), 0, 3, "%.1f", "Up to this many random connections per cell, besides those that about half of the cells bring to the cell they grow from. At 0 they have none at all."},
+    {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How far from the vents, or from the lights of a flat world, the water is warm. Newcomers arise more often there, see Heat helps."},
+    {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more newcomers arise in the hottest water, on top of those that arise everywhere."},
+};
+
+static void normal_newcomers(Params *p, const Params *usual) {
+    for (int k = 0; k < COUNT(NEWCOMER_SETTINGS); k++)
+        *(float *)((char *)p + NEWCOMER_SETTINGS[k].offset) = *(const float *)((const char *)usual + NEWCOMER_SETTINGS[k].offset);
+    p->newcomers = usual->newcomers;
+    p->new_life_types = usual->new_life_types;
+}
 
 static float *setting_value(void *owner, const Setting *setting) { return (float *)((char *)owner + setting->offset); }
 
@@ -1871,15 +2158,98 @@ static bool begin_page(App *app, const char *title, float *x, float *y) {
     *x = box->x + 16;
     *y = box->y + 14;
     DrawText(title, (int)*x, (int)*y, 20, RAYWHITE);
-    bool close = GuiButton((Rectangle){box->x + box->width - 38, *y - 2, 24, 22}, "x") || (!typing && !app->setup_open && !app->grounds_open && !app->escape_taken && IsKeyPressed(KEY_ESCAPE));
+    bool close = GuiButton((Rectangle){box->x + box->width - 38, *y - 2, 24, 22}, "x") ||
+                 (!typing && !app->setup_open && !app->grounds_open && !app->escape_taken && !app->newcomers_open && IsKeyPressed(KEY_ESCAPE));
     *y += 34;
     if (close) toggle_page(app, app->page);
     return !close;
 }
 
+// What arises by itself: how often, until when, how large, wired how and of which cell types
+static void draw_newcomers(App *app) {
+    Sim *s = app->sim;
+    Params *p = &s->params;
+    const Rectangle *page = &app->page_box;
+    Rectangle box = {page->x + floorf((page->width - 580) / 2), page->y + 56, 580, 340};
+    Vector2 mouse = GetMousePosition();
+    const char *help = "Newcomers are small random creatures that arise from the water. Point at a setting to see what it does.";
+    DrawRectangle((int)page->x, (int)page->y, (int)page->width, (int)page->height, (Color){5, 7, 10, 120});
+    DrawRectangleRec(box, (Color){26, 31, 40, 252});
+    DrawRectangleLinesEx(box, 1, (Color){90, 102, 122, 255});
+    float x = box.x + 18, y = box.y + 14, right = x + 304;
+    DrawText("Newcomers", (int)x, (int)y, 20, RAYWHITE);
+    bool normal = GuiButton((Rectangle){box.x + box.width - 170, y - 2, 120, 22}, "Back to normal");
+    bool close = GuiButton((Rectangle){box.x + box.width - 38, y - 2, 24, 22}, "x") ||
+                 (!app->editing && !app->escape_taken && IsKeyPressed(KEY_ESCAPE));
+    y += 36;
+
+    bool on = p->newcomers;
+    GuiCheckBox((Rectangle){x, y, 14, 14}, "", &on);
+    if (on) DrawRectangleRec((Rectangle){x + 3, y + 3, 8, 8}, (Color){151, 232, 255, 255});
+    DrawText("They arise by themselves", (int)x + 20, (int)y + 2, 10, on ? RAYWHITE : DIM_TEXT);
+    if (CheckCollisionPointRec(mouse, (Rectangle){x, y - 2, 200, 18}))
+        help = "Ticked: newcomers arise as set here. Not ticked: creatures only come from division and the random button.";
+    p->newcomers = on;
+    y += 26;
+
+    float top = y;
+    for (int k = 0; k < COUNT(NEWCOMER_SETTINGS); k++) {
+        const Setting *g = &NEWCOMER_SETTINGS[k];
+        if (CheckCollisionPointRec(mouse, (Rectangle){x, y, 250, 22})) help = g->help;
+        float *value = setting_value(p, g);
+        slider_row(app, x, &y, 24, g->name, value, g->lo, g->hi, g->fmt);
+        if (value == &p->new_life_until) DrawText(*value < 1 ? "no limit" : "creatures", (int)x + 244, (int)y - 20, 10, DIM_TEXT);
+    }
+
+    // Which cell types they may have
+    y = top;
+    DrawText("Their cells can be", (int)right, (int)y + 4, 10, RAYWHITE);
+    const uint32_t all = (1u << CELL_TYPE_COUNT) - 1;
+    if (GuiButton((Rectangle){right + 140, y, 40, 18}, "All")) p->new_life_types = all;
+    if (GuiButton((Rectangle){right + 184, y, 40, 18}, "None")) p->new_life_types = 0;
+    if (CheckCollisionPointRec(mouse, (Rectangle){right, y, 240, 20}))
+        help = "Each cell of a newcomer is of one of the ticked types, each as likely. Their children inherit and mutate as usual, so other types can appear later. To keep a type out of all new bodies, use the boxes in the Mechanics window.";
+    y += 24;
+    for (int t = 0; t < CELL_TYPE_COUNT; t++) {
+        float cx = right + 120 * (t % 2), cy = y + 22 * (t / 2);
+        bool allowed = p->new_life_types >> t & 1, was = allowed;
+        GuiCheckBox((Rectangle){cx, cy + 2, 14, 14}, "", &allowed);
+        if (allowed != was) p->new_life_types ^= 1u << t;
+        if (allowed) DrawRectangleRec((Rectangle){cx + 3, cy + 5, 8, 8}, (Color){151, 232, 255, 255});
+        DrawRectangle((int)cx + 20, (int)cy + 5, 8, 8, allowed ? cell_color(t) : Fade(cell_color(t), 0.3f));
+        DrawText(CELL_DEFS[t].name, (int)cx + 32, (int)cy + 4, 10, allowed ? RAYWHITE : (Color){90, 98, 110, 255});
+        if (CheckCollisionPointRec(mouse, (Rectangle){cx, cy, 116, 20})) help = CELL_DEFS[t].description;
+    }
+    y = fmaxf(top + COUNT(NEWCOMER_SETTINGS) * 24, y + 22 * ((CELL_TYPE_COUNT + 1) / 2)) + 10;
+
+    // What is happening now
+    float until = p->new_life_until;
+    const char *now = !p->newcomers || p->new_life <= 0 ? "None arise now."
+                      : !(p->new_life_types & all) ? "None arise now: no cell type is ticked."
+                      : until >= 1 && s->creature_count >= (int)lroundf(until) ? TextFormat("None arise now: there are %d creatures, the limit is %.0f.", s->creature_count, until)
+                                                                                : "They arise now.";
+    DrawText(TextFormat("%s %ld have arisen in this world so far.", now, s->arisen), (int)x, (int)y, 10, RAYWHITE);
+    y += 22;
+    wrapped_text(help, x, y, (int)box.width - 36, (Color){151, 232, 255, 255});
+
+    if (normal) {
+        Params usual = sim_normal_params(p->world);
+        normal_newcomers(p, &usual);
+        app->editing = NULL;
+    }
+    if (close) {
+        app->newcomers_open = false;
+        app->editing = NULL;
+        app->escape_taken = true;  // the Mechanics window stays
+    }
+}
+
 static void draw_mechanics(App *app) {
     float x, y;
     if (!begin_page(app, "Mechanics", &x, &y)) return;
+    // The Newcomers window lies on top; what is below waits
+    bool over = app->newcomers_open, was_locked = GuiIsLocked();
+    if (over) GuiLock();
     Params *p = &app->sim->params;
     const Rectangle *box = &app->page_box;
     Vector2 mouse = GetMousePosition();
@@ -1887,7 +2257,7 @@ static void draw_mechanics(App *app) {
 
     bool normal = GuiButton((Rectangle){box->x + box->width - 170, box->y + 12, 120, 22}, "Back to normal");
 
-    for (int c = 0; c < COUNT(CELL_SETTINGS); c++) DrawText(CELL_SETTINGS[c].name, (int)x + 80 + 138 * c, (int)y, 10, RAYWHITE);
+    for (int c = 0; c < COUNT(CELL_SETTINGS); c++) DrawText(CELL_SETTINGS[c].name, (int)x + 80 + CELL_COLUMN * c, (int)y, 10, RAYWHITE);
     y += 18;
     for (int t = 0; t < CELL_TYPE_COUNT; t++, y += 22) {
         // A tick locks the type out of new bodies
@@ -1901,9 +2271,9 @@ static void draw_mechanics(App *app) {
             help = "Ticked: the type is locked out. Its genes build nothing in creatures born or grown from now on, and stay in the DNA. Those alive keep their cells.";
         for (int c = 0; c < COUNT(CELL_SETTINGS); c++) {
             const Setting *g = &CELL_SETTINGS[c];
-            float left = x + 80 + 138 * c;
-            slider(app, (Rectangle){left, y, 74, 18}, (Rectangle){left + 78, y, 46, 18}, setting_value(&p->cells[t], g), g->lo, g->hi, g->fmt);
-            if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 126, 20})) help = g->help;
+            float left = x + 80 + CELL_COLUMN * c;
+            slider(app, (Rectangle){left, y, 58, 18}, (Rectangle){left + 62, y, 46, 18}, setting_value(&p->cells[t], g), g->lo, g->hi, g->fmt);
+            if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 110, 20})) help = g->help;
         }
     }
     y += 2;
@@ -1911,7 +2281,7 @@ static void draw_mechanics(App *app) {
     float top = y;
     for (int i = 0; i < COUNT(GROUPS); i++) {
         float left = x + 256 * (i % 2);
-        y = top + 200 * (i / 2);
+        y = top + 222 * (i / 2);
         DrawText(GROUPS[i].title, (int)left, (int)y, 10, RAYWHITE);
         const Switch *toggle = &GROUPS[i].toggle;
         if (toggle->name) {
@@ -1928,6 +2298,15 @@ static void draw_mechanics(App *app) {
             const Setting *g = &GROUPS[i].settings[k];
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 250, 22})) help = g->help;
             slider_row(app, left, &y, 22, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
+        }
+        if (i == WEAR_GROUP) {
+            DrawText("Newcomers", (int)left, (int)y + 10, 10, RAYWHITE);
+            if (GuiButton((Rectangle){left + 76, y + 6, 162, 22}, p->newcomers ? "Newcomers arise..." : "Newcomers are off...")) {
+                app->newcomers_open = true;
+                app->editing = NULL;
+            }
+            if (CheckCollisionPointRec(mouse, (Rectangle){left, y + 6, 238, 22}))
+                help = "Small random creatures that arise from the water by themselves: how often, until there are how many, how large, how wired, of which cell types.";
         }
     }
     // Traits are inherited, but can be fixed for everyone born from now on
@@ -1969,7 +2348,12 @@ static void draw_mechanics(App *app) {
             for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++)
                 *setting_value(p, &GROUPS[i].settings[k]) = *setting_value(&usual, &GROUPS[i].settings[k]);
         }
+        normal_newcomers(p, &usual);
         app->editing = NULL;
+    }
+    if (over) {
+        if (!was_locked) GuiUnlock();  // back as it was before; while the menu is open it stays locked
+        draw_newcomers(app);
     }
 }
 
@@ -2156,10 +2540,27 @@ static const char *const HISTORY_ABOUT[HG_COUNT] = {
     "Per minute, on average since the sample before.",
     "Average of each trait over all creatures, from 0 to 1."};
 
+static int time_unit;  // how time_text writes times: 0 as fits, 1 minutes, 2 hours, 3 days
+static const double UNIT_SECONDS[4] = {1, 60, 3600, 86400};
+static const char *const UNIT_NAMES[4] = {"s", "min", "h", "days"};
+
+// A number of this many decimals at most, without zeros at the end
+static const char *short_number(double v) {
+    const char *text = TextFormat("%.2f", v);
+    static char kept[32];
+    TextCopy(kept, text);
+    char *end = kept + strlen(kept) - 1;
+    while (*end == '0') *end-- = 0;
+    if (*end == '.') *end = 0;
+    return kept;
+}
+
 static const char *time_text(double seconds) {
+    if (time_unit > 0) return TextFormat("%s %s", short_number(seconds / UNIT_SECONDS[time_unit]), UNIT_NAMES[time_unit]);
     if (seconds < 120) return TextFormat("%.0f s", seconds);
     if (seconds < 7200) return TextFormat("%.0f min", seconds / 60);
-    return TextFormat("%.1f h", seconds / 3600);
+    if (seconds < 3 * 86400) return TextFormat("%.1f h", seconds / 3600);
+    return TextFormat("%.1f days", seconds / 86400);
 }
 
 static const char *amount_text(float v) {
@@ -2211,7 +2612,19 @@ static bool history_chart(const App *app, Rectangle r, const int *series, int n,
     double t0 = h->samples[0].time, t1 = h->samples[h->count - 1].time, span = fmax(t1 - t0, 1e-6);
     DrawText(time_text(t0), (int)plot.x, (int)(plot.y + plot.height + 4), 10, DIM_TEXT);
     const char *end = time_text(t1);
-    DrawText(end, (int)(plot.x + plot.width - MeasureText(end, 10)), (int)(plot.y + plot.height + 4), 10, DIM_TEXT);
+    float end_x = plot.x + plot.width - MeasureText(end, 10);
+    DrawText(end, (int)end_x, (int)(plot.y + plot.height + 4), 10, DIM_TEXT);
+    if (time_unit > 0 && plot.width > 200) {  // round times between, in the chosen unit
+        double unit = UNIT_SECONDS[time_unit], step = round_up((float)(span / unit / (plot.width / 120))) * unit;
+        for (double t = ceil(t0 / step) * step; t < t1; t += step) {
+            float tx = plot.x + (float)((t - t0) / span) * plot.width;
+            const char *label = time_text(t);
+            int w = MeasureText(label, 10);
+            if (tx - w / 2 < plot.x + 50 || tx + w / 2 > end_x - 10) continue;
+            DrawLine((int)tx, (int)(plot.y + plot.height), (int)tx, (int)(plot.y + plot.height + 3), DIM_TEXT);
+            DrawText(label, (int)tx - w / 2, (int)(plot.y + plot.height + 4), 10, DIM_TEXT);
+        }
+    }
     BeginScissorMode((int)plot.x - 1, (int)plot.y - 2, (int)plot.width + 2, (int)plot.height + 4);
     for (int k = 0; k < n; k++) {
         if (app->history_hidden >> series[k] & 1) continue;
@@ -2258,13 +2671,17 @@ static void draw_history(App *app) {
         if (HISTORY_GROUP[k] == group) series[n++] = k;
     bool shares = group == HG_SIZES || group == HG_CELL_TYPES || group == HG_LIVING || group == HG_ENERGY;
     DrawText(HISTORY_ABOUT[group], (int)x, (int)y + 4, 10, DIM_TEXT);
+    y += 22;
+    DrawText("Time in", (int)x, (int)y + 4, 10, DIM_TEXT);
+    GuiToggleGroup((Rectangle){x + 44, y, 50, 20}, "Auto;Min;Hours;Days", &app->history_unit);
+    time_unit = app->history_unit;
     if (shares) {
         int share = app->history_share;
         GuiToggleGroup((Rectangle){box->x + box->width - 16 - 2 * 76 - 2, y, 76, 20}, "Numbers;Shares", &share);
         app->history_share = share;
     }
     if (h->count > 0)
-        DrawText(TextFormat("%d samples, one every %s", h->count, time_text(h->every)), (int)(box->x + box->width - 380), (int)y + 4, 10, DIM_TEXT);
+        DrawText(TextFormat("%d samples, one every %s", h->count, time_text(h->every)), (int)x + 270, (int)y + 4, 10, DIM_TEXT);
     y += 28;
     float bottom = box->y + box->height - 16, width = box->width - 32;
     int at = -1;
@@ -2605,104 +3022,206 @@ static void draw_grounds_list(App *app) {
 }
 
 // --- Map editor -------------------------------------------------------------
-static void draw_editor(App *app) {
+// Each tool places one kind of thing; whatever is placed shows on the map with handles, and a click on one of them
+// picks it, so that its settings show here. What belongs to the whole world is under World.
+static const int FLAT_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_WORLD};
+static const int OCEAN_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_VENT, TOOL_WORLD};
+#define EDITOR_TOOLS 8
+
+static void editor_help(const App *app, float x, float *y) {
     static const char *const HELP[TOOL_COUNT] = {
+        [TOOL_SELECT] = "Click a handle on the map to see and change what it belongs to. Drag it to move it.\nDelete removes the picked one, Escape lets it go.",
         [TOOL_STONE] = "Draw stone. It dissolves the creatures and food it covers; their energy goes into the water.",
         [TOOL_ERASE] = "Take stone away.",
-        [TOOL_CURRENT] = "Drag to make the water flow that way. It returns on both sides and goes around stone.",
-        [TOOL_WHIRL] = "Click to make the water turn around that place. Each click adds to what is there.",
-        [TOOL_CALM] = "Calm currents and whirls that were drawn. The others depend on the slider Flow.",
-        [TOOL_LIGHT] = "Click to add a light, drag to move one. The numbers here multiply the sliders on the left.",
-        [TOOL_VENT] = "Click to add a vent on the floor below, drag to move one. Its strength multiplies Flow and Heat reach."};
+        [TOOL_LIGHT] = "Click to add a light, like the picked one if there is one. Drag its handle to move it.",
+        [TOOL_CURRENT] = "Drag from where the water should start to flow to where it goes. A click makes a short one.\nIt goes around stone. Drag its ends or its middle later to change it.",
+        [TOOL_WHIRL] = "Click to make the water turn around that place; drag to set how far it reaches.",
+        [TOOL_HEAT] = "Click to warm the water around a place; drag to set how far. Newcomers arise more often in warm water.",
+        [TOOL_VENT] = "Click to add a vent on the floor below. Its water rises and is warm.",
+        [TOOL_WORLD] = "What belongs to the whole world."};
+    DrawText(HELP[app->tool], (int)x, (int)*y + 2, 10, DIM_TEXT);
+    *y += 18 + 12 * (strchr(HELP[app->tool], '\n') != NULL);
+}
+
+// The settings of what is picked; returns false when nothing is
+static bool edit_picked(App *app, float x, float *y) {
     Sim *s = app->sim;
-    if (app->tool == TOOL_VENT && is_flat(s)) app->tool = TOOL_LIGHT;  // the world was changed under it
-    if (app->light >= s->params.light_count) app->light = 0;
-    if (app->vent >= s->params.vent_count) app->vent = 0;
-    bool lights = app->tool == TOOL_LIGHT && is_flat(s);
-    Light *light = &s->params.lights[app->light];
-    int rows = lights ? 2 + (light->shape != LIGHT_SPOT) : app->tool == TOOL_WHIRL ? 2 : 1;
-    Rectangle box = {PANEL_W + 12, app->ground >= 0 ? app->banner.y + app->banner.height + 8 : 12, 516, 102.0f + 24 * rows + (is_flat(s) ? 26 : 0)};
+    Params *p = &s->params;
+    Pick g = app->picked;
+    if (g.kind == PICK_NONE) return false;
+    float right = x + 272, y2 = *y + 28, most = fminf(s->width, s->height);
+    float top = *y;
+    *y += 28;
+    char name[40] = "";  // TextFormat would be overwritten by the sliders
+    bool removable = true;
+    switch (g.kind) {
+        case PICK_LIGHT: {
+            Light *l = &p->lights[g.index];
+            snprintf(name, sizeof name, "Light %d of %d", g.index + 1, p->light_count);
+            removable = p->light_count > 1;
+            DrawText("Shape", (int)x, (int)*y + 4, 10, DIM_TEXT);
+            int shape = l->shape;
+            GuiToggleGroup((Rectangle){x + 76, *y - 2, 40, 22}, "Spot;Bar;Ring;Box", &shape);
+            if (shape != l->shape && l->size < 4) l->size = shape == LIGHT_RING ? 0.1f * most : 0.3f * most;
+            if (shape == LIGHT_BOX && l->width < 4) l->width = 0.15f * most;
+            l->shape = shape;
+            *y += 26;
+            slider_row(app, x, y, 24, "Strength", &l->strength, 0, 3, "%.2f");
+            slider_row(app, x, y, 24, "Reach", &l->reach, 0.05f, 2, "%.2f");
+            if (shape != LIGHT_SPOT) slider_row(app, x, y, 24, shape == LIGHT_RING ? "Radius" : "Length", &l->size, 4, shape == LIGHT_RING ? most / 2 : most, "%.0f");
+            if (shape == LIGHT_BOX) slider_row(app, x, y, 24, "Width", &l->width, 4, most, "%.0f");
+            if (shape == LIGHT_BAR || shape == LIGHT_BOX) slider_row(app, right, &y2, 24, "Angle", &l->angle, 0, 180, "%.0f");
+            slider_row(app, right, &y2, 24, "Circle", &l->orbit, 0, most / 2, "%.0f");
+            if (l->orbit > 0) slider_row(app, right, &y2, 24, "Round, s", &l->orbit_time, -300, 300, "%.0f");
+            if (l->orbit > 0) {
+                DrawText("Moves in a circle this wide;\nbelow 0 the other way round.", (int)right, (int)y2 + 2, 10, DIM_TEXT);
+                y2 += 30;
+            }
+            sim_place_lights(s);
+            break;
+        }
+        case PICK_STREAM: {
+            Stream *st = &p->streams[g.index], before = *st;
+            bool whirl = st->kind == STREAM_WHIRL;
+            snprintf(name, sizeof name, "%s, stream %d of %d", whirl ? "Whirl" : "Current", g.index + 1, p->stream_count);
+            float speed = fabsf(st->speed);
+            slider_row(app, x, y, 24, "Speed", &speed, 0.5f, 10, "%.1f");
+            slider_row(app, x, y, 24, whirl ? "Radius" : "Width", &st->width, 2 * WATER_TILE, most / 2, "%.0f");
+            slider_row(app, right, &y2, 24, "Swing, s", &st->swing, 0, 600, "%.0f");
+            DrawText(st->swing > 0 ? "Turns back and forth in this time." : "Always the same way.", (int)right, (int)y2 + 2, 10, DIM_TEXT);
+            y2 += 20;
+            if (whirl) {
+                int way = st->speed < 0;
+                DrawText("Turning", (int)x, (int)*y + 4, 10, DIM_TEXT);
+                GuiToggleGroup((Rectangle){x + 76, *y - 2, 80, 22}, "Clockwise;Other way", &way);
+                st->speed = way ? -speed : speed;
+                *y += 26;
+            } else {
+                st->speed = speed;
+                if (GuiButton((Rectangle){x + 76, *y, 104, 22}, "Reverse")) {
+                    float x0 = st->x0, y0 = st->y0;
+                    st->x0 = st->x1, st->y0 = st->y1, st->x1 = x0, st->y1 = y0;
+                    move_handle(app, (Pick){PICK_STREAM, g.index, HANDLE_START}, (Vector2){0, 0}, (Vector2){0, 0});  // the start back into the world
+                }
+                *y += 26;
+            }
+            if (memcmp(&before, st, sizeof before)) sim_streams_changed(s);
+            break;
+        }
+        case PICK_HEAT: {
+            HeatSpot *h = &p->heat_spots[g.index];
+            snprintf(name, sizeof name, "Heat spot %d of %d", g.index + 1, p->heat_spot_count);
+            slider_row(app, x, y, 24, "Strength", &h->strength, 0, 3, "%.2f");
+            slider_row(app, x, y, 24, "Radius", &h->radius, 4, most / 2, "%.0f");
+            slider_row(app, right, &y2, 24, "Heat helps", &p->heat_boost, 0, 500, "%.0f");
+            DrawText("Newcomers arise this many times\nmore often in the hottest water.", (int)right, (int)y2 + 2, 10, DIM_TEXT);
+            y2 += 30;
+            break;
+        }
+        case PICK_VENT:
+            snprintf(name, sizeof name, "Vent %d of %d", g.index + 1, p->vent_count);
+            removable = p->vent_count > 1;
+            slider_row(app, x, y, 24, "Strength", &p->vent_strength[g.index], 0, 2, "%.2f");
+            DrawText("Multiplies Flow and Heat reaches,\nwhich are under World.", (int)right, (int)y2 + 2, 10, DIM_TEXT);
+            y2 += 30;
+            break;
+        case PICK_DEPTH:
+            snprintf(name, sizeof name, "Light from above");
+            removable = false;
+            slider_row(app, x, y, 24, "Depth", &p->light_depth, 10, 2 * s->height, "%.0f");
+            slider_row(app, right, &y2, 24, "Strength", &p->light, 0, 5, "%.2f");
+            break;
+        default: break;
+    }
+    DrawText(name, (int)x, (int)top + 5, 10, RAYWHITE);
+    if (removable && GuiButton((Rectangle){x + 160, top, 80, 22}, "Remove")) remove_picked(app);
+    else if (GuiButton((Rectangle){x + (removable ? 245 : 160), top, 80, 22}, "Let go")) {
+        app->picked = (Pick){PICK_NONE, -1, 0};
+        app->editing = NULL;
+    }
+    *y = fmaxf(*y, y2);
+    return true;
+}
+
+static void edit_world(App *app, float x, float *y) {
+    static const uint8_t NO_STONE[MAX_WATER_TILES];
+    Sim *s = app->sim;
+    Params *p = &s->params;
+    float right = x + 272, y2 = *y;
+    slider_row(app, x, y, 24, "Light", &p->light, 0, 5, "%.2f");
+    if (is_flat(s)) slider_row(app, x, y, 24, "Light reach", &p->light_depth, 10, fmaxf(s->width, s->height), "%.0f");
+    else slider_row(app, x, y, 24, "Light depth", &p->light_depth, 10, 2 * s->height, "%.0f");
+    slider_row(app, x, y, 24, "Day, s", &p->day, 0, 1200, "%.0f");
+    DrawText(p->day > 0 ? "A day and a night together; all light\nfollows it." : "0: always day.", (int)x, (int)*y + 2, 10, DIM_TEXT);
+    *y += p->day > 0 ? 32 : 20;
+    slider_row(app, right, &y2, 24, "Flow", &p->flow, 0, 8, "%.2f");
+    slider_row(app, right, &y2, 24, "Heat reaches", &p->heat_reach, 0, 600, "%.0f");
+    slider_row(app, right, &y2, 24, "Heat helps", &p->heat_boost, 0, 500, "%.0f");
+    if (is_flat(s)) {
+        DrawText("Background water", (int)right, (int)y2 + 4, 10, DIM_TEXT);
+        int random = p->currents != 0;
+        GuiToggleGroup((Rectangle){right + 96, y2 - 2, 70, 22}, "Whirl;Random", &random);
+        if (random != (p->currents != 0)) p->currents = random ? (uint32_t)time_seed() | 1 : 0;
+        y2 += 26;
+        bool wrap = p->wrap_y;
+        GuiCheckBox((Rectangle){right, y2, 14, 14}, "The top and the bottom meet", &wrap);
+        if (wrap != (bool)p->wrap_y) sim_set_wrap(s, wrap);
+        app->setup.wrap = wrap;  // and stay so in the next world
+        y2 += 24;
+    }
+    *y = fmaxf(*y, y2) + 4;
+    float w = 100, gap = 6;
+    if (GuiButton((Rectangle){x, *y, w, 22}, "Random rocks")) terrain_new_rocks(s, (uint32_t)time_seed());
+    if (is_flat(s) ? GuiButton((Rectangle){x + w + gap, *y, w, 22}, "Random lights") : GuiButton((Rectangle){x + w + gap, *y, w, 22}, "Random vents")) {
+        if (is_flat(s)) terrain_new_lights(s, (uint32_t)time_seed());
+        else terrain_new_currents(s, (uint32_t)time_seed());
+        app->picked = (Pick){PICK_NONE, -1, 0};
+    }
+    if (GuiButton((Rectangle){x + 2 * (w + gap), *y, w, 22}, "Remove stone")) sim_set_stone(s, NO_STONE);
+    if (GuiButton((Rectangle){x + 3 * (w + gap), *y, w, 22}, "Remove streams")) {
+        sim_clear_drawn(s);
+        app->picked = (Pick){PICK_NONE, -1, 0};
+    }
+    if (GuiButton((Rectangle){x + 4 * (w + gap), *y, w, 22}, "Remove heat")) {
+        p->heat_spot_count = 0;
+        app->picked = (Pick){PICK_NONE, -1, 0};
+    }
+    *y += 28;
+    if (GuiButton((Rectangle){x, *y, w, 22}, "Still water")) {
+        p->currents = 0;
+        p->flow = 0;
+        sim_clear_drawn(s);
+        app->picked = (Pick){PICK_NONE, -1, 0};
+    }
+    *y += 26;
+}
+
+static void draw_editor(App *app) {
+    static float height = 120;  // of the last frame, for the background
+    Sim *s = app->sim;
+    const int *tools = is_flat(s) ? FLAT_TOOLS : OCEAN_TOOLS;
+    int tool = 0;
+    for (int i = 0; i < EDITOR_TOOLS; i++)
+        if (tools[i] == app->tool) tool = i;
+    app->tool = tools[tool];  // the world may have been changed under it
+    if (app->picked.kind != PICK_NONE && app->picked.index >= count_of(s, app->picked.kind)) app->picked = (Pick){PICK_NONE, -1, 0};
+    Rectangle box = {PANEL_W + 12, app->ground >= 0 ? app->banner.y + app->banner.height + 8 : 12, 560, height};
     app->editor = box;
     DrawRectangleRec(box, (Color){26, 31, 40, 245});
     DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
-    if (is_flat(s)) {
-        bool wrap = s->params.wrap_y;
-        GuiCheckBox((Rectangle){box.x + 14, box.y + box.height - 28, 14, 14}, "The top and the bottom meet, like the sides", &wrap);
-        if (wrap != (bool)s->params.wrap_y) sim_set_wrap(s, wrap);
-        app->setup.wrap = wrap;  // and stay so in the next world
-    }
-    float x = box.x + 14, y = box.y + 12, right = x + 250;
-    int tool = app->tool - 1;
-    GuiToggleGroup((Rectangle){x, y, 60, 22}, is_flat(s) ? "Stone;Erase;Current;Whirl;Calm;Light" : "Stone;Erase;Current;Whirl;Calm;Light;Vents", &tool);
-    if (tool + 1 != app->tool) app->editing = NULL;
-    app->tool = tool + 1;
+    float x = box.x + 14, y = box.y + 12;
+    GuiToggleGroup((Rectangle){x, y, 60, 22}, is_flat(s) ? "Select;Stone;Erase;Light;Current;Whirl;Heat;World" : "Select;Stone;Erase;Current;Whirl;Heat;Vent;World", &tool);
+    if (tools[tool] != app->tool) app->editing = NULL;
+    app->tool = tools[tool];
     bool close = GuiButton((Rectangle){box.x + box.width - 38, y, 24, 22}, "x");
-    y += 32;
-    float y2 = y;
-    if (lights) {
-        float most = fminf(s->width, s->height);
-        slider_row(app, x, &y, 24, "Strength", &light->strength, 0, 3, "%.2f");
-        slider_row(app, right, &y2, 24, "Reach", &light->reach, 0.05f, 2, "%.2f");
-        DrawText("Shape", (int)x, (int)y + 4, 10, DIM_TEXT);
-        int shape = light->shape;
-        GuiToggleGroup((Rectangle){x + 76, y - 2, 52, 22}, "Spot;Bar;Ring", &shape);
-        if (shape != light->shape && light->size < 4) light->size = shape == LIGHT_BAR ? 0.3f * most : 0.1f * most;
-        light->shape = shape;
-        y += 24;
-        if (shape != LIGHT_SPOT) slider_row(app, right, &y2, 24, shape == LIGHT_BAR ? "Length" : "Radius", &light->size, 4, shape == LIGHT_BAR ? most : most / 2, "%.0f");
-        if (shape == LIGHT_BAR) slider_row(app, x, &y, 24, "Angle", &light->angle, 0, 180, "%.0f");
-        light_aim(light);
-        y = fmaxf(y, y2);
-    } else if (app->tool == TOOL_LIGHT) {
-        slider_row(app, x, &y, 24, "Light", &s->params.light, 0, 5, "%.2f");
-        slider_row(app, right, &y2, 24, "Light depth", &s->params.light_depth, 10, 2 * s->height, "%.0f");
-    } else if (app->tool == TOOL_VENT) {
-        slider_row(app, x, &y, 24, "Strength", &s->params.vent_strength[app->vent], 0, 2, "%.2f");
-        slider_row(app, right, &y2, 24, "Flow", &s->params.flow, 0, 8, "%.2f");
-    } else {
-        slider_row(app, x, &y, 24, "Brush size", brush_of(app), 2, 80, "%.0f");
-        if (app->tool == TOOL_CURRENT || app->tool == TOOL_WHIRL) slider_row(app, right, &y2, 24, "Speed", &app->current_speed, 0.5f, 8, "%.1f");
-        if (app->tool == TOOL_WHIRL) {
-            DrawText("Turning", (int)x, (int)y + 4, 10, DIM_TEXT);
-            GuiToggleGroup((Rectangle){x + 76, y - 2, 92, 22}, "Clockwise;The other way", &app->whirl_way);
-            y += 24;
-        }
+    y += 34;
+    if (app->tool == TOOL_WORLD) edit_world(app, x, &y);
+    else {
+        if (is_brush(app->tool)) slider_row(app, x, &y, 24, "Brush size", &app->stone_brush, 2, 80, "%.0f");
+        editor_help(app, x, &y);
+        if (!is_brush(app->tool) && edit_picked(app, x, &y)) y += 4;
     }
-    DrawText(app->tool == TOOL_LIGHT && !is_flat(s) ? "Click or drag to set how deep the light reaches. It always comes from above." : HELP[app->tool], (int)x, (int)y + 2, 10, DIM_TEXT);
-    y += 24;
-    static const uint8_t NO_STONE[MAX_WATER_TILES];
-    if (lights) {
-        DrawText(TextFormat("Light %d of %d", app->light + 1, s->params.light_count), (int)x + 254, (int)y + 6, 10, RAYWHITE);
-        if (GuiButton((Rectangle){x, y, 118, 22}, "Random lights")) terrain_new_lights(s, (uint32_t)time_seed());
-        if (GuiButton((Rectangle){x + 123, y, 118, 22}, "Remove this light") && s->params.light_count > 1) {
-            memmove(&s->params.lights[app->light], &s->params.lights[app->light + 1], (--s->params.light_count - app->light) * sizeof(Light));
-            app->light = 0;
-            app->editing = NULL;
-        }
-        if (close) toggle_tool(app, app->tool);
-        return;
-    }
-    if (app->tool == TOOL_VENT) {
-        DrawText(TextFormat("Vent %d of %d", app->vent + 1, s->params.vent_count), (int)x + 254, (int)y + 6, 10, RAYWHITE);
-        if (GuiButton((Rectangle){x, y, 118, 22}, "Random currents")) terrain_new_currents(s, (uint32_t)time_seed());
-        if (GuiButton((Rectangle){x + 123, y, 118, 22}, "Remove this vent") && s->params.vent_count > 1) {
-            int after = --s->params.vent_count - app->vent;
-            memmove(&s->params.vent_x[app->vent], &s->params.vent_x[app->vent + 1], after * sizeof(float));
-            memmove(&s->params.vent_strength[app->vent], &s->params.vent_strength[app->vent + 1], after * sizeof(float));
-            app->vent = 0;
-            app->editing = NULL;
-        }
-        if (close) toggle_tool(app, app->tool);
-        return;
-    }
-    if (GuiButton((Rectangle){x, y, 118, 22}, "Random rocks")) terrain_new_rocks(s, (uint32_t)time_seed());
-    if (GuiButton((Rectangle){x + 123, y, 118, 22}, "Random currents")) terrain_new_currents(s, (uint32_t)time_seed());
-    if (GuiButton((Rectangle){x + 246, y, 118, 22}, "Remove all stone")) sim_set_stone(s, NO_STONE);
-    if (GuiButton((Rectangle){x + 369, y, 118, 22}, "Still water")) {
-        s->params.currents = 0;
-        s->params.flow = 0;
-        sim_clear_drawn(s);
-    }
+    height = y - box.y + 6;
     if (close) toggle_tool(app, app->tool);
 }
 
@@ -3071,7 +3590,10 @@ static void draw_ui(App *app) {
     if (app->page == PAGE_MECHANICS) draw_mechanics(app);
     else if (app->page == PAGE_STATISTICS) draw_statistics(app);
     else if (app->page == PAGE_LINEAGES) draw_lineages(app);
-    else if (app->page == PAGE_HISTORY) draw_history(app);
+    else if (app->page == PAGE_HISTORY) {
+        draw_history(app);
+        time_unit = 0;  // elsewhere times are written as fits
+    }
     GuiUnlock();
     if (menu) draw_menu(app);
     else if (setup) draw_setup(app);
@@ -3106,7 +3628,7 @@ int main(int argc, char **argv) {
     GuiSetStyle(DEFAULT, BASE_COLOR_NORMAL, 0x2f3846ff);
     GuiSetStyle(DEFAULT, BORDER_COLOR_NORMAL, 0x4a5568ff);
 
-    App app = {.speed = 1.0f, .drag = DRAG_NONE, .setup = {1500, 640, 400}, .ground = -1, .ancestor = -1, .stone_brush = 8, .current_brush = 24, .current_speed = 4};
+    App app = {.speed = 1.0f, .drag = {PICK_NONE, -1, 0}, .picked = {PICK_NONE, -1, 0}, .setup = {1500, 640, 400}, .ground = -1, .ancestor = -1, .stone_brush = 8};
     app.sim = app.world = sim_create(1, 0);
     app.past = malloc(sizeof *app.past);
     if (!app.sim || !app.past) {
@@ -3133,19 +3655,33 @@ int main(int argc, char **argv) {
             toggle_page(&app, PAGE_HISTORY);
             app.history_group = atoi(argv[4] + 7);
             app.history_share = argc > 5;
+            if (strchr(argv[4] + 7, 'u')) app.history_unit = 1;  // "history0u": in minutes
         }
         if (argc > 4 && strncmp(argv[4], "edit", 4) == 0) {  // "edit6" opens the map editor with the light; "edit6f" in a flat world with random lights
             if (strchr(argv[4], 'f')) {
                 sim_set_world(app.sim, WORLD_FLAT);
                 terrain_new_lights(app.sim, 7);
                 for (int i = app.sim->params.light_count - 1; i >= 0; i--)
-                    if (app.sim->params.lights[i].shape != LIGHT_SPOT) app.light = i;  // show the sliders of a shape
+                    if (app.sim->params.lights[i].shape != LIGHT_SPOT) app.picked = (Pick){PICK_LIGHT, i, 0};  // show the sliders of a shape
             }
             if (strchr(argv[4], 'w')) sim_set_wrap(app.sim, true);  // "edit6fw": and the top and the bottom meet
+            if (strchr(argv[4], 's')) {  // "edit1s": a current, a whirl and a heat spot, the current picked
+                Sim *s = app.sim;
+                sim_add_whirl(s, 0.7f * s->width, 0.5f * s->height, 40, 4);
+                int i = sim_add_current(s, 0.2f * s->width, 0.3f * s->height, 0.5f * s->width, 0.4f * s->height, 16, 4);
+                s->params.streams[i].swing = 60;
+                s->params.heat_spots[s->params.heat_spot_count++] = (HeatSpot){0.3f * s->width, 0.7f * s->height, 40, 1};
+                sim_streams_changed(s);
+                app.picked = (Pick){PICK_STREAM, i, 0};
+            }
             toggle_tool(&app, atoi(argv[4] + 4));
         }
         if (argc > 4 && strncmp(argv[4], "menu", 4) == 0) open_menu_page(&app, MENU_MAIN + atoi(argv[4] + 4));  // "menu3": settings
         if (argc > 4 && strncmp(argv[4], "graphics", 8) == 0) app.graphics = atoi(argv[4] + 8);  // "graphics1": plain
+        if (argc > 4 && strcmp(argv[4], "newcomers") == 0) {  // the Newcomers window over the Mechanics window
+            toggle_page(&app, PAGE_MECHANICS);
+            app.newcomers_open = true;
+        }
         if (argc > 4 && strcmp(argv[4], "saveload") == 0) {  // saves as "shot", goes on, loads it and lists the saves
             double then = app.sim->time;
             int creatures = app.sim->creature_count;
