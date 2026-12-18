@@ -138,8 +138,8 @@ static void build_seas(Sim *s, Map *m) {
     }
     lights(s, m, (Lamp[]){{1 / 6.0f, 0.3f, 1.2f, 0.4f}, {0.5f, 0.2f, 0.5f, 0.4f}, {5 / 6.0f, 0.3f, 0.9f, 0.25f},
                         {1 / 6.0f, 0.7f, 0.6f, 0.25f}, {0.5f, 0.8f, 1, 0.4f}, {5 / 6.0f, 0.7f, 0.4f, 0.6f}}, 6);
-    warm(s, 0.5f, 0.38f, 0.07f, 1);
-    warm(s, 5 / 6.0f, 0.9f, 0.07f, 1);
+    warm(s, 0.5f, 0.38f, 0.1f, 1);
+    warm(s, 5 / 6.0f, 0.9f, 0.1f, 1);
 }
 
 // All around the world. What cannot hold on drifts past light and dark.
@@ -149,8 +149,8 @@ static void build_river(Sim *s, Map *m) {
     for (int i = 0; i < (int)(sizeof ISLANDS / sizeof ISLANDS[0]); i++) boulder(m, ISLANDS[i][0], ISLANDS[i][1], ISLANDS[i][2]);
     for (int i = 0; i < 4; i++) sim_add_current(s, i / 4.0f * s->width, 0.5f * s->height, (i + 1) / 4.0f * s->width, 0.5f * s->height, 0.09f * s->height, 5);
     lights(s, m, (Lamp[]){{0.1f, 0.15f, 1, 0.45f}, {0.5f, 0.2f, 0.8f, 0.35f}, {0.25f, 0.83f, 0.8f, 0.35f}, {0.75f, 0.82f, 1, 0.45f}}, 4);
-    warm(s, 0.6f, 0.52f, 0.06f, 1);   // in the river, beside an island
-    warm(s, 0.92f, 0.2f, 0.06f, 1);   // on a calm bank in the dark
+    warm(s, 0.6f, 0.52f, 0.09f, 1);   // in the river, beside an island
+    warm(s, 0.92f, 0.2f, 0.09f, 1);   // on a calm bank in the dark
 }
 
 // Between them there is only what drifts there
@@ -163,9 +163,9 @@ static void build_oases(Sim *s, Map *m, uint32_t seed) {
     for (int i = 0; i < count; i++) boulder(m, OASES[i].x + 0.07f * m->size / m->w, OASES[i].y + 0.07f, 0.03f);
     lights(s, m, OASES, count);
     // Warm places in the dark between them
-    warm(s, 0.3f, 0.36f, 0.06f, 1);
-    warm(s, 0.72f, 0.4f, 0.06f, 1);
-    warm(s, 0.12f, 0.88f, 0.06f, 1);
+    warm(s, 0.3f, 0.36f, 0.09f, 1);
+    warm(s, 0.72f, 0.4f, 0.09f, 1);
+    warm(s, 0.12f, 0.88f, 0.09f, 1);
 }
 
 // Light for leaves only in the middle. The current takes what dies there into the dark, and two tunnels hide a faint light.
@@ -177,9 +177,9 @@ static void build_caves(Sim *s, Map *m) {
     }
     sim_add_current(s, 0.5f * s->width, 0.95f * s->height, 0.5f * s->width, 0.05f * s->height, 0.08f * s->height, 5);
     lights(s, m, (Lamp[]){{0.5f, 0.35f, 1.2f, 0.4f}, {0.5f, 0.7f, 1, 0.35f}, {0.06f, 0.25f, 0.5f, 0.15f}, {0.94f, 0.75f, 0.5f, 0.15f}}, 4);
-    warm(s, 0.5f, 0.95f, 0.08f, 1);    // where the current rises, like a vent
-    warm(s, 0.06f, 0.58f, 0.05f, 1);   // the ends of two dark tunnels
-    warm(s, 0.94f, 0.08f, 0.05f, 1);
+    warm(s, 0.5f, 0.95f, 0.12f, 1);    // where the current rises, like a vent
+    warm(s, 0.06f, 0.58f, 0.075f, 1);   // the ends of two dark tunnels
+    warm(s, 0.94f, 0.08f, 0.075f, 1);
 }
 
 // Neighbours turn opposite ways, so their streams run together where they meet
@@ -187,12 +187,12 @@ static void build_whirls(Sim *s, Map *m) {
     float radius = 0.17f * fminf(s->width, s->height);
     for (int i = 0; i < 4; i++) {
         float x = (i % 2 ? 0.75f : 0.25f) * s->width, y = (i / 2 ? 0.75f : 0.25f) * s->height, way = i == 1 || i == 2 ? -1.0f : 1.0f;
-        sim_add_whirl(s, x, y, 1.4f * radius, way * 7);  // fastest at 0.7 of that: where the old ring of currents was
+        sim_add_whirl(s, x, y, 1.4f * radius, way * 2);  // fastest at 0.7 of that. Faster ones throw everything out of the light in the eye
     }
     boulder(m, 0.5f, 0.5f, 0.06f);
     boulder(m, 0.02f, 0.5f, 0.05f);
-    warm(s, 0.5f, 0.5f, 0.12f, 1);  // around the rocks where the whirls meet
-    warm(s, 0.02f, 0.5f, 0.1f, 1);
+    warm(s, 0.5f, 0.5f, 0.18f, 1);  // around the rocks where the whirls meet
+    warm(s, 0.02f, 0.5f, 0.15f, 1);
     lights(s, m, (Lamp[]){{0.25f, 0.25f, 1.8f, 0.45f}, {0.75f, 0.25f, 1.2f, 0.45f}, {0.25f, 0.75f, 1.2f, 0.45f}, {0.75f, 0.75f, 1.8f, 0.45f}}, 4);
 }
 
@@ -288,7 +288,7 @@ void terrain_new_heat(Sim *s, uint32_t seed) {
             y = rnd_range(&rng, 0.1f, 0.9f) * s->height;
             if (!s->stone[(int)(y / WATER_TILE) * s->water_w + (int)fminf(x / WATER_TILE, s->water_w - 1.0f)]) break;
         }
-        s->params.heat_spots[s->params.heat_spot_count++] = (HeatSpot){x, y, size * rnd_range(&rng, 0.04f, 0.09f), rnd_range(&rng, 0.6f, 1.2f)};
+        s->params.heat_spots[s->params.heat_spot_count++] = (HeatSpot){x, y, size * rnd_range(&rng, 0.06f, 0.14f), rnd_range(&rng, 0.6f, 1.2f)};
     }
 }
 
@@ -321,8 +321,8 @@ void terrain_build(Sim *s, TerrainKind terrain) {
         static const float ROCKS[][3] = {{-0.62f, 0.2f, 0.06f}, {-0.68f, 0.55f, 0.045f}, {-0.55f, 0.83f, 0.07f},
                                          {0.6f, 0.16f, 0.05f},  {0.66f, 0.48f, 0.065f},  {0.58f, 0.84f, 0.05f}};
         for (int i = 0; i < (int)(sizeof ROCKS / sizeof ROCKS[0]); i++) carve(m, rock, ROCKS[i]);
-        warm(s, 0.12f, 0.35f, 0.06f, 1);  // two warm places in the dim corners
-        warm(s, 0.88f, 0.68f, 0.06f, 1);
+        warm(s, 0.12f, 0.35f, 0.09f, 1);  // two warm places in the dim corners
+        warm(s, 0.88f, 0.68f, 0.09f, 1);
     } else if (terrain == TERRAIN_WILD) {
         uint32_t seed = (uint32_t)mix(s->seed + 1);
         terrain_new_currents(s, seed);

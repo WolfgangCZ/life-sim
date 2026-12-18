@@ -31,7 +31,7 @@
 #define TIMELINE_MAX 200  // ancestors shown at most, the latest ones
 #define CHART_LINES 6  // lineages with a colour of their own
 #define INSPECTOR_W 290
-#define NETWORK_W 400
+#define NETWORK_W 512
 #define HISTORY 240
 #define SPECKS 700   // drifting particles that make the flow visible; decoration only
 #define BUBBLES 120
@@ -1879,7 +1879,11 @@ static void draw_inspector(App *app) {
 // --- Network --------------------------------------------------------------
 // The cells of a creature by what they do with signals: senses on the left, neurons in the middle, what acts on
 // the right. Cells with several outputs or inputs have a row for each. Everything is shown, connected or not.
+// A wire leaves a cell on its right and ends in an arrow at the left of the cell it feeds. One that leads back, to
+// its own column or an earlier one, or that would pass behind the neurons, runs below all cells in a lane of its own.
 typedef struct { Vector2 in, turn, out[OUTPUT_COUNT]; } Ports;
+enum { WIRE_POINTS = 20, BACK_LANES = 8 };
+#define LANE_STEP 12.0f  // room for a weight between two lanes
 
 static int count_outputs(int type) {
     int n = 0;
@@ -1887,10 +1891,39 @@ static int count_outputs(int type) {
     return n;
 }
 
-static void draw_wire(Vector2 a, Vector2 b, float bend, float sag, float thick, Color color, float phase) {
-    Vector2 c = {a.x + bend, a.y + sag}, d = {b.x - bend, b.y + sag};
-    DrawSplineSegmentBezierCubic(a, c, d, b, thick, color);
-    if (phase >= 0) DrawCircleV(GetSplinePointBezierCubic(a, c, d, b, phase), thick / 2 + 2, color);
+static float path_length(const Vector2 *points, int count) {
+    float length = 0;
+    for (int i = 1; i < count; i++) length += Vector2Distance(points[i - 1], points[i]);
+    return length;
+}
+
+static Vector2 point_along(const Vector2 *points, int count, float at) {  // at a distance from the start
+    for (int i = 1; i < count; i++) {
+        float step = Vector2Distance(points[i - 1], points[i]);
+        if (at <= step && step > 0) return Vector2Lerp(points[i - 1], points[i], at / step);
+        at -= step;
+    }
+    return points[count - 1];
+}
+
+// Draws a wire along points, with an arrow at the end, and returns the place at that share of its length
+static Vector2 draw_wire(const Vector2 *points, int count, float thick, Color color, float phase, float label_at) {
+    for (int i = 1; i < count; i++) DrawLineEx(points[i - 1], points[i], thick, color);
+    for (int i = 1; i < count - 1; i++) DrawCircleV(points[i], thick / 2, color);  // round joints
+    Vector2 tip = points[count - 1];
+    float head = 5 + thick;
+    DrawTriangle(tip, (Vector2){tip.x - head, tip.y - head * 0.6f}, (Vector2){tip.x - head, tip.y + head * 0.6f}, color);
+    float length = path_length(points, count);
+    DrawCircleV(point_along(points, count, phase * (length - head)), thick / 2 + 2, color);
+    return point_along(points, count, length * label_at);
+}
+
+// Shortens text with a dot until it fits into width
+static const char *fit_text(const char *text, int width) {
+    static char fitted[32];
+    TextCopy(fitted, text);
+    for (int n = (int)strlen(fitted); n > 1 && MeasureText(fitted, 10) > width; n--) fitted[n - 1] = '.', fitted[n] = 0;
+    return fitted;
 }
 
 static void draw_network(App *app) {
@@ -1898,6 +1931,7 @@ static void draw_network(App *app) {
                                                          {"flow", "", "flow angle", ""}};
     static const char *const FUNCTIONS[NEURON_FUNCTION_COUNT] = {"add", "ReLU", "cos", "tan", "divide", "multiply", "size", "switch", "memory", "rhythm", "random", "pain"};
     static const char *const COLUMNS[3] = {"Senses", "Neurons", "Actions"};
+    static const float LEFTS[3] = {14, 206, 366}, WIDTHS[3] = {122, 100, 112};  // from the left of the box
     int sel = find_shown(app);
     if (!app->network_open || sel < 0) {
         app->network = (Rectangle){0};
@@ -1908,84 +1942,120 @@ static void draw_network(App *app) {
     const Wiring *wiring = &s->wirings[sel];
     const Signals *signals = &s->signals[sel];
 
-    int rows[3] = {0};
+    int rows[3] = {0}, column[MAX_BODY_CELLS];
     for (int k = 0; k < g->count; k++) {
         int type = g->cells[k].type;
-        rows[type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0] += count_outputs(type);
+        column[k] = type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0;
+        rows[column[k]] += count_outputs(type);
     }
+    bool around[MAX_WIRES];
+    int back_count = 0;
+    for (int w = 0; w < wiring->count; w++) {
+        int from = column[wiring->wires[w].from], to = column[wiring->wires[w].to];
+        around[w] = to <= from || (to - from > 1 && rows[1] > 0);
+        back_count += around[w];
+    }
+    int lanes = back_count < BACK_LANES ? back_count : BACK_LANES;
+    float lanes_height = lanes ? 8 + lanes * LANE_STEP : 0;
     int most = rows[0] > rows[1] ? rows[0] : rows[1];
     if (rows[2] > most) most = rows[2];
-    float space = GetScreenHeight() - 24.0f - 84, pitch = fminf(26, space / most);
+    float space = GetScreenHeight() - 24.0f - 84 - lanes_height, pitch = fminf(26, space / most);
     float height = fmaxf(most, 4) * pitch;
-    Rectangle box = {app->inspector.x - NETWORK_W - 8, 12, NETWORK_W, height + 84};
+    Rectangle box = {app->inspector.x - NETWORK_W - 8, 12, NETWORK_W, height + lanes_height + 84};
     app->network = box;
     DrawRectangleRec(box, (Color){26, 31, 40, 245});
     DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
     DrawText("Network", (int)box.x + 14, (int)box.y + 10, 20, RAYWHITE);
-    const float lefts[3] = {box.x + 14, box.x + 186, box.x + 312};
-    for (int c = 0; c < 3; c++) DrawText(COLUMNS[c], (int)lefts[c], (int)box.y + 40, 10, DIM_TEXT);
+    for (int c = 0; c < 3; c++) DrawText(COLUMNS[c], (int)(box.x + LEFTS[c]), (int)box.y + 40, 10, DIM_TEXT);
     float top = box.y + 60;
 
     // Places first, then wires, then cells on top
     Ports ports[MAX_BODY_CELLS];
+    Rectangle areas[MAX_BODY_CELLS];
     float next[3];
     for (int c = 0; c < 3; c++) next[c] = top + (height - rows[c] * pitch) / 2;
-    uint32_t used = wiring->connected | wiring->turned | wiring->read;
+    int hovered = -1;
     for (int k = 0; k < g->count; k++) {
-        int type = g->cells[k].type, c = type == CELL_NEURON ? 1 : takes_input(type) ? 2 : 0;
+        int type = g->cells[k].type, c = column[k];
         int outputs = count_outputs(type), line = 0;
-        float right = lefts[c] + (c == 0 ? 118 : 68);
+        float left = box.x + LEFTS[c], right = left + WIDTHS[c];
         for (int o = 0; o < OUTPUT_COUNT; o++)
             if (has_output(type, o)) ports[k].out[o] = (Vector2){right, next[c] + pitch * (line++ + 0.5f)};
-        ports[k].in = (Vector2){lefts[c] - 4, next[c] + pitch * 0.5f};
-        ports[k].turn = (Vector2){lefts[c] - 4, next[c] + pitch * 1.5f};
+        ports[k].in = (Vector2){left - 3, next[c] + pitch * 0.5f};
+        ports[k].turn = (Vector2){left - 3, next[c] + pitch * 1.5f};
+        areas[k] = (Rectangle){left - 3, next[c], right - left + 3, outputs * pitch - 1};
+        if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), areas[k])) hovered = k;
         next[c] += outputs * pitch;
     }
-    for (int pass = 0; pass < 2; pass++)  // those of the selected part on top
+    int focus = hovered >= 0 ? hovered : app->selected_part;
+    float lanes_top = top + height + 8;
+    Vector2 labels[MAX_WIRES];
+    float label_weights[MAX_WIRES];
+    Color label_colors[MAX_WIRES];
+    int label_count = 0;
+    for (int pass = 0; pass < 2; pass++) {  // those of the cell in focus on top
+        int back = 0;
         for (int w = 0; w < wiring->count; w++) {
             Wire wire = wiring->wires[w];
-            bool own = wire.from == app->selected_part || wire.to == app->selected_part;
+            bool own = wire.from == focus || wire.to == focus, leads_back = around[w];
+            int lane = leads_back ? back++ % BACK_LANES : 0;
             if (own != (pass == 1)) continue;
             float weight = (float)wire.weight / WEIGHT_ONE;
             Vector2 a = ports[wire.from].out[wire.output], b = wire.input == INPUT_TURN ? ports[wire.to].turn : ports[wire.to].in;
             Color color = signal_color(wire_source(signals, wire) * weight);
-            if (!own) color.a = 110;
-            bool back = b.x < a.x;  // leads to the same column or an earlier one: goes around below
-            draw_wire(a, b, back ? 45 : (b.x - a.x) * 0.45f, back ? 48 : 0, 1 + 2.5f * fabsf(weight), color, (float)fmod(GetTime(), 1.0));
-            if (own) {
-                const char *text = TextFormat("%+.2f", weight);
-                int tx = (int)(b.x - MeasureText(text, 10) - 6), ty = (int)(b.y + (a.y - b.y) * 0.12f) - 12;
-                DrawRectangle(tx - 2, ty - 1, MeasureText(text, 10) + 4, 11, (Color){26, 31, 40, 220});
-                DrawText(text, tx, ty, 10, color);
+            if (!own) color.a = hovered >= 0 ? 60 : 110;
+            Vector2 points[WIRE_POINTS];
+            int count = 0;
+            if (leads_back) {  // out to the right, down into its lane, along it and up to the input
+                float right = a.x + 6 + 5.0f * (lane % 4), left = b.x - 12 - 5.0f * (lane % 4), y = lanes_top + LANE_STEP * lane;
+                points[count++] = a, points[count++] = (Vector2){right, a.y}, points[count++] = (Vector2){right, y};
+                points[count++] = (Vector2){left, y}, points[count++] = (Vector2){left, b.y}, points[count++] = b;
+            } else {  // a smooth curve that ends level with the input
+                Vector2 end = {b.x - 8, b.y}, c1 = {a.x + (end.x - a.x) * 0.5f, a.y}, c2 = {end.x - (end.x - a.x) * 0.5f, end.y};
+                for (int i = 0; i < WIRE_POINTS - 1; i++) points[count++] = GetSplinePointBezierCubic(a, c1, c2, end, i / (WIRE_POINTS - 2.0f));
+                points[count++] = b;
             }
+            // Several wires that meet at the cell in focus would put their weights in one place, so each goes towards its other end
+            Vector2 label = draw_wire(points, count, 1 + 2.5f * fabsf(weight), color, (float)fmod(GetTime(), 1.0), wire.to == focus ? 0.3f : 0.7f);
+            if (leads_back) label = Vector2Lerp(points[2], points[3], 0.5f);  // on its lane, where no other weight is
+            if (own) labels[label_count] = label, label_weights[label_count] = weight, label_colors[label_count++] = color;
         }
+    }
+    uint32_t used = wiring->connected | wiring->turned | wiring->read;
     for (int k = 0; k < g->count; k++) {
         const BodyCell *cell = &g->cells[k];
-        bool connected = used >> k & 1, selected = k == app->selected_part;
+        bool connected = used >> k & 1, selected = k == app->selected_part, hover = k == hovered;
         int outputs = count_outputs(cell->type);
-        float left = ports[k].in.x + 4, size = fminf(12, pitch - 2);
-        Rectangle area = {left - 3, ports[k].in.y - pitch / 2, ports[k].out[0].x - left + 3, outputs * pitch - 1};
-        bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), area);
+        float left = ports[k].in.x + 3, size = fminf(12, pitch - 2);
         if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) app->selected_part = k;
-        DrawRectangleRec(area, selected ? (Color){58, 72, 94, 255} : hover ? (Color){44, 54, 70, 255} : (Color){34, 41, 53, 255});
+        DrawRectangleRec(areas[k], selected ? (Color){58, 72, 94, 255} : hover ? (Color){44, 54, 70, 255} : (Color){34, 41, 53, 255});
+        if (selected || hover) DrawRectangleLinesEx(areas[k], 1, (Color){110, 130, 160, 255});
         float alpha = connected ? 1 : 0.4f;
         draw_cell((BodyLayout){left - cell->x * size, ports[k].in.y - size / 2 - cell->y * size, size}, cell, turn_of(s, sel, k));
         if (!connected) DrawRectangleRec((Rectangle){left, ports[k].in.y - size / 2, size, size}, Fade((Color){34, 41, 53, 255}, 0.6f));
         if (pitch < 11) continue;  // too many for text
-        char name[24];
-        TextCopy(name, cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_MOUTH ? "Bite" : CELL_DEFS[cell->type].name);
+        const char *name = cell->type == CELL_NEURON ? FUNCTIONS[cell->setting] : cell->type == CELL_MOUTH ? "Bite" : CELL_DEFS[cell->type].name;
         for (int o = 0; o < OUTPUT_COUNT; o++) {
             if (!has_output(cell->type, o)) continue;
-            float y = ports[k].out[o].y - 5;
-            if (outputs > 1) TextCopy(name, OUTPUTS[cell->type == CELL_EYESPOT ? 1 : cell->type == CELL_THRUSTER ? 2 : cell->type == CELL_VANE ? 3 : 0][o]);
-            DrawText(name, (int)(left + size + 4), (int)y, 10, Fade(DIM_TEXT, alpha));
-            if (wiring->count == 0) continue;  // then nothing is worked out
-            Wire source = {.from = (uint8_t)k, .output = (uint8_t)o};
-            const char *value = cell->type == CELL_EYE && !connected ? "-" : TextFormat("%.2f", wire_source(signals, source));  // such eyes do not look
-            DrawText(value, (int)(ports[k].out[o].x - MeasureText(value, 10) - 4), (int)y, 10, Fade(RAYWHITE, alpha));
+            float y = ports[k].out[o].y - 5, text_left = left + size + 4;
+            if (outputs > 1) name = OUTPUTS[cell->type == CELL_EYESPOT ? 1 : cell->type == CELL_THRUSTER ? 2 : cell->type == CELL_VANE ? 3 : 0][o];
+            const char *value = "";
+            if (wiring->count > 0) {  // otherwise nothing is worked out
+                Wire source = {.from = (uint8_t)k, .output = (uint8_t)o};
+                value = cell->type == CELL_EYE && !connected ? "-" : TextFormat("%.2f", wire_source(signals, source));  // such eyes do not look
+                DrawText(value, (int)(ports[k].out[o].x - MeasureText(value, 10) - 4), (int)y, 10, Fade(RAYWHITE, alpha));
+            }
+            int room = (int)(ports[k].out[o].x - 4 - MeasureText(value, 10) - 6 - text_left);
+            DrawText(fit_text(name, room), (int)text_left, (int)y, 10, Fade(DIM_TEXT, alpha));
         }
     }
-    DrawText(wiring->count ? "Yellow is positive, red negative. Click a cell to see its weights."
+    for (int i = 0; i < label_count; i++) {  // last, so that no wire or cell covers a weight
+        const char *text = TextFormat("%+.2f", label_weights[i]);
+        int width = MeasureText(text, 10), tx = (int)labels[i].x - width / 2, ty = (int)labels[i].y - 5;
+        DrawRectangle(tx - 3, ty - 2, width + 6, 13, (Color){26, 31, 40, 235});
+        DrawText(text, tx, ty, 10, label_colors[i]);
+    }
+    DrawText(wiring->count ? "Yellow is positive, red negative. Point at a cell to follow its wires, click it for details."
                            : "No connections: thrusters and grab cells use their defaults.",
              (int)box.x + 14, (int)(box.y + box.height - 18), 10, DIM_TEXT);
 }
@@ -3657,6 +3727,7 @@ int main(int argc, char **argv) {
     // Development aid: --shot <seconds> [zoom] simulates, saves screenshot.png and exits.
     // A third argument "setup" opens the New world window first, "mechanics" the Mechanics window, "history" or "history3"
     // the History window at that tab; a fourth one shows shares there. "edit3" opens the map editor with tool 3.
+    // "network" shows the network of the creature with the most connections, "network2" of the third.
     // "menu" opens the main menu ("menu1" save, "menu2" load, "menu3" settings), "graphics1" draws plainly, "graphics2" not at all.
     // "saveload" saves the world as saves/shot.life, goes on, loads it again and prints whether it came back.
     bool shot = argc > 2 && strcmp(argv[1], "--shot") == 0;
@@ -3716,6 +3787,25 @@ int main(int argc, char **argv) {
                 app.picked = (Pick){PICK_STREAM, i, 0};
             }
             toggle_tool(&app, atoi(argv[4] + 4));
+        }
+        if (argc > 4 && strncmp(argv[4], "network", 7) == 0) {  // "network2": the network of the creature with the third most connections
+            const Sim *s = app.sim;
+            int skip = atoi(argv[4] + 7), best = -1;
+            uint32_t taken[8] = {0};
+            for (int round = 0; round <= skip && round < 8; round++) {
+                best = -1;
+                for (int i = 0; i < s->creature_count; i++) {
+                    bool before = false;
+                    for (int r = 0; r < round; r++) before |= taken[r] == s->bodies[i].id;
+                    if (!before && (best < 0 || s->wirings[i].count > s->wirings[best].count)) best = i;
+                }
+                if (best >= 0) taken[round] = s->bodies[best].id;
+            }
+            if (best >= 0) {
+                app.selected_id = s->bodies[best].id;
+                app.camera.target = (Vector2){s->bodies[best].x, s->bodies[best].y};
+                app.network_open = true;
+            }
         }
         if (argc > 4 && strncmp(argv[4], "menu", 4) == 0) open_menu_page(&app, MENU_MAIN + atoi(argv[4] + 4));  // "menu3": settings
         if (argc > 4 && strncmp(argv[4], "graphics", 8) == 0) app.graphics = atoi(argv[4] + 8);  // "graphics1": plain

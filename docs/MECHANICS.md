@@ -56,7 +56,7 @@ changed afterwards with the *Map editor*. Heat spots are mostly in the dark, so 
 | **River** | a fast river all around the world with islands, calm bright banks that slowly flow back. A warm place in the river beside an island, one on a dark bank | Hold on, swim, or let it carry you past light and dark? |
 | **Oases** | seven small bright lights far apart, slow random currents in the dark between them, and three warm places in that dark | Who survives the way to the next one? |
 | **Caves** | a bright hall with a current, dark tunnels to both sides, a faint light hidden in two of them. Warm where the current rises, and at the ends of two tunnels | Can anything live off what drifts in, or find the hidden lights? |
-| **Whirls** | four whirlpools that turn opposite ways, each with a light in its eye. Warm around the rocks where they meet | Who stays in the eye, who gets thrown out? |
+| **Whirls** | four slow whirlpools that turn opposite ways, each with a light in its eye. Warm around the rocks where they meet | Who stays in the eye, who gets thrown out? |
 | **Maze** | corridors of a random maze, 2 to 6 lights and 1 to 3 warm places somewhere in it, different in each new world | Who finds the way from light to light? |
 
 ## Stone
