@@ -214,7 +214,7 @@ static const Color SEES_COLORS[SEES_COUNT] = {
     [SEES_FOOD] = {255, 150, 60, 255}, [SEES_CREATURES] = {255, 80, 110, 255}};
 static const char *const SEES_NAMES[SEES_COUNT] = {"food", "creatures"};
 static Vector2 pupil_side(int setting, float far) {  // the pupil is on the side that the eye faces
-    float angle = eye_faces(setting) * EYE_STEP * DEG2RAD;
+    float angle = eye_faces(setting) * 90 * DEG2RAD;
     return (Vector2){far * cosf(angle), far * sinf(angle)};
 }
 static const Color SPOT = {250, 225, 90, 255};  // on the side that an eyespot faces
@@ -1752,9 +1752,7 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     } else if (part->type == CELL_EYE) {
         View v = sim_view(s, creature, app->selected_part);
         info_row(x, y, "Sees", TextFormat("%s, %.0f far", SEES_NAMES[eye_sees(part->setting)], v.range));
-        int faces = eye_faces(part->setting), width = eye_width(part->setting) * EYE_STEP;
-        info_row(x, y, "Faces", faces % 2 ? TextFormat("%s and %s, %d deg wide", DIRECTIONS[faces > 4 ? 3 : 1], DIRECTIONS[faces == 3 || faces == 5 ? 2 : 0], width)
-                                          : TextFormat("%s, %d deg wide", DIRECTIONS[faces / 2], width));
+        info_row(x, y, "Faces", TextFormat("%s, %d deg wide", DIRECTIONS[eye_faces(part->setting)], eye_width(part->setting) * EYE_STEP));
     } else if (part->type == CELL_EYESPOT) {
         float px, py;
         body_cell_position(&s->bodies[creature], part->x, part->y, &px, &py);

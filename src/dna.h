@@ -24,14 +24,15 @@ typedef enum {
 // What an eye sees
 typedef enum { SEES_FOOD, SEES_CREATURES, SEES_COUNT } Sees;
 
-// Where an eye faces, clockwise from the right of the body, and how wide it sees, from one step to all around
+// Where an eye faces, in quarter turns clockwise from the right of the body like a thruster, and how wide it sees,
+// in steps from one step to all around
 #define EYE_STEP 45  // degrees
-#define EYE_DIRECTIONS (360 / EYE_STEP)
-#define EYE_SETTINGS (SEES_COUNT * EYE_DIRECTIONS * EYE_DIRECTIONS)
-static inline int eye_setting(int sees, int faces, int width) { return sees + SEES_COUNT * (faces + EYE_DIRECTIONS * (width - 1)); }
+#define EYE_WIDTHS (360 / EYE_STEP)
+#define EYE_SETTINGS (SEES_COUNT * 4 * EYE_WIDTHS)
+static inline int eye_setting(int sees, int faces, int width) { return sees + SEES_COUNT * (faces + 4 * (width - 1)); }
 static inline int eye_sees(int setting) { return setting % SEES_COUNT; }
-static inline int eye_faces(int setting) { return setting / SEES_COUNT % EYE_DIRECTIONS; }      // in steps, 0 to EYE_DIRECTIONS - 1
-static inline int eye_width(int setting) { return setting / SEES_COUNT / EYE_DIRECTIONS + 1; }  // in steps, 1 to EYE_DIRECTIONS
+static inline int eye_faces(int setting) { return setting / SEES_COUNT % 4; }            // 0 to 3
+static inline int eye_width(int setting) { return setting / SEES_COUNT / 4 + 1; }        // in steps, 1 to EYE_WIDTHS
 
 // What a mouth is made for, from 0 = only food it finds to DIET_MAX = only prey, which it bites off other creatures.
 // About a third of all values each mean only food, both (20 to 80 % prey) and only prey.

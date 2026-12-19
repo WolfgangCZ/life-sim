@@ -21,15 +21,15 @@ const CellDef CELL_DEFS[CELL_TYPE_COUNT] = {
         "Eats food it finds and pieces it bites off other creatures. The better it is at one, the worse at the other. When full, it stops eating. Heavy enough to sink."},
     [CELL_THRUSTER] = {"Thruster", {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f},  90, 190, 250,
         "Pushes the body, away from its dark nozzle. Off-centre, it makes the body spin. One input sets how hard; a negative one reverses it. The other turns it."},
-    [CELL_NEURON]   = {"Neuron",   {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 200, 120, 235,
+    [CELL_NEURON]   = {"Neuron",   {0.03f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 200, 120, 235,
         "Combines the signals it receives with its function and passes on the result."},
     [CELL_SHELL]    = {"Shell",    {0.01f, 2.0f,  0.0f, 3.0f, 5.0f, 1.0f}, 150, 158, 170,
         "Withstands much more damage than other cells and costs little, but is heavy and stores no energy."},
     [CELL_FAT]      = {"Fat",      {0.03f, 4.0f, 60.0f, 0.9f, 1.0f, 1.0f}, 245, 228, 140,
         "Stores much more energy than other cells, and is the only one that floats. Reports how full the reserve of the creature is."},
-    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 235,  70,  80,
+    [CELL_SPIKE]    = {"Spike",    {0.06f, 4.0f, 15.0f, 1.1f, 3.0f, 1.0f}, 235,  70,  80,
         "Damages cells of other creatures. The harder it presses against them, the more. Reports how hard that is."},
-    [CELL_EYE]      = {"Eye",      {0.03f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 236, 242, 248,
+    [CELL_EYE]      = {"Eye",      {0.015f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f}, 236, 242, 248,
         "Sees food or creatures, also through its own body. The narrower its view, the farther it sees."},
     [CELL_GRAB]     = {"Grab",     {0.03f, 4.0f, 15.0f, 1.1f, 1.0f, 1.0f},  20, 165, 165,
         "Holds creatures, food or the floor when it touches them. An input sets how firmly. Reports whether it touches something."},
@@ -47,7 +47,7 @@ Params sim_normal_params(WorldKind world) {
     Params p = {
         .world = world, .light = 1.5f, .light_depth = 220, .lights = {{320, 200, 1, 1}}, .light_count = 1, .shading = 1, .shade = 0.2f, .shade_reach = 16.0f, .flow = 4.0f,
         .vent_count = 3, .vent_x = {130, 310, 520}, .vent_strength = {1.0f, 0.7f, 0.85f},
-        .upkeep = 1.0f, .food_half_life = 300, .mutation_chance = 1.0f, .mutation_impact = 1.0f,
+        .upkeep = 1.0f, .food_half_life = 300, .mutation_chance = 0.1f, .mutation_impact = 1.0f,
         // Otherwise creatures could evolve to stop mutating
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
         .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
@@ -59,7 +59,7 @@ Params sim_normal_params(WorldKind world) {
         .wear = 0.004f, .sunburn = 0, .ageing = 0.00012f, .heal_rate = 0.02f, .heal_cost = 0.5f,
         .pace_range = 5.0f,
         .thrust = 12.0f, .drag = 1.5f, .spin_drag = 3.0f, .sink = 1.0f, .spike_damage = 0.1f, .bite = 0.5f, .bite_upkeep = 0.5f,
-        .sight = 12.0f, .sight_cost = 0.06f,
+        .sight = 12.0f, .sight_cost = 0.03f,
         .branch_at = 0.5f, .parting = 4.0f, .grip = 20.0f, .grip_upkeep = 0.05f,
         .chemo_rate = 0.012f, .bladder_lift = 1.0f, .bladder_upkeep = 0.05f, .kin_range = 0.1f,
     };
@@ -1558,10 +1558,10 @@ static float turn_between(float from, float to) {  // the shorter way, -TAU / 2 
 // The area is the same for every view, so a narrow one reaches farther
 static View view_of(const Sim *s, int creature, int eye) {
     int setting = s->cells[creature].of[eye].setting, width = eye_width(setting);
-    float range = s->params.sight * sqrtf(s->traits[creature].of[TRAIT_SIGHT] * EYE_DIRECTIONS / width);
+    float range = s->params.sight * sqrtf(s->traits[creature].of[TRAIT_SIGHT] * EYE_WIDTHS / width);
     return (View){.range = fminf(range, s->width / 2 - TILE),  // or it would see things twice
-                  .middle = s->bodies[creature].angle + TAU / EYE_DIRECTIONS * eye_faces(setting),
-                  .half_width = TAU / EYE_DIRECTIONS / 2 * width};
+                  .middle = s->bodies[creature].angle + TAU / 4 * eye_faces(setting),
+                  .half_width = TAU / EYE_WIDTHS / 2 * width};
 }
 
 // Goes through everything in the tiles that the view covers

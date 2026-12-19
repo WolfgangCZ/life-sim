@@ -230,11 +230,11 @@ build, and lets the creature store 15 more energy in its reserve.
 | **Leaf** (green) | Takes 1.2 % of the energy in the water tile around it per second, multiplied by the light there. Gets nothing in the dark | 0.06 |
 | **Mouth** (orange) | Eats food and creatures, see *Eating*. Holds up to 10 energy and digests 1 per second. Weighs 1.5 | 0.01, plus up to 0.5 while it bites. Digesting costs as well |
 | **Thruster** (blue) | Pushes the body in the direction it faces, or is turned to, see *Connections*. How hard: what its input says, or the *Push* trait if nothing is connected | 0.06, plus up to 0.09 depending on how hard it pushes |
-| **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.06 |
-| **Shell** (grey) | Withstands 5 times as much damage as any other cell. Weighs 3, costs 2 to build, stores nothing | 0.01 |
+| **Neuron** (purple) | Combines its inputs with a function, see *Connections* | 0.03 |
+| **Shell** (grey) | Withstands 5 times as much damage as most other cells. Weighs 3, costs 2 to build, stores nothing | 0.01 |
 | **Fat** (pale yellow) | Stores 60 energy instead of 15. Weighs 0.9, so it floats | 0.03 |
-| **Spike** (red) | Damages cells of other creatures it presses against, see *Damage* | 0.06 |
-| **Eye** (white) | Sees food or creatures, see *Vision* | 0.03, plus up to 0.06 depending on the area it covers |
+| **Spike** (red) | Damages cells of other creatures it presses against, see *Damage*. Withstands 3 times as much damage as most cells | 0.06 |
+| **Eye** (white) | Sees food or creatures, see *Vision* | 0.015, plus up to 0.03 depending on the area it covers |
 | **Grab** (teal) | Holds what it touches, see *Holding* | 0.03, plus up to 0.05 depending on how firmly it holds |
 | **Eyespot** (indigo) | Senses how bright it is and where the light comes from, see *Sensing light* | 0.01 |
 | **Chemo** (rust) | Takes 1.2 % of the energy in the water tile around it per second (*setting: Heat uptake*), multiplied by the heat there, see *Heat*. Light does not matter, so it works in the dark; in cold water it gets nothing | 0.06 |
@@ -330,7 +330,7 @@ follows slowly, so the difference between Pain and a Memory of it is large only 
 
 Each eye sees one kind of thing, set in the DNA: **food** or **other creatures**. It does not need light for that.
 
-**View.** The DNA says where each eye faces, in eight directions around the body, and how wide it sees, in eight steps from 45 to 360 degrees.
+**View.** The DNA says where each eye faces, in four directions around the body like a thruster, and how wide it sees, in eight steps from 45 to 360 degrees.
 Nothing blocks the view: an eye looks through its own body, through other creatures and through food.
 
 **Range.** The *Sight* trait sets how large an area each eye of the creature covers. The width of the view does not change the
@@ -338,7 +338,7 @@ area, so a narrow view reaches farther:
 
     range = 12 x square root of (Sight x 360 / degrees of the view)
 
-With Sight 0.5 that is 8.5 in all directions, or 24 with 45 degrees. An eye costs 0.06 x Sight energy per second on top
+With Sight 0.5 that is 8.5 in all directions, or 24 with 45 degrees. An eye costs 0.03 x Sight energy per second on top
 of its upkeep, so equal areas always cost the same.
 
 **Outputs.** Each connection that starts at an eye carries one of four, chosen in its gene:
@@ -419,7 +419,7 @@ A grab cell pulls on every cell of another creature and every piece of food it t
 - A spike damages the cell it presses against, by 0.1 per second for each unit of force. A thruster at full
   power pushes with 12, so it needs a bit under a second to break a normal cell. Ramming at speed does the
   same in an instant, and more weight behind it helps.
-- A cell breaks after taking 1 damage, a shell after 5. Damage heals with time, see *Pace and ageing*.
+- A cell breaks after taking 1 damage, a spike after 3, a shell after 5. Damage heals with time, see *Pace and ageing*.
 - A damaged cell works worse, slightly at first and badly at the end: half broken it still does 75 % of its work, at 90 %
   damage only 19 %. This is true for what leaves take, how fast mouths digest, how hard thrusters push and how strong signals
   are. Its upkeep stays the same.
@@ -514,7 +514,7 @@ three of four random genes are cells.
 | back | 3 | the cell it is attached to: 0 = the cell built just before it, 7 = eight cells back. The first cell is attached to nothing |
 | side | 2 | on which side of that cell: right, below, left, above (as the body sees it) |
 | type | 7 | 0 to 127, divided by 13, the rest is the type: 0 leaf, 1 mouth, 2 thruster, 3 neuron, 4 shell, 5 fat, 6 spike, 7 eye, 8 grab, 9 eyespot, 10 chemo, 11 vane, 12 bladder |
-| setting | 7 | the same way, divided by what the type has: a thruster, eyespot or vane 4 directions, a bladder 4 levels, a neuron 12 functions, a mouth 32 diets, an eye 128 settings (what it sees, where it faces, how wide). Other cells ignore it |
+| setting | 7 | the same way, divided by what the type has: a thruster, eyespot or vane 4 directions, a bladder 4 levels, a neuron 12 functions, a mouth 32 diets, an eye 64 settings (what it sees, where it faces, how wide). Other cells ignore it |
 | link | 2 | 0 or 1: no connection. 2: a connection from the cell it is attached to into the new cell, 3: the other way |
 | weight | 5 | of that connection: 0 to 31 becomes -31 to 31 in steps of 2, never 0 |
 | output | 2 | which output it carries, if the first cell has several: main, nearness, angle, alike |
@@ -587,8 +587,8 @@ to a value that everyone born from then on has. Once it is unlocked, they inheri
 | **Mark** | nothing by itself; eyes compare it, see *Telling kin apart* |
 
 **Mutation.** How often and how much a creature's children change could itself be inherited. But most changes do harm, so creatures may
-evolve to stop changing at all. Therefore both are locked at the start: every child is changed (*Mutates* 1), 1.5 times on average
-(*Impact* 0.15). Many small changes led to more kinds of bodies and larger ones than few big changes. The settings *Mut. chance* and *Mut. impact* multiply
+evolve to stop changing at all. Therefore both are locked at the start, and with the setting *Mut. chance* at 0.1 one child in ten is changed
+(*Mutates* 1), 1.5 times on average (*Impact* 0.15). Many small changes led to more kinds of bodies and larger ones than few big changes. The settings *Mut. chance* and *Mut. impact* multiply
 both; at chance 0 nothing ever changes. Children that are not changed are exact copies. The impact says:
 
 - how many changes there are: from 1 to nearly twice the impact, so as many as the impact on average

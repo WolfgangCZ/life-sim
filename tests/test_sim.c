@@ -474,9 +474,9 @@ static void test_census(void) {
     int single[CELL_TYPE_COUNT][16] = {0}, most = 0;
     for (int i = 0; i < s->creature_count; i++) {
         Cell cell = s->cells[i].of[0];
-        int kind = 0;  // the direction of a thruster does not matter, that of an eye only if it is diagonal
+        int kind = 0;  // the direction of a thruster or an eye does not matter
         if (cell.type == CELL_NEURON) kind = cell.setting;
-        if (cell.type == CELL_EYE) kind = 2 * eye_sees(cell.setting) + eye_faces(cell.setting) % 2;
+        if (cell.type == CELL_EYE) kind = eye_sees(cell.setting);
         if (cell.type == CELL_MOUTH) kind = (cell.setting >= DIET_BOTH) + (cell.setting >= DIET_ONLY_PREY);
         if (s->bodies[i].cell_count == 1) single[cell.type][kind]++;
     }

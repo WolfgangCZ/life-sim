@@ -22,7 +22,7 @@ typedef struct {
     float bite;   // 0 means 1
     float child_side;
     float mark;   // the trait
-    int faces, view;  // of all its eyes, in degrees: clockwise from the right, and how wide (0 means 360)
+    int faces, view;  // of all its eyes, in degrees: clockwise from the right in quarter turns, and how wide (0 means 360)
     bool limp;    // grab cells do not hold unless something is connected
     struct { int from, to; float weight; int output, input; } wires[4];  // ends at the first one without a weight
 } Spec;
@@ -51,7 +51,7 @@ static void put(Sim *s, Spec spec) {
         } else if (*c != '.') {
             int letter = (int)(strchr(LETTERS, *c) - LETTERS);
             uint8_t setting = SETTINGS[letter];
-            if (TYPES[letter] == CELL_EYE) setting = (uint8_t)eye_setting(setting, spec.faces / EYE_STEP, spec.view ? spec.view / EYE_STEP : EYE_DIRECTIONS);
+            if (TYPES[letter] == CELL_EYE) setting = (uint8_t)eye_setting(setting, spec.faces / 90, spec.view ? spec.view / EYE_STEP : EYE_WIDTHS);
             plan.cells[plan.count++] = (BodyCell){(int8_t)x, (int8_t)y, TYPES[letter], setting};
         }
     }
@@ -429,7 +429,7 @@ static void setup_push(Sim *s) {
 static bool check_push(const Sim *s, char *says, int size) {
     float far = body(s, 1)->x - 8, half = body(s, 2)->x - 8, far_cost = 5 - reserve(s, 1), half_cost = 5 - reserve(s, 2);
     snprintf(says, size, "full push: %.0f far for %.2f energy, half push: %.0f far for %.2f", far, far_cost, half, half_cost);
-    return near_to(half * 2, far, 2) && near_to(far_cost, 2.1f, 0.04f) && near_to(half_cost, 1.65f, 0.04f);
+    return near_to(half * 2, far, 2) && near_to(far_cost, 1.8f, 0.04f) && near_to(half_cost, 1.35f, 0.04f);
 }
 
 static void setup_spin(Sim *s) {
@@ -655,16 +655,16 @@ static bool check_mixed(const Sim *s, char *says, int size) {
     return near_to(food, 0.25f, 0.01f) && near_to(creatures, 0.4f, 0.01f) && near_to(light, 0.33f, 0.01f);
 }
 
-// All around, and 45 degrees down and to the left
+// All around, and 45 degrees wide straight down
 static void setup_narrow(Sim *s) {
     s->params.upkeep = 1;
     PUT("fa", 72, 14, 20, .wires = {{0, 1, 1}});
     feed(s, 72, 34, 4);  // too far
     feed(s, 66, 14, 4);
-    PUT("fa", 72, 60, 20, .faces = 135, .view = 45, .wires = {{0, 1, 1}});
-    feed(s, 58, 74, 4);  // 20 away
+    PUT("fa", 72, 60, 20, .faces = 90, .view = 45, .wires = {{0, 1, 1}});
+    feed(s, 72, 80, 4);  // 20 away
     feed(s, 66, 60, 4);  // near, but beside the view
-    feed(s, 72, 66, 4);
+    feed(s, 66, 66, 4);
 }
 static bool check_narrow(const Sim *s, char *says, int size) {
     View wide = sim_view(s, find(s, 1), 0), narrow = sim_view(s, find(s, 2), 0);

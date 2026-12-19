@@ -24,8 +24,7 @@ static uint64_t body_key(const BodyPlan *p) {
             if (type == CELL_THRUSTER || type == CELL_EYESPOT || type == CELL_VANE) setting = (p->cells[k].setting + turn) % 4;
             if (type == CELL_NEURON) setting = p->cells[k].setting;
             if (type == CELL_EYE) {  // how wide it sees does not matter
-                int faces = eye_faces(p->cells[k].setting) + turn * EYE_DIRECTIONS / 4;
-                setting = eye_setting(eye_sees(p->cells[k].setting), faces % EYE_DIRECTIONS, 1);
+                setting = eye_setting(eye_sees(p->cells[k].setting), (eye_faces(p->cells[k].setting) + turn) % 4, 1);
             }
             if (type == CELL_MOUTH) setting = (p->cells[k].setting >= DIET_BOTH) + (p->cells[k].setting >= DIET_ONLY_PREY);  // only food, both or only prey
             key += mix(1 + (uint64_t)(x[k] - x0) + ((uint64_t)(y[k] - y0) << 8) + (type << 16) + (setting << 24));
