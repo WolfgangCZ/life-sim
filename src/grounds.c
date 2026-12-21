@@ -21,6 +21,7 @@ typedef struct {
     float sight;  // 0 means 0.5
     float bite;   // 0 means 1
     float child_side;
+    float child_share;  // 0 means 0.5: they share equally
     float mark;   // the trait
     int faces, view;  // of all its eyes, in degrees: clockwise from the right in quarter turns, and how wide (0 means 360)
     bool limp;    // grab cells do not hold unless something is connected
@@ -42,7 +43,7 @@ static void put(Sim *s, Spec spec) {
                                 [TRAIT_PACE] = spec.pace ? spec.pace : 0.5f, [TRAIT_REGROW] = spec.regrow,
                                 [TRAIT_SIGHT] = spec.sight ? spec.sight : 0.5f, [TRAIT_GRIP] = !spec.limp, [TRAIT_BITE] = spec.bite ? spec.bite : 1,
                                 [TRAIT_CHILD_SIDE] = spec.child_side, [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.2f,
-                                [TRAIT_MARK] = spec.mark}};
+                                [TRAIT_MARK] = spec.mark, [TRAIT_CHILD_SHARE] = spec.child_share ? spec.child_share : 0.5f}};
     int x = 0, y = 0;
     for (const char *c = spec.shape; *c; c++, x++) {
         if (*c == '/') {
@@ -269,6 +270,24 @@ static bool check_parting(const Sim *s, char *says, int size) {
     return s->births == 2 && large > 2.9f && large < 12 && small > 0.9f && small < 4 && damage == 0;
 }
 
+// Two fat cells with a full reserve divide at once. The left one gives its child a fifth of what is left, the right one four fifths.
+static void setup_child_share(Sim *s) {
+    PUT("F", 16, 32, 60, .child_share = 0.2f);
+    PUT("F", 48, 32, 60, .child_share = 0.8f);
+}
+static bool check_child_share(const Sim *s, char *says, int size) {
+    float share[2] = {0};
+    for (int i = 0; i < s->creature_count; i++) {
+        const Body *b = &s->bodies[i];
+        if (b->generation != 1) continue;
+        int right = b->x > 32;
+        float child = energy_value(b->energy), parent = energy_value(body(s, right ? 2 : 1)->energy);
+        share[right] = child / (child + parent);
+    }
+    snprintf(says, size, "the children got %.0f %% and %.0f %% of what was left", 100 * share[0], 100 * share[1]);
+    return s->births == 2 && fabsf(share[0] - 0.2f) < 0.03f && fabsf(share[1] - 0.8f) < 0.03f;
+}
+
 static void setup_child_side(Sim *s) {
     PUT("L", 16, 32, 15);
     PUT("L", 48, 32, 15, .child_side = 0.25f);
@@ -347,7 +366,7 @@ static bool check_wired_in(const Sim *s, char *says, int size) {
 static void setup_new_life(Sim *s) {
     s->params.new_life = 10;
     s->params.new_life_cells = 3;
-    s->params.heat_boost = 10;
+    s->params.heat_boost = 20;
     s->params.heat_reach = 32;
     s->params.water_spread = 0;
     s->params.thrust = 0;  // or they swim elsewhere
@@ -1054,6 +1073,28 @@ static bool check_heat_spot(const Sim *s, char *says, int size) {
     return far > 5 && near > 1.8f * far;
 }
 
+// Two food springs, alike, in still water. The water under the right one is empty, so food forms only in the left one.
+static void setup_food_spring(Sim *s) {
+    s->params.flow = 0;
+    s->params.water_spread = 0;
+    s->params.food_springs[0] = (FoodSpring){.x = 32, .y = 32, .radius = 12, .rate = 120, .piece = 2};
+    s->params.food_springs[1] = (FoodSpring){.x = 96, .y = 32, .radius = 12, .rate = 120, .piece = 2};
+    s->params.food_spring_count = 2;
+    for (int i = 0; i < s->water_w * s->water_h; i++)
+        if (i % s->water_w >= s->water_w / 2) s->water[i] = 0;
+}
+static bool check_food_spring(const Sim *s, char *says, int size) {
+    int inside = 0, outside = 0, right = 0;
+    for (int i = 0; i < s->food_count; i++) {
+        const Food *f = &s->food[i];
+        if (f->x >= s->width / 2) right++;
+        else if (hypotf(f->x - 32, f->y - 32) < 12 + 1) inside++;
+        else outside++;
+    }
+    snprintf(says, size, "%d pieces formed in the left circle, %d outside it, %d over the empty water", inside, outside, right);
+    return inside > 10 && outside == 0 && right == 0;
+}
+
 // A light goes around a circle. The leaf on the circle is lit when it passes, the one in its middle never.
 static void setup_orbit(Sim *s) {
     sim_set_world(s, WORLD_FLAT);
@@ -1490,6 +1531,7 @@ const Ground GROUNDS[] = {
     {"Death", "One starves, one wears out. Both leave all their energy as food.", 64, 64, 40, setup_death, check_death},
     {"Division", "The full one and the one that needs less divide and share what is left.", 64, 64, 2, setup_division, check_division},
     {"Parting", "A child starts on top of its parent. They push each other gently apart, unharmed.", 64, 64, 5, setup_parting, check_parting},
+    {"Child share", "The DNA says how much of the reserve a child gets: here a fifth and four fifths.", 64, 64, 1, setup_child_share, check_child_share},
     {"Child side", "The DNA says to which side a child leaves: here right and down.", 64, 64, 3, setup_child_side, check_child_side},
     {"Crowded birth", "Parents packed in by food or others still divide, and everyone moves aside.", 64, 64, 10, setup_crowded_birth, check_crowded_birth},
     {"Changing costs", "Costs rise while a creature lives. It starves, but no energy appears or vanishes.", 64, 64, 20, setup_costs, check_costs},
@@ -1533,6 +1575,7 @@ const Ground GROUNDS[] = {
     {"Drawn whirls", "The water turns around a whirl that was drawn, each the way it was drawn.", 96, 96, 3, setup_whirls, check_whirls},
     {"Swinging current", "A swinging current turns around and back again, so what it carries stays where it was.", 96, 96, 4, setup_swing, check_swing},
     {"Heat spot", "Newcomers arise more often around a heat spot.", 128, 64, 10, setup_heat_spot, check_heat_spot},
+    {"Food spring", "Food forms by itself in a food spring, paid for by the water there. Over empty water none forms.", 128, 64, 10, setup_food_spring, check_food_spring},
     {"Light shapes", "A bar shines from a line, a ring from a circle. In the middle of the ring it is darker.", 96, 96, 2, setup_light_shapes, check_light_shapes},
     {"Light box", "A box shines evenly from all of it, so its corner is as bright as its middle.", 96, 96, 2, setup_box, check_box},
     {"Moving light", "A light that goes around a circle lights what is on the circle, not its middle.", 96, 96, 8, setup_orbit, check_orbit},

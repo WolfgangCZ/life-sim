@@ -223,6 +223,15 @@ typedef struct {
 #define MAX_HEAT_SPOTS 16
 typedef struct { float x, y, radius, strength; } HeatSpot;
 
+// Places drawn by hand where pieces of food form by themselves, at random spots inside the circle. Each piece is paid for
+// by the water where it forms, so where that is empty none do.
+#define MAX_FOOD_SPRINGS 16
+typedef struct {
+    float x, y, radius;
+    float rate;   // pieces per minute
+    float piece;  // energy of each
+} FoodSpring;
+
 typedef struct {
     WorldKind world;      // set it with sim_set_world
     int32_t wrap_y;       // flat world: 1 = what leaves at the top comes back at the bottom, like at the sides. Set it with sim_set_wrap.
@@ -244,6 +253,8 @@ typedef struct {
     int32_t stream_count;
     HeatSpot heat_spots[MAX_HEAT_SPOTS];
     int32_t heat_spot_count;
+    FoodSpring food_springs[MAX_FOOD_SPRINGS];
+    int32_t food_spring_count;
     float upkeep;         // upkeep multiplier
     float food_half_life;  // seconds in which food loses half its energy to the water
     // Both multiply what the DNA of the parent says. The chance is the share of children that are changed. The impact,

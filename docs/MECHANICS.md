@@ -75,7 +75,7 @@ random rocks cover 15 % of it, fewer near the lights, and the water has random c
 
 *Edit map* in the panel (or key B) opens the tools that change the world while it runs or is paused. Each tool places one kind of
 thing. Everything placed is shown on the map with an icon and handles while the editor is open: a lamp, an arrow for a current, a
-ring with arrowheads for a whirl, a flame in a circle for a heat spot, a mark on the floor for a vent. A click on a handle, with any
+ring with arrowheads for a whirl, a flame in a circle for a heat spot, crumbs in a circle for a food spring, a mark on the floor for a vent. A click on a handle, with any
 tool, picks that thing, and the editor then shows all its settings and *Remove*. Delete removes the picked one, Escape lets it go.
 
 | Tool | What it does |
@@ -86,11 +86,12 @@ tool, picks that thing, and the editor then shows all its settings and *Remove*.
 | **Current** (C) | drag from where the water should start to flow to where it goes; a click makes a short one. Settings: *Speed*, *Width*, *Swing*, *Reverse* |
 | **Whirl** | a click makes the water turn around that place, dragging sets how far. Settings: *Speed*, *Radius*, *Swing*, which way |
 | **Heat** | a click warms the water around a place, dragging sets how far. Settings: *Strength*, *Radius*, see *Heat* |
+| **Food** | a click makes food form by itself around a place, dragging sets how far. Settings: *Per minute*, *Energy each*, *Radius*, see *Energy* |
 | **Vent** | ocean only: a click adds a vent on the floor below (up to 8). Setting: *Strength*, see *Water flow* |
 | **World** | what belongs to the whole world: the sliders *Light*, *Light depth* or *Light reach*, *Day*, *Flow*, *Heat reaches*, *Heat helps*, in a flat world the background water and whether the top and the bottom meet, and the buttons below |
 
-- Handles: a current has one at each end and one in the middle that moves all of it; a whirl and a heat spot one in the middle
-  and one on the rim for the size. In the ocean the depth of the light has one in the middle of its line. Outside the editor only
+- Handles: a current has one at each end and one in the middle that moves all of it; a whirl, a heat spot and a food spring one in the
+  middle and one on the rim for the size. In the ocean the depth of the light has one in the middle of its line. Outside the editor only
   lights, vents and the light depth can be dragged.
 - While a current, a whirl, a vent or the *World* tool is chosen, lines show how the water flows: from their faint to their bright
   end, longer where it is faster.
@@ -99,10 +100,10 @@ tool, picks that thing, and the editor then shows all its settings and *Remove*.
   The last light and the last vent cannot be removed, but their strength can be 0.
 - *Random rocks* replaces all stone. *Random vents* (ocean) puts 2 to 5 vents of random strength (0.5 to 1.1) at random places.
   *Remove stone*, *Remove streams* and *Remove heat* take away all of each. *Still water* removes all currents and whirls and sets
-  *Flow* to 0.
+  *Flow* to 0. *Remove springs* removes all food springs.
 - In a flat world, *The top and the bottom meet* connects them at once, see *World*. Creatures that lie across the old wall are
   then simply on both sides of the edge.
-- A new world keeps stone, currents, whirls and heat spots if *Keep* is chosen.
+- A new world keeps stone, currents, whirls, heat spots and food springs if *Keep* is chosen.
 
 ## Energy
 
@@ -123,8 +124,13 @@ three places:
   along, and it also spreads slowly from rich tiles to poorer neighbours.
 - **Creatures** hold energy in three forms: what their cells cost to build (4 for most), a free reserve,
   and undigested food in their mouths.
-- **Food** is what dead creatures leave behind. It loses half its energy to the water every
+- **Food** is what dead creatures leave behind, and what food springs make. It loses half its energy to the water every
   300 s (*setting: Food lasts*), and pieces below 0.3 dissolve completely.
+
+**Food springs** (up to 16, placed with the map editor) turn energy of the water into food. In each, pieces form at
+random spots inside its circle, on average *Per minute* of them, each holding *Energy each* (at least 0.3). The 3 x 3 water
+tiles around the spot pay for a piece, so where they hold less than that, or where there is stone, none forms there. The
+pieces float, neither sinking nor rising, and rot like any other food. There are none unless they are placed.
 
 Random creatures (at the start or from the button) are also paid for from the water. If it is too poor
 at that spot, the creature does not appear.
@@ -489,7 +495,7 @@ What is left of the lost cell lies in that spot at first. Until it has drifted a
 ## DNA
 
 A creature inherits two things: a string of up to 1024 bits, which describes its cells and connections, and a value for
-each of the eleven traits below, which are kept beside the string. Both are read once, at birth. After that the living
+each of the twelve traits below, which are kept beside the string. Both are read once, at birth. After that the living
 body is what counts: it can lose cells and grow them back, but it never reads its DNA again except to see which lost cell
 to grow back.
 
@@ -585,6 +591,7 @@ to a value that everyone born from then on has. Once it is unlocked, they inheri
 | **Mutates** | how many of its children are changed: none at 0, all at 1 |
 | **Impact** | how much those are changed: 10 times this value, at least 1 |
 | **Mark** | nothing by itself; eyes compare it, see *Telling kin apart* |
+| **Child share** | how much of the reserve left after paying for a child the child gets, see *Division*; 0.5 shares equally |
 
 **Mutation.** How often and how much a creature's children change could itself be inherited. But most changes do harm, so creatures may
 evolve to stop changing at all. Therefore both are locked at the start, and with the setting *Mut. chance* at 0.1 one child in ten is changed
@@ -643,7 +650,8 @@ Neither the limit nor the choices create or destroy energy: they only decide whe
      is born, so a parent can save up for an expensive one.
    - It costs the building of its cells and 1 for dividing, whatever its size (*setting: Birth*). That 1 dissolves in the water.
    - The parent divides when its reserve reaches a level between that cost and full. *Divide at* says where.
-   - The two then share what is left equally, as far as the new one can store its half.
+   - The child then gets a share of what is left, as far as it can store it, and the parent keeps the rest. The trait *Child share*
+     says how much: at 0.5 they share equally, at 0 the child starts with nothing, at 1 the parent keeps only what the child cannot hold.
    - Food and other creatures do not prevent a birth, they are pushed aside. Only stone does: then the parent tries again
      a third of a second later, when it may have moved or turned. At the surface or the floor, the child is moved inside.
    - A child is given up, and another one decided on, if it costs more than the parent can ever store or has no cells at all.
@@ -652,6 +660,7 @@ Neither the limit nor the choices create or destroy energy: they only decide whe
 Consequences nobody programmed:
 
 - Dividing early gives many offspring with little reserve, dividing late gives few that are well supplied.
+- A small *Child share* keeps the parent strong and sends children out poor; a large one spends the parent on its child.
 - When energy is short, smaller offspring succeed more often, because they cost less.
 - A parent can only have children that cost less than it can store. A single leaf stores 15, so it can have children
   of three normal cells (13) but not of four (17). Growing larger goes step by step, or with fat, which stores more.
@@ -689,6 +698,11 @@ can be clicked and inspected. At most 100,000 lineages are kept; beyond that, no
 ## The window
 
 None of this changes what happens in the world; it is how it is watched and kept.
+
+**Food.** A piece of food is drawn larger and brighter the more energy it holds: its area grows with the energy, from a third
+of the normal size for crumbs to four times for 16 energy or more. Only the picture changes; every piece stays as solid as before
+(see *Physics*). A click on a piece selects it, like a click on a cell, and shows its energy, how fast it rots, whether it sinks or rises,
+and how fast and where it is. When it has been eaten or has dissolved, the window closes.
 
 **Main menu.** It opens when the program starts and with Escape (when nothing else is open) or *Menu* in the panel. The world
 waits while it is open. *Continue*, *New simulation* (the New world window), *Save*, *Load*, *Proving grounds*, *Settings*, *Quit*.

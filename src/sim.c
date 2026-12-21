@@ -50,7 +50,7 @@ Params sim_normal_params(WorldKind world) {
         .upkeep = 1.0f, .food_half_life = 300, .mutation_chance = 0.1f, .mutation_impact = 1.0f,
         // Otherwise creatures could evolve to stop mutating
         .locked = 1u << TRAIT_MUTATION_CHANCE | 1u << TRAIT_MUTATION_IMPACT,
-        .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
+        .locked_traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 1, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1, [TRAIT_CHILD_SHARE] = 0.5f,
                           [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f},
         .neuron_time = 2.0f, .newcomers = 1, .new_life = 0.03f, .new_life_cells = 5, .new_life_min_cells = 1, .new_life_wiring = 1,
         .new_life_types = (1u << CELL_TYPE_COUNT) - 1, .new_life_until = 0, .heat_boost = 100.0f, .heat_reach = 80.0f,
@@ -699,7 +699,8 @@ static bool divide(const Sim *s, int i, Creature *child) {
     uint64_t rng = creature_rng(s, p) + 1;
     child->body = body_make(&s->params, &rng, &child->plan, &child->wiring, p->x, p->y, 0, p->generation + 1);
     Body *b = &child->body;
-    b->energy = mini((p->energy - cost) / 2, b->max_energy);
+    Energy left = p->energy - cost;
+    b->energy = mini(mini((Energy)((float)left * s->traits[i].of[TRAIT_CHILD_SHARE]), left), b->max_energy);
     float a = p->angle + s->traits[i].of[TRAIT_CHILD_SIDE] * TAU;
     b->angle = p->angle;
     b->co = p->co;
@@ -2303,6 +2304,23 @@ static void let_life_arise(Sim *s) {
     }
 }
 
+// Food springs: pieces form at random spots in each circle, out of the energy of the water there
+static void let_food_form(Sim *s) {
+    for (int k = 0; k < s->params.food_spring_count; k++) {
+        const FoodSpring *spring = &s->params.food_springs[k];
+        float expected = fmaxf(spring->rate, 0) * SLOW_UPDATE_STEPS * SIM_DT / 60;
+        Energy piece = ENERGY(fmaxf(spring->piece, FOOD_MIN));
+        for (int n = (int)(expected + rnd(&s->rng)); n > 0 && s->food_count < MAX_FOOD; n--) {
+            float r = spring->radius * sqrtf(rnd(&s->rng)), a = TAU * rnd(&s->rng);  // evenly over the circle
+            float x = wrap_position(spring->x + r * cosf(a), s->width), y = spring->y + r * sinf(a);
+            if (s->wraps) y = wrap_position(y, s->height);
+            else if (y < FOOD_RADIUS || y > s->height - FOOD_RADIUS) continue;
+            if (in_stone(s, x, y, FOOD_RADIUS) || !water_take(s, x, y, piece)) continue;
+            food_drop(s, x, y, piece, 1);
+        }
+    }
+}
+
 // --- Step -----------------------------------------------------------------
 // The first creature from i on, and before end, that something happened to in this step. Returns end if there is none.
 // Speed: nothing happens to nearly all of them, so eight are looked at together.
@@ -2398,7 +2416,10 @@ void sim_step(Sim *s) {
             s->deaths++;
         }
     lap(s, PART_EVENTS);
-    if (s->step % SLOW_UPDATE_STEPS == 0) let_life_arise(s);
+    if (s->step % SLOW_UPDATE_STEPS == 0) {
+        let_life_arise(s);
+        let_food_form(s);
+    }
     lineages_sample(s->lineages, s->step, s->creature_count);
     lap(s, PART_ARISE);
     s->step++;
@@ -2800,6 +2821,10 @@ void sim_reset(Sim *s, uint64_t seed, int width, int height, int creature_count)
     for (int i = 0; i < s->params.heat_spot_count; i++) {
         HeatSpot *h = &s->params.heat_spots[i];
         h->x *= sx, h->y *= sy, h->radius *= larger;
+    }
+    for (int i = 0; i < s->params.food_spring_count; i++) {
+        FoodSpring *f = &s->params.food_springs[i];
+        f->x *= sx, f->y *= sy, f->radius *= larger;
     }
 
     s->seed = s->rng = seed;

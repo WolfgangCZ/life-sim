@@ -310,6 +310,7 @@ void terrain_build(Sim *s, TerrainKind terrain) {
     Map *m = empty_map(s);
     if (s->has_drawn) sim_clear_drawn(s);
     s->params.heat_spot_count = 0;
+    s->params.food_spring_count = 0;
     if (terrain != TERRAIN_WILD && s->params.currents) {
         s->params.currents = 0;
         s->params.flow = sim_normal_params(s->params.world).flow;

@@ -40,11 +40,11 @@
 // What the left mouse button does in the world. All but the first belong to the map editor, which is open with any of
 // them. With Select it picks and moves what is there; with Light, Current, Whirl, Heat and Vent it also puts a new one
 // where nothing is. World only shows the settings of the whole world.
-enum { TOOL_LOOK, TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_VENT, TOOL_WORLD, TOOL_COUNT };
-static const char *const TOOL_NAMES[TOOL_COUNT] = {"", "Select", "Stone", "Erase", "Light", "Current", "Whirl", "Heat", "Vent", "World"};
+enum { TOOL_LOOK, TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_FOOD, TOOL_VENT, TOOL_WORLD, TOOL_COUNT };
+static const char *const TOOL_NAMES[TOOL_COUNT] = {"", "Select", "Stone", "Erase", "Light", "Current", "Whirl", "Heat", "Food", "Vent", "World"};
 
 // Something placed in the world that the editor shows and can change: which kind, which one, and which handle of it
-typedef enum { PICK_NONE, PICK_LIGHT, PICK_STREAM, PICK_HEAT, PICK_VENT, PICK_DEPTH } PickKind;
+typedef enum { PICK_NONE, PICK_LIGHT, PICK_STREAM, PICK_HEAT, PICK_FOOD, PICK_VENT, PICK_DEPTH } PickKind;
 enum { HANDLE_MIDDLE, HANDLE_START, HANDLE_END, HANDLE_RIM };
 typedef struct { int kind, index, handle; } Pick;
 
@@ -162,6 +162,10 @@ typedef struct {
 
     uint32_t selected_id;
     int selected_part;    // index into the body plan of the selected creature
+    bool food_selected;   // a piece of food is selected instead of a creature
+    int food_index;       // where it was in the list of food when last seen
+    float food_x, food_y; // and where in the world
+    double food_seen;     // at this time of the world
     Rectangle inspector;  // area it covers, empty when closed
     bool network_open;    // shows the connections of the selected creature as a diagram
     Rectangle network;
@@ -244,6 +248,7 @@ static void show_world(App *app) {
         fit_camera(app);
     }
     app->selected_id = app->last_seen_id = app->dead_id = 0;  // creatures are numbered from the start again
+    app->food_selected = false;
     app->next_stats = app->next_census = 0;
     memset(app->chart_lines, 0, sizeof app->chart_lines);  // they belong to the other world
     memset(app->looks, 0, sizeof app->looks);
@@ -317,6 +322,33 @@ static int find_shown(App *app) {
     return i;
 }
 
+// Food has no number of its own and changes its place in the list, so the selected piece is followed by where it was
+// last seen. Returns its index, or -1 once it has been eaten or has dissolved; then it is no longer selected.
+static int find_food(App *app) {
+    const Sim *s = app->sim;
+    if (!app->food_selected) return -1;
+    float reach = 1 + 8 * (float)fabs(s->time - app->food_seen);  // it may have drifted since
+    float best = reach * reach;
+    int found = -1;
+    for (int round = 0; round < 2 && found < 0; round++)  // first where it was in the list, which is mostly still right
+        for (int i = round ? 0 : app->food_index; i < (round || app->food_index >= s->food_count ? s->food_count : app->food_index + 1); i++) {
+            float dx = wrap_delta(s->food[i].x - app->food_x, s->width), dy = wrap_delta(s->food[i].y - app->food_y, s->wrap_h);
+            if (s->food[i].energy > 0 && dx * dx + dy * dy < best) {
+                best = dx * dx + dy * dy;
+                found = i;
+            }
+        }
+    app->food_selected = found >= 0;
+    if (found >= 0) {
+        app->food_index = found;
+        app->food_x = s->food[found].x;
+        app->food_y = s->food[found].y;
+        app->food_seen = s->time;
+    }
+    return found;
+}
+
+// Selects the cell or the piece of food nearest to the click
 static void pick_creature(App *app, Vector2 p) {
     const Sim *s = app->sim;
     p.x -= floorf(p.x / s->width) * s->width;
@@ -340,6 +372,18 @@ static void pick_creature(App *app, Vector2 p) {
             }
         }
     }
+    app->food_selected = false;
+    for (int i = 0; i < s->food_count; i++) {
+        float dx = wrap_delta(p.x - s->food[i].x, s->width), dy = wrap_delta(p.y - s->food[i].y, s->wrap_h);
+        if (s->food[i].energy <= 0 || dx * dx + dy * dy >= best) continue;
+        best = dx * dx + dy * dy;
+        app->food_selected = true;
+        app->food_index = i;
+        app->food_x = s->food[i].x;
+        app->food_y = s->food[i].y;
+        app->food_seen = s->time;
+    }
+    if (app->food_selected) app->selected_id = 0;
 }
 
 static uint64_t time_seed(void) { return (uint64_t)time(NULL) * 1000003u + (uint64_t)(GetTime() * 1e6); }
@@ -384,7 +428,7 @@ static void leave_ground(App *app) {
 static void open_setup(App *app) {
     app->draft = app->setup;
     app->draft.wrap = app->world->params.wrap_y;
-    app->draft.terrain = app->world->stone_count > 0 || app->world->has_drawn || app->world->params.currents ? KEEP_TERRAIN : TERRAIN_OPEN;
+    app->draft.terrain = app->world->stone_count > 0 || app->world->has_drawn || app->world->params.currents || app->world->params.food_spring_count ? KEEP_TERRAIN : TERRAIN_OPEN;
     app->setup_open = true;
 }
 
@@ -401,6 +445,7 @@ static int count_of(const Sim *s, int kind) {
         case PICK_LIGHT: return is_flat(s) ? s->params.light_count : 0;
         case PICK_STREAM: return s->params.stream_count;
         case PICK_HEAT: return s->params.heat_spot_count;
+        case PICK_FOOD: return s->params.food_spring_count;
         case PICK_VENT: return is_flat(s) ? 0 : s->params.vent_count;
         case PICK_DEPTH: return is_flat(s) ? 0 : 1;
         default: return 0;
@@ -417,6 +462,12 @@ static int handles_of(const Sim *s, int kind, int i, Vector2 *at, int *handle) {
         case PICK_HEAT: {
             const HeatSpot *h = &p->heat_spots[i];
             at[0] = (Vector2){h->x, h->y}, at[1] = (Vector2){h->x + h->radius, h->y};
+            handle[0] = HANDLE_MIDDLE, handle[1] = HANDLE_RIM;
+            return 2;
+        }
+        case PICK_FOOD: {
+            const FoodSpring *f = &p->food_springs[i];
+            at[0] = (Vector2){f->x, f->y}, at[1] = (Vector2){f->x + f->radius, f->y};
             handle[0] = HANDLE_MIDDLE, handle[1] = HANDLE_RIM;
             return 2;
         }
@@ -484,6 +535,15 @@ static void move_handle(App *app, Pick g, Vector2 d, Vector2 mouse) {
             }
             break;
         }
+        case PICK_FOOD: {
+            FoodSpring *f = &p->food_springs[g.index];
+            if (g.handle == HANDLE_RIM) f->radius = fmaxf(2, hypotf(wrap_delta(mouse.x - f->x, s->width), wrap_delta(mouse.y - f->y, s->wrap_h)));
+            else {
+                f->x = wrap_position(f->x + d.x, s->width);
+                f->y = s->wraps ? wrap_position(f->y + d.y, s->height) : fminf(fmaxf(f->y + d.y, top), bottom);
+            }
+            break;
+        }
         case PICK_STREAM: {
             Stream *st = &p->streams[g.index];
             if (g.handle == HANDLE_RIM) st->width = fmaxf(2 * WATER_TILE, hypotf(wrap_delta(mouse.x - st->x0, s->width), wrap_delta(mouse.y - st->y0, s->wrap_h)));
@@ -513,6 +573,7 @@ static void remove_picked(App *app) {
         memmove(&p->lights[g.index], &p->lights[g.index + 1], (--p->light_count - g.index) * sizeof(Light));
     if (g.kind == PICK_STREAM) memmove(&p->streams[g.index], &p->streams[g.index + 1], (--p->stream_count - g.index) * sizeof(Stream));
     if (g.kind == PICK_HEAT) memmove(&p->heat_spots[g.index], &p->heat_spots[g.index + 1], (--p->heat_spot_count - g.index) * sizeof(HeatSpot));
+    if (g.kind == PICK_FOOD) memmove(&p->food_springs[g.index], &p->food_springs[g.index + 1], (--p->food_spring_count - g.index) * sizeof(FoodSpring));
     if (g.kind == PICK_VENT && p->vent_count > 1) {
         int after = --p->vent_count - g.index;
         memmove(&p->vent_x[g.index], &p->vent_x[g.index + 1], after * sizeof(float));
@@ -550,6 +611,10 @@ static Pick place_new(App *app, Vector2 at) {
             p->heat_spots[p->heat_spot_count] = (HeatSpot){at.x, at.y, 4, 1};
             if (p->heat_boost <= 0) p->heat_boost = sim_normal_params(p->world).heat_boost;  // else it would do nothing
             return (Pick){PICK_HEAT, p->heat_spot_count++, HANDLE_RIM};
+        case TOOL_FOOD:
+            if (p->food_spring_count == MAX_FOOD_SPRINGS) return (Pick){PICK_NONE, -1, 0};
+            p->food_springs[p->food_spring_count] = (FoodSpring){at.x, at.y, 2, 30, 2};
+            return (Pick){PICK_FOOD, p->food_spring_count++, HANDLE_RIM};
         case TOOL_VENT:
             if (is_flat(s) || p->vent_count == MAX_VENTS) return (Pick){PICK_NONE, -1, 0};
             p->vent_x[p->vent_count] = at.x;
@@ -560,7 +625,8 @@ static Pick place_new(App *app, Vector2 at) {
     }
 }
 
-// A mere click gives what was just placed its normal size: a current reaches to the right, a whirl and a heat spot get a radius
+// A mere click gives what was just placed its normal size: a current reaches to the right, a whirl, a heat spot and a
+// food spring get a radius
 static void finish_placing(App *app) {
     Sim *s = app->sim;
     Pick g = app->drag;
@@ -572,6 +638,7 @@ static void finish_placing(App *app) {
         sim_streams_changed(s);
     }
     if (g.kind == PICK_HEAT && s->params.heat_spots[g.index].radius < 6) s->params.heat_spots[g.index].radius = fmaxf(16, 0.1f * size);
+    if (g.kind == PICK_FOOD && s->params.food_springs[g.index].radius < 4) s->params.food_springs[g.index].radius = fmaxf(10, 0.05f * size);
 }
 
 // Returns whether a handle uses the mouse, so that the click does not select a creature. Outside the map editor only
@@ -660,7 +727,7 @@ static void handle_input(App *app) {
     if (app->setup_open || app->grounds_open) return;
     if (!app->editing) {
         // Escape first closes what is open; the menu comes when nothing is
-        if (IsKeyPressed(KEY_ESCAPE) && app->tool == TOOL_LOOK && app->page == PAGE_NONE && !app->selected_id) {
+        if (IsKeyPressed(KEY_ESCAPE) && app->tool == TOOL_LOOK && app->page == PAGE_NONE && !app->selected_id && !app->food_selected) {
             open_menu(app);
             app->escape_taken = true;
             return;
@@ -1011,8 +1078,10 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
         const Food *f = &s->food[i];
         float x = f->x + ox, y = f->y;
         if (f->energy <= 0 || x < lo.x || y < lo.y || x > hi.x || y > hi.y) continue;
-        float rich = 0.5f + 0.1f * fminf(energy_value(f->energy), 5.0f);  // rotten food is darker
-        quad(q, x, y, food_x, food_y, (Color){(unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255});
+        float energy = energy_value(f->energy), rich = 0.5f + 0.1f * fminf(energy, 5.0f);  // rotten food is darker
+        // and smaller: the area shows the energy, up to four times that of what a normal cell leaves. It is as solid as ever.
+        float size = fminf(fmaxf(sqrtf(energy * 0.25f), 0.55f), 2.0f);
+        quad(q, x, y, food_x * size, food_y * size, (Color){(unsigned char)(165 * rich), (unsigned char)(130 * rich), (unsigned char)(105 * rich), 255});
     }
     for (int i = 0; i < s->creature_count; i++) {
         const Body *b = &s->bodies[i];
@@ -1079,6 +1148,11 @@ static void draw_objects(App *app, float ox, Vector2 lo, Vector2 hi) {
         body_cell_position(b, s->cells[sel].of[app->selected_part].x, s->cells[sel].of[app->selected_part].y, &x, &y);
         DrawRectanglePro((Rectangle){x + ox, y, 0.4f, 0.4f}, (Vector2){0.2f, 0.2f}, b->angle * RAD2DEG, RAYWHITE);
     }
+    int food = find_food(app);
+    if (food >= 0) {
+        float w = fmaxf(0.12f, 2.0f / app->camera.zoom);
+        DrawRing((Vector2){s->food[food].x + ox, s->food[food].y}, 1.0f, 1.0f + w, 0, 360, 32, RAYWHITE);
+    }
 }
 
 // The outline of a rectangle turned by angle (degrees) around its middle, grown by grow on all sides
@@ -1129,7 +1203,7 @@ static void draw_lamp(const App *app, const Light *l, float ox, float oy, bool c
 }
 
 // --- What the map editor shows of the things placed in the world -------------
-static const Color STREAM_COLOR = {120, 210, 255, 255}, HEAT_COLOR = {255, 140, 70, 255};
+static const Color STREAM_COLOR = {120, 210, 255, 255}, HEAT_COLOR = {255, 140, 70, 255}, SPRING_COLOR = {215, 180, 120, 255};
 
 static void draw_handle(Vector2 at, float px, Color color, bool square) {
     float r = 5 * px;
@@ -1203,9 +1277,26 @@ static void draw_heat_spot(const App *app, const HeatSpot *h, float ox, float oy
     draw_handle((Vector2){at.x + h->radius, at.y}, px, color, false);
 }
 
-// Streams and heat spots in the map editor; lamps and vents are drawn anyway
+static void draw_food_spring(const App *app, const FoodSpring *f, float ox, float oy, bool chosen) {
+    float px = 1 / app->camera.zoom;
+    Vector2 at = {f->x + ox, f->y + oy};
+    Color color = chosen ? RAYWHITE : SPRING_COLOR;
+    DrawCircleV(at, f->radius, Fade(SPRING_COLOR, 0.12f));
+    DrawRing(at, f->radius - (chosen ? 1.5f : 0.75f) * px, f->radius + (chosen ? 1.5f : 0.75f) * px, 0, 360, 64, color);
+    for (int k = 0; k < 3; k++) {  // three crumbs, like the food it makes
+        Vector2 c = {at.x + (k - 1) * 5 * px, at.y + (k == 1 ? -3 : 2) * px};
+        float r = 2.5f * px;
+        DrawTriangle((Vector2){c.x, c.y - r}, (Vector2){c.x - r, c.y}, (Vector2){c.x, c.y + r}, color);
+        DrawTriangle((Vector2){c.x, c.y - r}, (Vector2){c.x, c.y + r}, (Vector2){c.x + r, c.y}, color);
+    }
+    draw_handle((Vector2){at.x + f->radius, at.y}, px, color, false);
+}
+
+// Streams, heat spots and food springs in the map editor; lamps and vents are drawn anyway
 static void draw_placed(const App *app, float ox, float oy) {
     const Sim *s = app->sim;
+    for (int i = 0; i < s->params.food_spring_count; i++)
+        draw_food_spring(app, &s->params.food_springs[i], ox, oy, app->picked.kind == PICK_FOOD && app->picked.index == i);
     for (int i = 0; i < s->params.heat_spot_count; i++)
         draw_heat_spot(app, &s->params.heat_spots[i], ox, oy, app->picked.kind == PICK_HEAT && app->picked.index == i);
     for (int i = 0; i < s->params.stream_count; i++)
@@ -1391,7 +1482,7 @@ static void draw_world(App *app) {
     if (editing_map(app) && !mouse_over_ui(app) && !app->setup_open && !app->grounds_open && app->drag.kind == PICK_NONE) {
         static const Color RINGS[TOOL_COUNT] = {[TOOL_STONE] = {245, 245, 245, 255}, [TOOL_ERASE] = {255, 120, 110, 255},
                                                 [TOOL_CURRENT] = {120, 210, 255, 255}, [TOOL_WHIRL] = {120, 210, 255, 255},
-                                                [TOOL_HEAT] = {255, 140, 70, 255}, [TOOL_LIGHT] = {255, 225, 130, 255}, [TOOL_VENT] = {235, 175, 110, 255}};
+                                                [TOOL_HEAT] = {255, 140, 70, 255}, [TOOL_FOOD] = {215, 180, 120, 255}, [TOOL_LIGHT] = {255, 225, 130, 255}, [TOOL_VENT] = {235, 175, 110, 255}};
         Vector2 at = GetScreenToWorld2D(GetMousePosition(), app->camera), wrapped = at;
         wrapped.x -= floorf(wrapped.x / w) * w;
         if (wrap) wrapped.y -= floorf(wrapped.y / h) * h;
@@ -1793,8 +1884,43 @@ static void draw_part_details(const App *app, int creature, float x, float *y) {
     } else if (out) info_row(x, y, "Sends", TextFormat("%+.2f", s->signals[creature].of[app->selected_part]));
 }
 
+// The selected piece of food, in the place of the inspector
+static void draw_food_info(App *app, int i) {
+    const Sim *s = app->sim;
+    const Food *f = &s->food[i];
+    Rectangle box = {(float)(GetScreenWidth() - INSPECTOR_W - 12), 12, INSPECTOR_W, app->inspector.height};
+    float x = box.x + 16, y = box.y + 14, energy = energy_value(f->energy), sinks = f->sink * s->params.sink;
+    DrawRectangleRec(box, (Color){26, 31, 40, 245});
+    DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
+    DrawText("Food", (int)x, (int)y, 20, RAYWHITE);
+    bool close = GuiButton((Rectangle){box.x + box.width - 38, y - 2, 24, 22}, "x");
+    y += 32;
+    info_row(x, &y, "Energy", TextFormat("%.2f", energy));
+    info_row(x, &y, "Rots", TextFormat("%.3f energy/s, half in %.0f s", energy * 0.6931f / s->params.food_half_life, s->params.food_half_life));
+    info_row(x, &y, "In the water", fabsf(sinks) < 0.005f ? "floats" : TextFormat(sinks > 0 ? "sinks, %.2f per s" : "rises, %.2f per s", fabsf(sinks)));
+    info_row(x, &y, "Moves", TextFormat("%.2f per s", hypotf(f->vx, f->vy)));
+    info_row(x, &y, "Place", TextFormat("%.0f, %.0f", f->x, f->y));
+    y += 4;
+    y += wrapped_text("What a broken or dead cell left behind, or what a food spring made. A mouth made for food eats it; what nobody eats rots "
+                      "into the water, and a small rest dissolves at once. The larger and brighter it is drawn, the more energy it holds.",
+                      x, y, INSPECTOR_W - 32, DIM_TEXT) + 8;
+    box.height = y - box.y + 6;
+    app->inspector = box;
+    app->network = (Rectangle){0};
+    if (close || (!app->editing && !app->setup_open && !app->grounds_open && app->page == PAGE_NONE && !app->escape_taken && IsKeyPressed(KEY_ESCAPE))) {
+        app->food_selected = false;
+        app->inspector = (Rectangle){0};
+    }
+}
+
 static void draw_inspector(App *app) {
     const Sim *s = app->sim;
+    if (app->selected_id) app->food_selected = false;  // a creature was chosen elsewhere, like in the statistics
+    int food = find_food(app);
+    if (food >= 0) {
+        draw_food_info(app, food);
+        return;
+    }
     int sel = find_shown(app);
     if (sel < 0) {
         app->inspector = app->network = (Rectangle){0};
@@ -2175,7 +2301,8 @@ static const struct { const char *name, *help; } TRAITS[TRAIT_COUNT] = {
     {"Child side", "To which side a child leaves: a full turn clockwise, 0 = right."},
     {"Mutates", "How often its children are changed. The slider Mut. chance multiplies it."},
     {"Impact", "How much they are changed, 1 = ten changes on average. The slider Mut. impact multiplies it."},
-    {"Mark", "A number that eyes compare: they report how alike the nearest creature is. Close relatives have nearly the same, see Kin."}};
+    {"Mark", "A number that eyes compare: they report how alike the nearest creature is. Close relatives have nearly the same, see Kin."},
+    {"Child share", "How much of the reserve left after paying for a child the child gets. 0.5: they share equally, 1: all it can store."}};
 
 static const Setting CELL_SETTINGS[] = {
     {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
@@ -2587,9 +2714,9 @@ static void draw_statistics(App *app) {
     bar = draw_bars((Rectangle){x + 3 * next, y, quarter, h}, "Mouths made for prey, %", c->mouths, CENSUS_BINS, TENTHS, 0, false, " %", filtered(app, FILTER_MOUTH), tip);
     if (bar >= 0) choose_filter(app, (Filter){FILTER_MOUTH, bar, 0});
     y += h + 16;
-    const float gap = 20, w = (760 - gap * (TRAIT_COUNT - 1)) / TRAIT_COUNT;
+    const float gap = 14, w = (760 - gap * (TRAIT_COUNT - 1)) / TRAIT_COUNT;  // the titles are the traits; the bars are their values in %
     for (int t = 0; t < TRAIT_COUNT; t++) {
-        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TextFormat("%s, %%", TRAITS[t].name), c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
+        bar = draw_bars((Rectangle){x + t * (w + gap), y, w, h}, TRAITS[t].name, c->by_trait[t], CENSUS_BINS, TENTHS, 0, false, " %",
                         app->filter.trait == t ? filtered(app, FILTER_TRAIT) : -1, tip);
         if (bar >= 0) choose_filter(app, (Filter){FILTER_TRAIT, bar, t});
     }
@@ -3133,9 +3260,9 @@ static void draw_grounds_list(App *app) {
 // --- Map editor -------------------------------------------------------------
 // Each tool places one kind of thing; whatever is placed shows on the map with handles, and a click on one of them
 // picks it, so that its settings show here. What belongs to the whole world is under World.
-static const int FLAT_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_WORLD};
-static const int OCEAN_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_VENT, TOOL_WORLD};
-#define EDITOR_TOOLS 8
+static const int FLAT_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_LIGHT, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_FOOD, TOOL_WORLD};
+static const int OCEAN_TOOLS[] = {TOOL_SELECT, TOOL_STONE, TOOL_ERASE, TOOL_CURRENT, TOOL_WHIRL, TOOL_HEAT, TOOL_FOOD, TOOL_VENT, TOOL_WORLD};
+#define EDITOR_TOOLS 9
 
 static void editor_help(const App *app, float x, float *y) {
     static const char *const HELP[TOOL_COUNT] = {
@@ -3146,6 +3273,7 @@ static void editor_help(const App *app, float x, float *y) {
         [TOOL_CURRENT] = "Drag from where the water should start to flow to where it goes. A click makes a short one.\nIt goes around stone. Drag its ends or its middle later to change it.",
         [TOOL_WHIRL] = "Click to make the water turn around that place; drag to set how far it reaches.",
         [TOOL_HEAT] = "Click to warm the water around a place; drag to set how far. Newcomers arise more often in warm water.",
+        [TOOL_FOOD] = "Click to make food form by itself around a place; drag to set how far.\nEach piece takes its energy from the water where it forms.",
         [TOOL_VENT] = "Click to add a vent on the floor below. Its water rises and is warm.",
         [TOOL_WORLD] = "What belongs to the whole world."};
     DrawText(HELP[app->tool], (int)x, (int)*y + 2, 10, DIM_TEXT);
@@ -3227,6 +3355,16 @@ static bool edit_picked(App *app, float x, float *y) {
             y2 += 30;
             break;
         }
+        case PICK_FOOD: {
+            FoodSpring *f = &p->food_springs[g.index];
+            snprintf(name, sizeof name, "Food spring %d of %d", g.index + 1, p->food_spring_count);
+            slider_row(app, x, y, 24, "Per minute", &f->rate, 0, 600, "%.0f");
+            slider_row(app, x, y, 24, "Energy each", &f->piece, 0.3f, 10, "%.1f");
+            slider_row(app, x, y, 24, "Radius", &f->radius, 2, most / 2, "%.0f");
+            DrawText("Pieces of food form at random spots\nin the circle. The water there pays\nfor them; where it is empty, none do.", (int)right, (int)y2 + 2, 10, DIM_TEXT);
+            y2 += 42;
+            break;
+        }
         case PICK_VENT:
             snprintf(name, sizeof name, "Vent %d of %d", g.index + 1, p->vent_count);
             removable = p->vent_count > 1;
@@ -3302,6 +3440,10 @@ static void edit_world(App *app, float x, float *y) {
         sim_clear_drawn(s);
         app->picked = (Pick){PICK_NONE, -1, 0};
     }
+    if (GuiButton((Rectangle){x + w + gap, *y, w, 22}, "Remove springs")) {
+        p->food_spring_count = 0;
+        app->picked = (Pick){PICK_NONE, -1, 0};
+    }
     *y += 26;
 }
 
@@ -3319,7 +3461,7 @@ static void draw_editor(App *app) {
     DrawRectangleRec(box, (Color){26, 31, 40, 245});
     DrawRectangleLinesEx(box, 1, (Color){70, 80, 95, 255});
     float x = box.x + 14, y = box.y + 12;
-    GuiToggleGroup((Rectangle){x, y, 60, 22}, is_flat(s) ? "Select;Stone;Erase;Light;Current;Whirl;Heat;World" : "Select;Stone;Erase;Current;Whirl;Heat;Vent;World", &tool);
+    GuiToggleGroup((Rectangle){x, y, 54, 22}, is_flat(s) ? "Select;Stone;Erase;Light;Current;Whirl;Heat;Food;World" : "Select;Stone;Erase;Current;Whirl;Heat;Food;Vent;World", &tool);
     if (tools[tool] != app->tool) app->editing = NULL;
     app->tool = tools[tool];
     bool close = GuiButton((Rectangle){box.x + box.width - 38, y, 24, 22}, "x");
@@ -3761,6 +3903,18 @@ int main(int argc, char **argv) {
         pick_creature(&app, app.camera.target);
         if (argc > 4 && strcmp(argv[4], "setup") == 0) open_setup(&app);
         if (argc > 4 && strcmp(argv[4], "mechanics") == 0) toggle_page(&app, PAGE_MECHANICS);
+        if (argc > 4 && strcmp(argv[4], "food") == 0) {  // the richest piece of food, selected and seen up close
+            const Sim *s = app.sim;
+            int best = 0;
+            for (int i = 1; i < s->food_count; i++)
+                if (s->food[i].energy > s->food[best].energy) best = i;
+            if (s->food_count > 0) {
+                pick_creature(&app, (Vector2){s->food[best].x, s->food[best].y});
+                app.camera.zoom = 14;
+                app.camera.target = (Vector2){s->food[best].x, s->food[best].y};
+            }
+        }
+        if (argc > 4 && strcmp(argv[4], "statistics") == 0) toggle_page(&app, PAGE_STATISTICS);
         if (argc > 4 && strncmp(argv[4], "history", 7) == 0) {  // "history2" opens the third tab
             toggle_page(&app, PAGE_HISTORY);
             app.history_group = atoi(argv[4] + 7);
@@ -3775,12 +3929,13 @@ int main(int argc, char **argv) {
                     if (app.sim->params.lights[i].shape != LIGHT_SPOT) app.picked = (Pick){PICK_LIGHT, i, 0};  // show the sliders of a shape
             }
             if (strchr(argv[4], 'w')) sim_set_wrap(app.sim, true);  // "edit6fw": and the top and the bottom meet
-            if (strchr(argv[4], 's')) {  // "edit1s": a current, a whirl and a heat spot, the current picked
+            if (strchr(argv[4], 's')) {  // "edit1s": a current, a whirl, a heat spot and a food spring, the current picked
                 Sim *s = app.sim;
                 sim_add_whirl(s, 0.7f * s->width, 0.5f * s->height, 40, 4);
                 int i = sim_add_current(s, 0.2f * s->width, 0.3f * s->height, 0.5f * s->width, 0.4f * s->height, 16, 4);
                 s->params.streams[i].swing = 60;
                 s->params.heat_spots[s->params.heat_spot_count++] = (HeatSpot){0.3f * s->width, 0.7f * s->height, 40, 1};
+                s->params.food_springs[s->params.food_spring_count++] = (FoodSpring){0.6f * s->width, 0.75f * s->height, 30, 120, 2};
                 sim_streams_changed(s);
                 app.picked = (Pick){PICK_STREAM, i, 0};
             }

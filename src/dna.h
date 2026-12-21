@@ -66,6 +66,7 @@ typedef enum {
     TRAIT_MUTATION_CHANCE,  // how often its children are changed
     TRAIT_MUTATION_IMPACT,  // and how much, see Params.mutation_impact
     TRAIT_MARK,       // what eyes compare to tell how alike two creatures are, see Params.kin_range
+    TRAIT_CHILD_SHARE,  // share of the reserve left after paying for a child that the child gets: 0.5 = they share equally
     TRAIT_COUNT
 } Trait;
 

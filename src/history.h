@@ -21,7 +21,8 @@
     X(H_LIVING, "In creatures", 4) X(H_IN_FOOD, "In food", 4) X(H_IN_WATER, "In the water", 4) \
     X(H_BORN, "Born", 5) X(H_ARISEN, "Arose from the water", 5) X(H_STARVED, "Starved", 5) X(H_AGED, "Wore out", 5) X(H_KILLED, "Were killed", 5) \
     X(H_DIVIDE_AT, "Divide at", 6) X(H_PUSH, "Push", 6) X(H_PACE, "Pace", 6) X(H_REGROW, "Regrow", 6) X(H_SIGHT, "Sight", 6) \
-    X(H_GRIP, "Grip", 6) X(H_BITE, "Bite", 6) X(H_CHILD_SIDE, "Child side", 6) X(H_MUTATES, "Mutates", 6) X(H_IMPACT, "Impact", 6) X(H_MARK, "Mark", 6)
+    X(H_GRIP, "Grip", 6) X(H_BITE, "Bite", 6) X(H_CHILD_SIDE, "Child side", 6) X(H_MUTATES, "Mutates", 6) X(H_IMPACT, "Impact", 6) X(H_MARK, "Mark", 6) \
+    X(H_CHILD_SHARE, "Child share", 6)
 
 typedef enum {
 #define X(name, label, group) name,
