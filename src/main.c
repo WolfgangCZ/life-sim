@@ -1601,7 +1601,7 @@ static void draw_panel(App *app) {
     GuiToggle((Rectangle){68, y, 48, 26}, "Turbo", &turbo);
     if (turbo != app->turbo) toggle_turbo(app);
     if (GuiButton((Rectangle){120, y, 60, 26}, "Menu")) open_menu(app);
-    if (GuiButton((Rectangle){184, y, 70, 26}, "+200 random")) sim_spawn_random(s, 200);
+    if (GuiButton((Rectangle){184, y, 70, 26}, s->params.new_life_basic ? "+200 basic" : "+200 random")) sim_spawn_random(s, 200);
     y += 40;
 
     float speed = app->speed;
@@ -2379,6 +2379,7 @@ static void normal_newcomers(Params *p, const Params *usual) {
     for (int k = 0; k < COUNT(NEWCOMER_SETTINGS); k++)
         *(float *)((char *)p + NEWCOMER_SETTINGS[k].offset) = *(const float *)((const char *)usual + NEWCOMER_SETTINGS[k].offset);
     p->newcomers = usual->newcomers;
+    p->new_life_basic = usual->new_life_basic;
     p->new_life_types = usual->new_life_types;
 }
 
@@ -2406,7 +2407,7 @@ static void draw_newcomers(App *app) {
     Sim *s = app->sim;
     Params *p = &s->params;
     const Rectangle *page = &app->page_box;
-    Rectangle box = {page->x + floorf((page->width - 580) / 2), page->y + 56, 580, 340};
+    Rectangle box = {page->x + floorf((page->width - 580) / 2), page->y + 56, 580, 362};
     Vector2 mouse = GetMousePosition();
     const char *help = "Newcomers are small random creatures that arise from the water. Point at a setting to see what it does.";
     DrawRectangle((int)page->x, (int)page->y, (int)page->width, (int)page->height, (Color){5, 7, 10, 120});
@@ -2426,6 +2427,14 @@ static void draw_newcomers(App *app) {
     if (CheckCollisionPointRec(mouse, (Rectangle){x, y - 2, 200, 18}))
         help = "Ticked: newcomers arise as set here. Not ticked: creatures only come from division and the random button.";
     p->newcomers = on;
+    y += 22;
+    bool basic = p->new_life_basic;
+    GuiCheckBox((Rectangle){x, y, 14, 14}, "", &basic);
+    if (basic) DrawRectangleRec((Rectangle){x + 3, y + 3, 8, 8}, (Color){151, 232, 255, 255});
+    DrawText("They are basic creatures, not random ones", (int)x + 20, (int)y + 2, 10, basic ? RAYWHITE : DIM_TEXT);
+    if (CheckCollisionPointRec(mouse, (Rectangle){x, y - 2, 260, 18}))
+        help = "Ticked: every newcomer, and every creature from the random button or at the start of a world, is the same basic creature: a thruster, an eye and a mouth for food in a row. The eye turns the thruster, so it swims to the food it sees. Its children mutate as usual. Size, connections and cell types below then do not matter.";
+    p->new_life_basic = basic;
     y += 26;
 
     float top = y;
@@ -2461,7 +2470,7 @@ static void draw_newcomers(App *app) {
     // What is happening now
     float until = p->new_life_until;
     const char *now = !p->newcomers || p->new_life <= 0 ? "None arise now."
-                      : !(p->new_life_types & all) ? "None arise now: no cell type is ticked."
+                      : !p->new_life_basic && !(p->new_life_types & all) ? "None arise now: no cell type is ticked."
                       : until >= 1 && s->creature_count >= (int)lroundf(until) ? TextFormat("None arise now: there are %d creatures, the limit is %.0f.", s->creature_count, until)
                                                                                 : "They arise now.";
     DrawText(TextFormat("%s %ld have arisen in this world so far.", now, s->arisen), (int)x, (int)y, 10, RAYWHITE);

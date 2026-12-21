@@ -388,6 +388,27 @@ static bool check_new_life(const Sim *s, char *says, int size) {
     return arisen[0] > 8 && arisen[1] <= 2 && arisen[2] > 1.5f * arisen[0] && cold > 5 && warm > 1.8f * cold && !sizes[0] && sizes[1] && sizes[2] && sizes[3] && wired && (types & (types - 1));
 }
 
+// With the option, everything that arises is the basic creature: a thruster, an eye and a mouth, the eye turning the thruster
+static void setup_basic(Sim *s) {
+    s->params.new_life = 20;
+    s->params.new_life_basic = 1;
+    sim_spawn_random(s, 5);
+}
+static bool check_basic(const Sim *s, char *says, int size) {
+    int basic = 0, other = 0;
+    for (int i = 0; i < s->creature_count; i++) {
+        if (s->bodies[i].generation > 0) continue;
+        const Cell *c = s->cells[i].of;
+        const Wire *w = s->wirings[i].wires;
+        bool same = s->bodies[i].cell_count == 3 && c[0].type == CELL_THRUSTER && c[1].type == CELL_EYE && eye_sees(c[1].setting) == SEES_FOOD &&
+                    c[2].type == CELL_MOUTH && c[2].setting == 0 && s->wirings[i].count == 1 && w[0].from == 1 && w[0].to == 0 &&
+                    w[0].weight < 0 && w[0].output == OUTPUT_ANGLE && w[0].input == INPUT_TURN;
+        *(same ? &basic : &other) += 1;
+    }
+    snprintf(says, size, "%d arose or were placed as the basic creature, %d as something else", basic, other);
+    return basic > 10 && other == 0;
+}
+
 // Enough water for about a hundred newcomers in this time, but the limit is 25. Nobody divides or dies.
 static void setup_newcomer_limit(Sim *s) {
     s->params.new_life = 100;
@@ -1538,6 +1559,7 @@ const Ground GROUNDS[] = {
     {"Growing", "Mutated children of single cells can be larger than their parents.", 64, 64, 1, setup_growing, check_growing},
     {"Wired in", "A new cell often comes with a connection to the cell it grew from.", 160, 160, 1, setup_wired_in, check_wired_in},
     {"New life", "Small random creatures arise by themselves, more where the water is rich or warm.", 192, 64, 10, setup_new_life, check_new_life},
+    {"Basic creature", "With the option, all that arise are the basic creature, which steers its mouth to food by its eye.", 96, 64, 5, setup_basic, check_basic},
     {"Newcomer limit", "Newcomers stop arising when the world has as many creatures as the limit.", 96, 64, 5, setup_newcomer_limit, check_newcomer_limit},
     {"Newcomer kinds", "Newcomers have only the sizes, connections and cell types that were chosen.", 128, 64, 5, setup_newcomer_kinds, check_newcomer_kinds},
     {"Weight", "The same thruster moves heavier bodies more slowly.", 64, 64, 5, setup_weight, check_weight},

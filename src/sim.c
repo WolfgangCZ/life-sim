@@ -2264,6 +2264,16 @@ static bool create_from_water(Sim *s, Creature *c, float x, float y, bool needs_
     return true;
 }
 
+Dna sim_basic_dna(void) {
+    BodyPlan plan = {.count = 3,
+                     .cells = {{0, 0, CELL_THRUSTER, 0}, {1, 0, CELL_EYE, (uint8_t)eye_setting(SEES_FOOD, 0, 90 / EYE_STEP)}, {2, 0, CELL_MOUTH, 0}},
+                     .traits = {[TRAIT_DIVIDE_AT] = 0.75f, [TRAIT_PUSH] = 0.5f, [TRAIT_PACE] = 0.5f, [TRAIT_SIGHT] = 0.5f, [TRAIT_GRIP] = 1, [TRAIT_BITE] = 1,
+                                [TRAIT_CHILD_SIDE] = 0.5f, [TRAIT_MUTATION_CHANCE] = 1, [TRAIT_MUTATION_IMPACT] = 0.15f, [TRAIT_MARK] = 0.5f,
+                                [TRAIT_CHILD_SHARE] = 0.5f}};
+    Wiring wiring = {.count = 1, .wires = {{1, 0, -WEIGHT_ONE, OUTPUT_ANGLE, INPUT_TURN}}};
+    return dna_write(&plan, &wiring);
+}
+
 static int64_t chance_of_life(const Sim *s, int tile) {
     return (int64_t)((float)s->water[tile] * (1 + s->params.heat_boost * s->heat[tile]));
 }
@@ -2278,7 +2288,8 @@ static bool room_for_newcomers(const Sim *s) {
 // energy in the water, and heat multiplies it.
 static void let_life_arise(Sim *s) {
     const Params *p = &s->params;
-    if (!p->newcomers || p->new_life <= 0 || !(p->new_life_types & ((1u << CELL_TYPE_COUNT) - 1)) || !room_for_newcomers(s)) return;
+    if (!p->newcomers || p->new_life <= 0 || !room_for_newcomers(s)) return;
+    if (!p->new_life_basic && !(p->new_life_types & ((1u << CELL_TYPE_COUNT) - 1))) return;
     int tiles = s->water_w * s->water_h;
     int64_t total = 0;
     for (int i = 0; i < tiles; i++) total += chance_of_life(s, i);
@@ -2294,6 +2305,7 @@ static void let_life_arise(Sim *s) {
             int cells = least + rnd_int(&s->rng, most - least + 1);
             int wires = clampi((int)lroundf(cells * fmaxf(p->new_life_wiring, 0)), 0, MAX_WIRES);
             c.dna = dna_random_body(&s->rng, cells, rnd_int(&s->rng, wires + 1), p->new_life_types, p->new_life_wiring > 0);
+            if (p->new_life_basic) c.dna = sim_basic_dna();  // after the random numbers, so that the next ones are the same either way
             apply_locks(p, &c.dna);
             dna_read_without(&c.dna, &c.plan, &c.wiring, p->left_out);
         } while (storage(p, &c.plan) == 0 && ++tries < 100);  // like a shell alone, or all its types are locked or left out
@@ -2433,6 +2445,7 @@ void sim_spawn_random(Sim *s, int count) {
         int reads = 0;
         do {  // a few random strings describe no cells
             c.dna = dna_random(&s->rng, RANDOM_DNA_MIN + rnd_int(&s->rng, RANDOM_DNA_MAX - RANDOM_DNA_MIN + 1));
+            if (s->params.new_life_basic) c.dna = sim_basic_dna();
             apply_locks(&s->params, &c.dna);
             dna_read_without(&c.dna, &c.plan, &c.wiring, s->params.left_out);
         } while (c.plan.count == 0 && ++reads < 100);

@@ -271,6 +271,7 @@ typedef struct {
     float new_life_wiring;     // they have up to this many random connections per cell; at 0 none at all
     uint32_t new_life_types;   // bit t: their cells can be of type t
     float new_life_until;      // none arise while there are this many creatures or more; below 1: no limit
+    int32_t new_life_basic;    // 1: those that arise, by themselves or with sim_spawn_random, are the basic creature, see sim_basic_dna
     float heat_boost;     // how many times more arise at full heat, on top of that
 
     CellStats cells[CELL_TYPE_COUNT];
@@ -455,7 +456,10 @@ void sim_streams_changed(Sim *s);  // after Params.streams were changed, moved o
 void sim_clear_drawn(Sim *s);      // removes all streams
 // Works out where the lights are now and how bright the day is. sim_step does it; call it after changing lights.
 void sim_place_lights(Sim *s);
-void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor
+void sim_spawn_random(Sim *s, int count);  // built from water energy; fewer if it is poor. Basic ones with Params.new_life_basic
+// The basic creature, built by hand: a thruster, an eye for food and a mouth for food in a row. The eye looks ahead through
+// the mouth and turns the thruster the opposite way, so the mouth swings to the nearest food it sees.
+Dna sim_basic_dna(void);
 // For experiments: these bring new energy into the world. The first cell goes to (x, y), not rotated.
 bool sim_place(Sim *s, const Dna *dna, float x, float y, Energy energy);
 void sim_drop_food(Sim *s, float x, float y, Energy energy, float weight);  // weight: 1 floats, 2 sinks like a body twice as heavy as water

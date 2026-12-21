@@ -632,6 +632,13 @@ None arise while the world has as many creatures as the limit or more (*Stop at*
 limit of 100, newcomers only start life: once there are 100 creatures, everything else comes from division, and only if the
 population falls below 100 again do newcomers fill it up.
 
+**Basic creatures.** With *They are basic creatures* ticked in the Newcomers window (not ticked normally), everything that arises
+is the same creature built by hand instead of a random one: the newcomers, those of the random button, which is then called *+200 basic*, and those at the start of a new world.
+It is a thruster, an eye and a mouth in a row. The mouth is made only for food. The eye sees food, looks ahead through the mouth
+with a view of 90 degrees, and its angle turns the thruster the opposite way, so the mouth swings towards the nearest food in view.
+Its *Push* is 0.5, its other traits are the usual ones. It is only a start: it costs, inherits and mutates like any other creature, and has no
+leaf, so it lives on food alone. How often and where they arise is set as for random newcomers; size, connections and cell types do not matter then.
+
 Each has 1 to 5 cells (*Smallest*, *Largest*), all numbers equally likely, and from none to as many connection genes as cells
 (*Connections* multiplies that number), besides the connections that about half of its cells bring to the cell they grow from.
 At *Connections* 0 it has none at all. Each cell is of one of the ticked types (*Their cells can be*, all at the start), each
