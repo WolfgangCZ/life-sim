@@ -706,6 +706,23 @@ can be clicked and inspected. At most 100,000 lineages are kept; beyond that, no
 
 None of this changes what happens in the world; it is how it is watched and kept.
 
+**Numbers in the Mechanics window.** This text gives numbers as the rules use them, such as 0.06 energy per second. The Mechanics
+and Newcomers windows show the same settings in units in which the normal values are whole numbers, so that they are easy to type:
+
+| Shown as | Settings | Example |
+|---|---|---|
+| energy in 1000 seconds | *Upkeep* of a cell, *Pushing*, *Connection*, *Seeing*, *Biting*, *Holding*, *Floating* | a leaf's upkeep of 0.06 per second is 60 |
+| damage in 1000 seconds | *Wear*, *Sunburn*, *Healing* (how fast) | wear 0.004 per second is 4 |
+| more damage in 1000 seconds at an age of 1000 seconds | *Ageing* | 0.00012 is 120 |
+| percent | *Upkeep* (of all cells), *Healing* (what it costs), *Mut. chance*, *Mut. impact*, *Water mixes*, *Digesting*, *Light taken*, *Water drag*, *Spin drag*, the *Sunburn* of a cell type, the share that starts a new lineage, and all traits | *Mut. chance* 0.1 is 10, a trait of 0.5 is 50 |
+| percent of water | *Weight* of a cell, *Bladder* | weight 1.1 is 110 |
+| percent of what breaks a normal cell, per second | *Bite*, *Spike damage* | bite 0.5 is 50 |
+| hundredths of the Mark | *Kin* | 0.1 is 10 |
+| thousandths per second | *Leaf uptake*, *Heat uptake* | 1.2 % is 12 |
+| per minute and million energy | *How often* newcomers arise | 0.03 per 1000 energy is 30 |
+
+All other settings are shown as they are. A number can be typed with decimals, and the slider rounds to three digits.
+
 **Food.** A piece of food is drawn larger and brighter the more energy it holds: its area grows with the energy, from a third
 of the normal size for crumbs to four times for 16 energy or more. Only the picture changes; every piece stays as solid as before
 (see *Physics*). A click on a piece selects it, like a click on a cell, and shows its energy, how fast it rots, whether it sinks or rises,

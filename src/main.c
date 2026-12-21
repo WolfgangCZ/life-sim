@@ -158,6 +158,8 @@ typedef struct {
     // Number field being typed into, NULL if none
     float *editing;
     char edit_text[12];
+    float shown;       // number fields show their value times this; 0 means as it is. Set only around the fields it is for.
+    float edit_shown;  // of the field that is being edited
     bool edit_fresh;  // the first key replaces the old number
 
     uint32_t selected_id;
@@ -1514,12 +1516,13 @@ static void text_row(float *y, const char *label, const char *value) {
 static void finish_edit(App *app, float lo, float hi) {
     char *end;
     float v = strtof(app->edit_text, &end);
-    if (end != app->edit_text) *app->editing = fminf(fmaxf(v, lo), hi);
+    if (end != app->edit_text) *app->editing = fminf(fmaxf(v / app->edit_shown, lo), hi);
     app->editing = NULL;
 }
 
 // Click, type a number, confirm with Enter or a click elsewhere; Escape cancels
 static void number_field(App *app, Rectangle r, float *value, float lo, float hi, const char *fmt) {
+    float shown = app->shown > 0 ? app->shown : 1;
     bool hover = !GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), r);
     bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 
@@ -1530,7 +1533,7 @@ static void number_field(App *app, Rectangle r, float *value, float lo, float hi
             if ((c < '0' || c > '9') && c != '.') continue;
             if (app->edit_fresh) len = 0;
             app->edit_fresh = false;
-            if (len + 1 < sizeof app->edit_text && len < 6) app->edit_text[len++] = (char)c;
+            if (len + 1 < sizeof app->edit_text && len < 9) app->edit_text[len++] = (char)c;
             app->edit_text[len] = 0;
         }
         if (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) {
@@ -1542,15 +1545,16 @@ static void number_field(App *app, Rectangle r, float *value, float lo, float hi
         else if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || (click && !hover)) finish_edit(app, lo, hi);
     } else if (click && hover && !app->editing) {
         app->editing = value;
+        app->edit_shown = shown;
         app->edit_fresh = true;
-        strcpy(app->edit_text, TextFormat(fmt, *value));
+        strcpy(app->edit_text, TextFormat(fmt, *value * shown));
         while (GetCharPressed()) {}  // forget keys typed before the click
     }
 
     bool active = app->editing == value;
     DrawRectangleRec(r, active ? (Color){16, 22, 30, 255} : (Color){36, 43, 54, 255});
     DrawRectangleLinesEx(r, 1, active ? (Color){151, 232, 255, 255} : hover ? DIM_TEXT : (Color){60, 70, 86, 255});
-    const char *text = active ? app->edit_text : TextFormat(fmt, *value);
+    const char *text = active ? app->edit_text : TextFormat(fmt, *value * shown);
     int x = (int)r.x + 6, y = (int)r.y + 4;
     if (active && app->edit_fresh) DrawRectangle(x - 2, y - 1, MeasureText(text, 10) + 4, 12, (Color){50, 100, 140, 255});
     DrawText(text, x, y, 10, RAYWHITE);
@@ -1564,6 +1568,20 @@ static void slider(App *app, Rectangle bar, Rectangle number, float *value, floa
     float before = fminf(fmaxf(*value, lo), hi), now = before;
     GuiSlider(bar, NULL, NULL, &now, lo, hi);
     if (now != before) *value = now;
+}
+
+// A setting of the mechanics: the number is shown in its own unit, see Setting.shown, and without decimals where it has
+// none. What the slider is dragged to is rounded to three digits of that number.
+static void setting_slider(App *app, Rectangle bar, Rectangle number, float *value, float lo, float hi, float shown) {
+    float before = *value;
+    bool typed = app->editing == value;  // a typed number stays as it was typed
+    app->shown = shown;
+    slider(app, bar, number, value, lo, hi, "%.6g");
+    app->shown = 0;
+    if (*value != before && !typed && *value != 0) {
+        float v = *value * shown, digits = powf(10, 2 - floorf(log10f(fabsf(v))));
+        *value = fminf(fmaxf(roundf(v * digits) / digits / shown, lo), hi);
+    }
 }
 
 static void slider_row(App *app, float x, float *y, float pitch, const char *label, float *value, float lo, float hi, const char *fmt) {
@@ -2287,30 +2305,31 @@ typedef struct {
     const char *name;
     size_t offset;  // of a float in CellStats or Params
     float lo, hi;
-    const char *fmt, *help;
+    float shown;  // the window shows the number times this, so that normal values are whole numbers
+    const char *help;
 } Setting;
 
 static const struct { const char *name, *help; } TRAITS[TRAIT_COUNT] = {
-    {"Divide at", "When to divide: 0 as soon as it can pay for a child, 1 only when its reserve is full."},
+    {"Divide at", "When to divide: 0 as soon as it can pay for a child, 100 only when its reserve is full."},
     {"Push", "How hard thrusters push that nothing is connected to."},
-    {"Pace", "How fast the body gains energy, wears out and ages. 0.5 is normal, 0 slowest, 1 fastest."},
+    {"Pace", "How fast the body gains energy, wears out and ages. 50 is normal, 0 slowest, 100 fastest."},
     {"Regrow", "How much of its reserve it spends on growing back a lost cell."},
     {"Sight", "How large an area each eye covers."},
     {"Grip", "How firmly grab cells hold that nothing is connected to."},
     {"Bite", "How hard mouths bite that nothing is connected to."},
-    {"Child side", "To which side a child leaves: a full turn clockwise, 0 = right."},
+    {"Child side", "To which side a child leaves: 100 is a full turn clockwise, 0 = right."},
     {"Mutates", "How often its children are changed. The slider Mut. chance multiplies it."},
-    {"Impact", "How much they are changed, 1 = ten changes on average. The slider Mut. impact multiplies it."},
+    {"Impact", "How much they are changed, 100 = ten changes on average. The slider Mut. impact multiplies it."},
     {"Mark", "A number that eyes compare: they report how alike the nearest creature is. Close relatives have nearly the same, see Kin."},
-    {"Child share", "How much of the reserve left after paying for a child the child gets. 0.5: they share equally, 1: all it can store."}};
+    {"Child share", "How much of the reserve left after paying for a child the child gets, in percent. 50: they share equally, 100: all it can store."}};
 
 static const Setting CELL_SETTINGS[] = {
-    {"Upkeep", offsetof(CellStats, upkeep), 0, 1, "%.3f", "Energy per second that a cell of this type costs its creature."},
-    {"To build", offsetof(CellStats, build_cost), 0, 20, "%.1f", "Energy needed to build it, released as food when it dies. Applies to new creatures; living ones keep what theirs cost."},
-    {"Stores", offsetof(CellStats, storage), 0, 100, "%.1f", "How much it adds to the energy its creature can hold in reserve."},
-    {"Weight", offsetof(CellStats, mass), 0.2f, 20, "%.2f", "Heavier bodies are slower to speed up and harder to push away. Above 1 they sink, below 1 they rise, and so does what is left of the cell."},
-    {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, "%.1f", "How much damage it takes before it breaks."},
-    {"Sunburn", offsetof(CellStats, sunburn), 0, 2, "%.2f", "How much of the light damage it takes, see Sunburn under Wear and ageing: 1 all of it, 0 none. Leaves and eyespots carry pigment that soaks the light up."},
+    {"Upkeep", offsetof(CellStats, upkeep), 0, 1, 1000, "Energy that a cell of this type costs its creature in 1000 seconds."},
+    {"To build", offsetof(CellStats, build_cost), 0, 20, 1, "Energy needed to build it, released as food when it dies. Applies to new creatures; living ones keep what theirs cost."},
+    {"Stores", offsetof(CellStats, storage), 0, 100, 1, "How much it adds to the energy its creature can hold in reserve."},
+    {"Weight", offsetof(CellStats, mass), 0.2f, 20, 100, "Its weight in percent of water. Heavier bodies are slower to speed up and harder to push away. Above 100 they sink, below 100 they rise, and so does what is left of the cell."},
+    {"Toughness", offsetof(CellStats, toughness), 0.1f, 20, 1, "How much damage it takes before it breaks."},
+    {"Sunburn", offsetof(CellStats, sunburn), 0, 2, 100, "How much of the light damage it takes, in percent, see Sunburn under Wear and ageing: 100 all of it, 0 none. Leaves and eyespots carry pigment that soaks the light up."},
 };
 #define CELL_COLUMN 116  // width of a column of the cell table
 
@@ -2319,46 +2338,46 @@ typedef struct { const char *name, *help; size_t offset; } Switch;
 typedef struct { const char *title; Setting settings[10]; Switch toggle; } SettingGroup;  // the settings end at the first one without a name
 static const SettingGroup GROUPS[] = {
     {"Energy costs and neurons", {
-        {"Upkeep", offsetof(Params, upkeep), 0, 3, "%.2f", "Multiplies what all cells cost per second, their upkeep in the table above."},
-        {"Pushing", offsetof(Params, push_upkeep), 0, 1, "%.3f", "Energy per second of a thruster at full power, on top of its upkeep."},
-        {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, "%.3f", "Energy per second for each connection between cells."},
-        {"Birth", offsetof(Params, divide_cost), 0, 10, "%.1f", "Energy used up per child, whatever its size, and per cell that grows back, on top of building the cells."},
-        {"Healing", offsetof(Params, heal_cost), 0, 2, "%.2f", "Energy for healing a cell completely, as a share of what building one costs."},
-        {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, "%.3f", "Energy per second of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
-        {"Biting", offsetof(Params, bite_upkeep), 0, 5, "%.2f", "Energy per second of a mouth that bites a creature at full strength."},
-        {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, "%.3f", "Energy per second of a grab cell that holds at full strength, on top of its upkeep."},
-        {"Floating", offsetof(Params, bladder_upkeep), 0, 0.5f, "%.3f", "Energy per second of a bladder that is kept completely full or empty, on top of its upkeep. Half full or empty costs half."},
-        {"Neuron time", offsetof(Params, neuron_time), 0.1f, 20, "%.1f", "Seconds in which a Memory neuron follows its input, a Rhythm neuron swings once, and a Random neuron picks a new value."}}},
+        {"Upkeep", offsetof(Params, upkeep), 0, 3, 100, "What all cells cost, in percent of their upkeep in the table above."},
+        {"Pushing", offsetof(Params, push_upkeep), 0, 1, 1000, "Energy in 1000 seconds of a thruster at full power, on top of its upkeep."},
+        {"Connection", offsetof(Params, wire_upkeep), 0, 0.2f, 1000, "Energy in 1000 seconds for each connection between cells."},
+        {"Birth", offsetof(Params, divide_cost), 0, 10, 1, "Energy used up per child, whatever its size, and per cell that grows back, on top of building the cells."},
+        {"Healing", offsetof(Params, heal_cost), 0, 2, 100, "Energy for healing a cell completely, in percent of what building one costs."},
+        {"Seeing", offsetof(Params, sight_cost), 0, 0.5f, 1000, "Energy in 1000 seconds of an eye that covers the largest area, on top of its upkeep. Smaller areas cost less."},
+        {"Biting", offsetof(Params, bite_upkeep), 0, 5, 1000, "Energy in 1000 seconds of a mouth that bites a creature at full strength."},
+        {"Holding", offsetof(Params, grip_upkeep), 0, 0.5f, 1000, "Energy in 1000 seconds of a grab cell that holds at full strength, on top of its upkeep."},
+        {"Floating", offsetof(Params, bladder_upkeep), 0, 0.5f, 1000, "Energy in 1000 seconds of a bladder that is kept completely full or empty, on top of its upkeep. Half full or empty costs half."},
+        {"Neuron time", offsetof(Params, neuron_time), 0.1f, 20, 1, "Seconds in which a Memory neuron follows its input, a Rhythm neuron swings once, and a Random neuron picks a new value."}}},
     {"Wear, ageing and mutation", {
-        {"Wear", offsetof(Params, wear), 0, 0.1f, "%.4f", "How rough the water is: damage per second to a cell with all four sides open. Each side covered by a cell of its own body keeps a quarter out. A normal cell breaks at 1, see Toughness."},
-        {"Sunburn", offsetof(Params, sunburn), 0, 0.1f, "%.4f", "How much light burns: more wear per second in light 1, for a cell with all four sides open whose type takes all of it (see Sunburn among the cells). It comes in through the open sides like the wear. 0: light does no harm."},
-        {"Ageing", offsetof(Params, ageing), 0, 0.002f, "%.5f", "How much the wear grows per second of age, because the DNA gets damaged."},
-        {"Healing", offsetof(Params, heal_rate), 0, 0.2f, "%.3f", "Damage healed per second and cell. Bodies grow old when their wear becomes faster than this."},
-        {"Pace", offsetof(Params, pace_range), 1, 10, "%.1f", "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."},
-        {"Mut. chance", offsetof(Params, mutation_chance), 0, 5, "%.2f", "Multiplies how many children are changed, as their parents' DNA says (the trait Mutates)."},
-        {"Mut. impact", offsetof(Params, mutation_impact), 0, 5, "%.2f", "Multiplies how much the changed children are changed, as their parents' DNA says (the trait Impact)."},
-        {"Kin", offsetof(Params, kin_range), 0.01f, 1, "%.2f", "Eyes report how alike the nearest creature is: 1 with the same Mark, 0 when the Marks differ by this much or more."}}},
+        {"Wear", offsetof(Params, wear), 0, 0.1f, 1000, "How rough the water is: damage in 1000 seconds to a cell with all four sides open. Each side covered by a cell of its own body keeps a quarter out. A normal cell breaks at 1, see Toughness."},
+        {"Sunburn", offsetof(Params, sunburn), 0, 0.1f, 1000, "How much light burns: more damage in 1000 seconds in light 1, for a cell with all four sides open whose type takes all of it (see Sunburn among the cells). It comes in through the open sides like the wear. 0: light does no harm."},
+        {"Ageing", offsetof(Params, ageing), 0, 0.002f, 1000000, "How fast bodies grow old, because their DNA gets damaged: at an age of 1000 seconds a cell takes this much more damage in 1000 seconds, at half that age half as much."},
+        {"Healing", offsetof(Params, heal_rate), 0, 0.2f, 1000, "Damage healed in 1000 seconds by each cell. Bodies grow old when their wear becomes faster than this."},
+        {"Pace", offsetof(Params, pace_range), 1, 10, 1, "How much faster than normal the fastest bodies gain energy and wear out, and how much slower the slowest. At 1, all are the same."},
+        {"Mut. chance", offsetof(Params, mutation_chance), 0, 5, 100, "How many children are changed, in percent of what their parents' DNA says (the trait Mutates)."},
+        {"Mut. impact", offsetof(Params, mutation_impact), 0, 5, 100, "How much the changed children are changed, in percent of what their parents' DNA says (the trait Impact)."},
+        {"Kin", offsetof(Params, kin_range), 0.01f, 1, 100, "Eyes report how alike the nearest creature is: fully with the same Mark, not at all when the Marks, which go from 0 to 100, differ by this much or more."}}},
     {"Eating, hurting and seeing", {
-        {"Food lasts", offsetof(Params, food_half_life), 10, 1200, "%.0f", "Seconds in which food loses half its energy to the water."},
-        {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a leaf takes per second at light 1."},
-        {"Heat uptake", offsetof(Params, chemo_rate), 0, 0.1f, "%.3f", "Share of the energy in the water around it that a chemo cell takes per second at heat 1, as at the mouth of the strongest vent."},
-        {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, "%.2f", "How quickly energy spreads from rich water to poor water."},
-        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, "%.2f", "Share of the food that digesting uses up: 0.1 = 10 %."},
-        {"Digest speed", offsetof(Params, digest_rate), 0, 10, "%.1f", "Energy a mouth digests per second."},
-        {"Mouth size", offsetof(Params, mouth_size), 1, 50, "%.0f", "Energy that fits in a mouth at once."},
-        {"Bite", offsetof(Params, bite), 0, 5, "%.2f", "Damage per second to a cell that is bitten. A normal cell breaks at 1, see Toughness."},
-        {"Spike damage", offsetof(Params, spike_damage), 0, 2, "%.2f", "Damage per second and unit of force. A thruster pushes with the force set below."},
-        {"Sight", offsetof(Params, sight), 0, 40, "%.1f", "How far an eye sees that covers the largest area in all directions. A narrower view reaches farther."}}},
+        {"Food lasts", offsetof(Params, food_half_life), 10, 1200, 1, "Seconds in which food loses half its energy to the water."},
+        {"Leaf uptake", offsetof(Params, leaf_rate), 0, 0.1f, 1000, "Thousandths of the energy in the water around it that a leaf takes per second at light 1."},
+        {"Heat uptake", offsetof(Params, chemo_rate), 0, 0.1f, 1000, "Thousandths of the energy in the water around it that a chemo cell takes per second at heat 1, as at the mouth of the strongest vent."},
+        {"Water mixes", offsetof(Params, water_spread), 0, 0.5f, 100, "How quickly energy spreads from rich water to poor water: percent of a difference between neighbours levelled out per second."},
+        {"Digesting", offsetof(Params, digest_cost), 0, 0.9f, 100, "Percent of the food that digesting uses up."},
+        {"Digest speed", offsetof(Params, digest_rate), 0, 10, 1, "Energy a mouth digests per second."},
+        {"Mouth size", offsetof(Params, mouth_size), 1, 50, 1, "Energy that fits in a mouth at once."},
+        {"Bite", offsetof(Params, bite), 0, 5, 100, "Damage per second to a cell that is bitten, in percent of what breaks a normal cell, see Toughness."},
+        {"Spike damage", offsetof(Params, spike_damage), 0, 2, 100, "Damage per second and unit of force, in percent of what breaks a normal cell. A thruster pushes with the force set below."},
+        {"Sight", offsetof(Params, sight), 0, 40, 1, "How far an eye sees that covers the largest area in all directions. A narrower view reaches farther."}}},
     {"Forces and shade", {
-        {"Thrust", offsetof(Params, thrust), 0, 40, "%.1f", "Force of a thruster at full power."},
-        {"Water drag", offsetof(Params, drag), 0.1f, 10, "%.1f", "How quickly things take on the speed of the water."},
-        {"Spin drag", offsetof(Params, spin_drag), 0, 10, "%.1f", "How quickly the water stops a spin."},
-        {"Sinking", offsetof(Params, sink), 0, 5, "%.1f", "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises. What is left of a cell sinks like a body of that cell."},
-        {"Bladder", offsetof(Params, bladder_lift), 0, 3, "%.2f", "How much heavier than water a full bladder makes the body, and how much lighter an empty one, as if it were a cell of that weight. Only where things sink."},
-        {"Dividing", offsetof(Params, parting), 0, 40, "%.1f", "Force per touching cell that moves a newborn off its parent. At 0 they stay together until something else parts them."},
-        {"Grip", offsetof(Params, grip), 0, 40, "%.1f", "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."},
-        {"Light taken", offsetof(Params, shade), 0, 1, "%.2f", "Share of the light that a layer of cells, one cell thick, takes from whatever lies behind it: below it in the ocean, farther from a lamp in a flat world. Only with Shade ticked."},
-        {"Shade reach", offsetof(Params, shade_reach), 1, 400, "%.0f", "How far behind the cells half of their shade is gone again, because light from the sides fills it in. At the highest value a shadow hardly fades at all."}},
+        {"Thrust", offsetof(Params, thrust), 0, 40, 1, "Force of a thruster at full power."},
+        {"Water drag", offsetof(Params, drag), 0.1f, 10, 100, "How quickly things take on the speed of the water: percent of the difference per second."},
+        {"Spin drag", offsetof(Params, spin_drag), 0, 10, 100, "How quickly the water stops a spin: percent of it per second."},
+        {"Sinking", offsetof(Params, sink), 0, 5, 1, "Sinking speed of a body whose cells weigh 2 on average. At weight 1 it floats, below that it rises. What is left of a cell sinks like a body of that cell."},
+        {"Bladder", offsetof(Params, bladder_lift), 0, 3, 100, "How much heavier than water a full bladder makes the body, and how much lighter an empty one, in percent of water like the weight of a cell. Only where things sink."},
+        {"Dividing", offsetof(Params, parting), 0, 40, 1, "Force per touching cell that moves a newborn off its parent. At 0 they stay together until something else parts them."},
+        {"Grip", offsetof(Params, grip), 0, 40, 1, "Force that holds what a grab cell touches. A stronger pull breaks it loose; compare with Thrust."},
+        {"Light taken", offsetof(Params, shade), 0, 1, 100, "Percent of the light that a layer of cells, one cell thick, takes from whatever lies behind it: below it in the ocean, farther from a lamp in a flat world. Only with Shade ticked."},
+        {"Shade reach", offsetof(Params, shade_reach), 1, 400, 1, "How far behind the cells half of their shade is gone again, because light from the sides fills it in. At the highest value a shadow hardly fades at all."}},
      {"Shade", "Ticked: cells take light from what lies behind them, as set below. Not ticked: light passes through everything.", offsetof(Params, shading)}},
 };
 #define COUNT(array) (int)(sizeof(array) / sizeof(array)[0])
@@ -2366,13 +2385,13 @@ static const SettingGroup GROUPS[] = {
 
 // In the Newcomers window, which opens over the Mechanics window
 static const Setting NEWCOMER_SETTINGS[] = {
-    {"How often", offsetof(Params, new_life), 0, 1, "%.3f", "Creatures that arise per minute for every 1000 energy in cold water. The water there pays for their cells and half a reserve."},
-    {"Stop at", offsetof(Params, new_life_until), 0, 20000, "%.0f", "None arise while the world has this many creatures or more, so they only start life and fill it up again when it dies out. 0: no limit."},
-    {"Smallest", offsetof(Params, new_life_min_cells), 1, 8, "%.0f", "Newcomers have at least this many random cells. If it is more than Largest, Largest counts."},
-    {"Largest", offsetof(Params, new_life_cells), 1, 8, "%.0f", "Newcomers have at most this many random cells. At 1, only single cells arise."},
-    {"Connections", offsetof(Params, new_life_wiring), 0, 3, "%.1f", "Up to this many random connections per cell, besides those that about half of the cells bring to the cell they grow from. At 0 they have none at all."},
-    {"Heat reaches", offsetof(Params, heat_reach), 0, 600, "%.0f", "How far from the vents, or from the lights of a flat world, the water is warm. Newcomers arise more often there, see Heat helps."},
-    {"Heat helps", offsetof(Params, heat_boost), 0, 500, "%.0f", "How many times more newcomers arise in the hottest water, on top of those that arise everywhere."},
+    {"How often", offsetof(Params, new_life), 0, 1, 1000, "Creatures that arise per minute for every million energy in cold water. The water there pays for their cells and half a reserve."},
+    {"Stop at", offsetof(Params, new_life_until), 0, 20000, 1, "None arise while the world has this many creatures or more, so they only start life and fill it up again when it dies out. 0: no limit."},
+    {"Smallest", offsetof(Params, new_life_min_cells), 1, 8, 1, "Newcomers have at least this many random cells. If it is more than Largest, Largest counts."},
+    {"Largest", offsetof(Params, new_life_cells), 1, 8, 1, "Newcomers have at most this many random cells. At 1, only single cells arise."},
+    {"Connections", offsetof(Params, new_life_wiring), 0, 3, 1, "Up to this many random connections per cell, besides those that about half of the cells bring to the cell they grow from. At 0 they have none at all."},
+    {"Heat reaches", offsetof(Params, heat_reach), 0, 600, 1, "How far from the vents, or from the lights of a flat world, the water is warm. Newcomers arise more often there, see Heat helps."},
+    {"Heat helps", offsetof(Params, heat_boost), 0, 500, 1, "How many times more newcomers arise in the hottest water, on top of those that arise everywhere."},
 };
 
 static void normal_newcomers(Params *p, const Params *usual) {
@@ -2442,7 +2461,9 @@ static void draw_newcomers(App *app) {
         const Setting *g = &NEWCOMER_SETTINGS[k];
         if (CheckCollisionPointRec(mouse, (Rectangle){x, y, 250, 22})) help = g->help;
         float *value = setting_value(p, g);
-        slider_row(app, x, &y, 24, g->name, value, g->lo, g->hi, g->fmt);
+        DrawText(g->name, (int)x, (int)y + 4, 10, DIM_TEXT);
+        setting_slider(app, (Rectangle){x + 76, y, 104, 18}, (Rectangle){x + 188, y, 50, 18}, value, g->lo, g->hi, g->shown);
+        y += 24;
         if (value == &p->new_life_until) DrawText(*value < 1 ? "no limit" : "creatures", (int)x + 244, (int)y - 20, 10, DIM_TEXT);
     }
 
@@ -2517,7 +2538,7 @@ static void draw_mechanics(App *app) {
         for (int c = 0; c < COUNT(CELL_SETTINGS); c++) {
             const Setting *g = &CELL_SETTINGS[c];
             float left = x + 80 + CELL_COLUMN * c;
-            slider(app, (Rectangle){left, y, 58, 18}, (Rectangle){left + 62, y, 46, 18}, setting_value(&p->cells[t], g), g->lo, g->hi, g->fmt);
+            setting_slider(app, (Rectangle){left, y, 58, 18}, (Rectangle){left + 62, y, 46, 18}, setting_value(&p->cells[t], g), g->lo, g->hi, g->shown);
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 110, 20})) help = g->help;
         }
     }
@@ -2542,7 +2563,9 @@ static void draw_mechanics(App *app) {
         for (int k = 0; k < COUNT(GROUPS[i].settings) && GROUPS[i].settings[k].name; k++) {
             const Setting *g = &GROUPS[i].settings[k];
             if (CheckCollisionPointRec(mouse, (Rectangle){left, y, 250, 22})) help = g->help;
-            slider_row(app, left, &y, 22, g->name, setting_value(p, g), g->lo, g->hi, g->fmt);
+            DrawText(g->name, (int)left, (int)y + 4, 10, DIM_TEXT);
+            setting_slider(app, (Rectangle){left + 76, y, 104, 18}, (Rectangle){left + 188, y, 50, 18}, setting_value(p, g), g->lo, g->hi, g->shown);
+            y += 22;
         }
         if (i == WEAR_GROUP) {
             DrawText("Newcomers", (int)left, (int)y + 10, 10, RAYWHITE);
@@ -2557,7 +2580,7 @@ static void draw_mechanics(App *app) {
     // Traits are inherited, but can be fixed for everyone born from now on
     float right = x + 512;
     y = top;
-    DrawText("Inherited traits: tick to lock a value", (int)right, (int)y, 10, RAYWHITE);
+    DrawText("Inherited traits, 0 to 100: tick to lock", (int)right, (int)y, 10, RAYWHITE);
     y += 18;
     for (int t = 0; t < TRAIT_COUNT; t++, y += 22) {
         bool locked = p->locked >> t & 1, was = locked;
@@ -2565,7 +2588,7 @@ static void draw_mechanics(App *app) {
         if (locked != was) p->locked ^= 1u << t;
         if (locked) DrawRectangleRec((Rectangle){right + 3, y + 5, 8, 8}, (Color){151, 232, 255, 255});
         DrawText(TRAITS[t].name, (int)right + 20, (int)y + 4, 10, locked ? RAYWHITE : DIM_TEXT);
-        slider(app, (Rectangle){right + 84, y, 106, 18}, (Rectangle){right + 198, y, 50, 18}, &p->locked_traits[t], 0, 1, "%.2f");
+        setting_slider(app, (Rectangle){right + 84, y, 106, 18}, (Rectangle){right + 198, y, 50, 18}, &p->locked_traits[t], 0, 1, 100);
         if (CheckCollisionPointRec(mouse, (Rectangle){right, y, 248, 22})) help = TRAITS[t].help;
     }
     bool kept = p->body_kept;
@@ -3158,7 +3181,7 @@ static void draw_lineages(App *app) {
         if (chosen) app->lineage_order = (LineageOrder)i;
     }
     DrawText("Branch at", (int)x + 400, (int)y + 5, 10, DIM_TEXT);
-    slider(app, (Rectangle){x + 460, y, 120, 20}, (Rectangle){x + 586, y, 50, 20}, &app->sim->params.branch_at, 0, 1, "%.2f");
+    setting_slider(app, (Rectangle){x + 460, y, 120, 20}, (Rectangle){x + 586, y, 50, 20}, &app->sim->params.branch_at, 0, 1, 100);
     if (CheckCollisionPointRec(mouse, (Rectangle){x + 400, y, 236, 20}))
         TextCopy(tip, "Share of its cells in which a child must differ from the first body to begin a branch. At 1, none ever do.");
     y += 30;
